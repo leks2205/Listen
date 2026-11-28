@@ -1,16 +1,22 @@
-//! Does a record exist? Asked when several gnudb entries fit a disc's TOC equally well (the TOC
-//! can't tell them apart): an entry is confirmed when the iTunes store has its album with the
+//! Does a record exist? Asked for every gnudb entry that would name a disc: when several fit a
+//! disc's TOC equally well (the TOC can't tell them apart) only a confirmed one is used, and a
+//! confirmed entry takes the store's spelling ([`Store`]). An entry is confirmed when the iTunes store has its album with the
 //! disc's track count and every track within [`TOLERANCE_MS`] of the disc's; Deezer (track count
 //! only) is the second opinion when iTunes has no album of that name.
 //!
 //! Names are matched like the iTunes cover ([`crate::cover::fits`]), on the album title
 //! without its bracketed parts: gnudb's "PULSE (미니4집)" is "PULSE - EP" on iTunes, and a search
 //! for the whole title finds nothing.
+//!
+//! The store's names: its album title without the format suffix
+//! ([`listen_core::text::without_format_suffix`]: "PULSE - EP" → "PULSE"), and, from iTunes, whose
+//! track lengths were checked one by one, its track titles in disc order. Deezer is only checked by
+//! track count, so it gives no track titles.
 
 use crate::cover::fits;
 use crate::gnudb::Net;
 use crate::toc::Toc;
-use listen_core::text::{fold, without_brackets};
+use listen_core::text::{fold, without_brackets, without_format_suffix};
 use serde_json::Value;
 
 /// How far a store's track length may be off the disc's (stores round down, a CD's track
@@ -21,8 +27,8 @@ const LOOKUPS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
-    /// The record exists with this disc's tracks; what was found, for the log.
-    Confirmed(String),
+    /// The record exists with this disc's tracks, as the store names it.
+    Confirmed(Store),
     /// Why not.
     Unconfirmed(String),
 }
@@ -31,6 +37,22 @@ impl Verdict {
     pub fn confirmed(&self) -> bool {
         matches!(self, Verdict::Confirmed(_))
     }
+}
+
+/// A store's record that matched the disc.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Store {
+    /// "iTunes" or "Deezer".
+    pub store: &'static str,
+    /// What was found, for the log.
+    pub what: String,
+    /// The store's artist, as it lists it.
+    pub artist: String,
+    /// The store's album title without its format suffix ("PULSE - EP" → "PULSE").
+    pub album: String,
+    /// The store's track titles in disc order, every one of them non-empty: only from an answer
+    /// whose track lengths matched the disc's one by one (iTunes), else empty.
+    pub tracks: Vec<String>,
 }
 
 /// The album title to search and match: without bracketed parts ("PULSE (미니4집)" → "PULSE"),
@@ -71,10 +93,10 @@ pub fn itunes_albums(body: &Value, artist: &str, album: &str) -> Vec<Found> {
         .collect()
 }
 
-/// The track lengths (ms) of an iTunes lookup answer, in disc and track order.
-pub fn itunes_lengths(body: &Value) -> Vec<u64> {
+/// The tracks of an iTunes lookup answer, (length in ms, title), in disc and track order.
+pub fn itunes_tracks(body: &Value) -> Vec<(u64, String)> {
     let rows = body["results"].as_array().map(Vec::as_slice).unwrap_or_default();
-    let mut tracks: Vec<(u64, u64, u64)> = rows
+    let mut tracks: Vec<(u64, u64, u64, String)> = rows
         .iter()
         .filter(|r| r["wrapperType"] == "track")
         .map(|r| {
@@ -82,11 +104,29 @@ pub fn itunes_lengths(body: &Value) -> Vec<u64> {
                 r["discNumber"].as_u64().unwrap_or(1),
                 r["trackNumber"].as_u64().unwrap_or(0),
                 r["trackTimeMillis"].as_u64().unwrap_or(0),
+                r["trackName"].as_str().unwrap_or("").trim().to_string(),
             )
         })
         .collect();
     tracks.sort_unstable();
-    tracks.into_iter().map(|(_, _, ms)| ms).collect()
+    tracks.into_iter().map(|(_, _, ms, title)| (ms, title)).collect()
+}
+
+/// The track lengths (ms) of an iTunes lookup answer, in disc and track order.
+pub fn itunes_lengths(body: &Value) -> Vec<u64> {
+    itunes_tracks(body).into_iter().map(|(ms, _)| ms).collect()
+}
+
+/// The store's names for a record it confirmed; `titles` are kept only when every one is there.
+fn store(store: &'static str, what: String, found: &Found, titles: Vec<String>) -> Store {
+    let tracks = if titles.iter().all(|t| !t.is_empty()) { titles } else { Vec::new() };
+    Store {
+        store,
+        what,
+        artist: found.artist.clone(),
+        album: without_format_suffix(found.album.trim()).trim().to_string(),
+        tracks,
+    }
 }
 
 /// `Ok` when the store's lengths are the disc's, track for track, within [`TOLERANCE_MS`].
@@ -136,14 +176,16 @@ pub async fn confirm(net: &impl Net, artist: &str, album: &str, toc: &Toc) -> Ve
                 why = format!("iTunes: the tracks of {} could not be fetched", found.name());
                 continue;
             };
-            match lengths_fit(&itunes_lengths(&body), &disc) {
+            let (lengths, titles): (Vec<u64>, Vec<String>) = itunes_tracks(&body).into_iter().unzip();
+            match lengths_fit(&lengths, &disc) {
                 Ok(()) => {
-                    return Verdict::Confirmed(format!(
+                    let what = format!(
                         "iTunes: {}, {} tracks, each within {} s of the disc",
                         found.name(),
                         disc.len(),
                         TOLERANCE_MS / 1000
-                    ));
+                    );
+                    return Verdict::Confirmed(store("iTunes", what, found, titles));
                 }
                 Err(e) => why = format!("iTunes: {}: {e}", found.name()),
             }
@@ -154,7 +196,10 @@ pub async fn confirm(net: &impl Net, artist: &str, album: &str, toc: &Toc) -> Ve
     let deezer = net.json("https://api.deezer.com/search/album", &[("q", &term)]).await;
     let named = deezer.as_ref().map(|b| deezer_albums(b, artist, &title)).unwrap_or_default();
     match named.iter().find(|f| f.tracks == disc.len()) {
-        Some(f) => Verdict::Confirmed(format!("Deezer: {}, {} tracks (not on iTunes)", f.name(), f.tracks)),
+        Some(f) => {
+            let what = format!("Deezer: {}, {} tracks (not on iTunes)", f.name(), f.tracks);
+            Verdict::Confirmed(store("Deezer", what, f, Vec::new()))
+        }
         None => Verdict::Unconfirmed(match named.first() {
             Some(f) => format!(
                 "not on iTunes; Deezer: {} has {} tracks, the disc {}",

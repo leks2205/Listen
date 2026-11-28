@@ -20,7 +20,10 @@
 //! [`MAX_CANDIDATES`]) is read; one whose stored frame offsets or track count differ from the
 //! disc's is dropped. One left: it names the disc. Several left — different records typed in
 //! for the same TOC, which the TOC cannot tell apart — and only the one an outside source
-//! confirms ([`crate::confirm`]) is used; none or several confirmed, none is used. Whatever gnudb
+//! confirms ([`crate::confirm`]) is used; none or several confirmed, none is used. The entry that
+//! names the disc — a single one too — is put to the store, and a confirmed one is spelled as the
+//! store spells it ([`adopt`]): the album title without the format suffix, the track titles when
+//! iTunes' track lengths matched the disc's, gnudb's artist. Whatever gnudb
 //! can't name falls through to CD-Text. gnudb entries are typed in by other people and can be
 //! wrong either way, which is why a gnudb-named album stays flagged for fixing on MusicBrainz.
 //!
@@ -39,6 +42,8 @@ const APP: &str = "ListenMusicPlayer";
 const FRAMES_PER_SECOND: u32 = 75;
 /// Entries of one query answer that are read, at most.
 pub const MAX_CANDIDATES: usize = 5;
+/// How long a single entry waits for a store to name it before gnudb's names are used.
+pub const NAME_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GnudbError {
@@ -398,8 +403,68 @@ async fn query(net: &impl Net, toc: &Toc) -> Result<Vec<Match>, GnudbError> {
     }
 }
 
-/// [`lookup`] over any [`Net`].
+/// [`lookup`] over any [`Net`]: the entry that names the disc, with the store's spelling of the
+/// album and track titles when a store confirms it ([`adopt`]).
 pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbError> {
+    let Some((mut entry, verdict)) = pick(net, toc).await? else { return Ok(None) };
+    // A single entry hasn't been put to a store yet: ask for its name (gnudb's titles carry
+    // edition markers the stores and Last.fm don't use, "PULSE (미니4집)" for "PULSE").
+    // Bounded, so a slow store costs the names, never the entry.
+    let verdict = match verdict {
+        Some(v) => v,
+        None => tokio::time::timeout(NAME_WAIT, confirm::confirm(net, &entry.artist, &entry.album, toc))
+            .await
+            .unwrap_or_else(|_| Verdict::Unconfirmed("the stores didn't answer in time".into())),
+    };
+    match &verdict {
+        Verdict::Confirmed(store) => {
+            for line in adopt(&mut entry, store) {
+                tracing::info!("gnudb: {line}");
+            }
+        }
+        Verdict::Unconfirmed(why) => tracing::info!("gnudb: names kept as gnudb has them ({why})"),
+    }
+    Ok(Some(entry))
+}
+
+/// The store's names for a gnudb entry it confirmed; returns what changed, for the log. The album
+/// takes the store's title (its format suffix already cut, "PULSE - EP" → "PULSE") when it still
+/// fits gnudb's artist and title ([`crate::cover::fits`]); the artist stays gnudb's. The track
+/// titles take the store's, in disc order, all of them or none: only when the store gave a title
+/// for every track of the entry (iTunes, whose track lengths were each checked against the disc,
+/// which is what lines them up).
+pub fn adopt(entry: &mut Entry, store: &confirm::Store) -> Vec<String> {
+    let mut log = Vec::new();
+    let title = confirm::search_title(&entry.album);
+    if !store.album.is_empty() && store.album != entry.album {
+        if crate::cover::fits(&entry.artist, &title, &store.artist, &store.album) {
+            log.push(format!(
+                "album named “{}” after {} (gnudb said “{}”)",
+                store.album, store.store, entry.album
+            ));
+            entry.album = store.album.clone();
+        } else {
+            log.push(format!(
+                "{}'s album “{}” doesn't fit “{}”, gnudb's title kept",
+                store.store, store.album, entry.album
+            ));
+        }
+    }
+    if store.tracks.is_empty() || store.tracks.len() != entry.tracks.len() {
+        return log;
+    }
+    for (i, (ours, theirs)) in entry.tracks.iter().zip(&store.tracks).enumerate() {
+        if ours != theirs {
+            log.push(format!("track {} named “{theirs}” after {} (gnudb said “{ours}”)", i + 1, store.store));
+        }
+    }
+    entry.tracks = store.tracks.clone();
+    log
+}
+
+/// The entry that names the disc, and the store's verdict on it when one was asked (colliding
+/// entries); `None` when gnudb names nothing.
+async fn pick(net: &impl Net, toc: &Toc) -> Result<Option<(Entry, Option<Verdict>)>, GnudbError> {
     let matches = query(net, toc).await?;
     if matches.is_empty() {
         tracing::info!("gnudb: unknown disc");
@@ -407,7 +472,7 @@ pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbEr
     }
     let label = |m: &Match| format!("{} {} “{}”", m.category, m.id, m.title);
     if let [m] = matches.as_slice() {
-        // The common case: one entry, read and checked, no outside source asked.
+        // The common case: one entry, read and checked; the store is asked for its name later.
         let entry = parse_read(&ask(net, &format!("cddb read {} {}", m.category, m.id)).await?)?;
         return Ok(match check(m, &entry, toc) {
             Ok(()) => {
@@ -418,7 +483,7 @@ pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbEr
                     entry.artist,
                     entry.album
                 );
-                Some(entry)
+                Some((entry, None))
             }
             Err(why) => {
                 tracing::info!("gnudb: {} not used: {why}", label(m));
@@ -458,7 +523,8 @@ pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbEr
     if unchecked == 0 && fitting.len() <= 1 {
         return Ok(fitting
             .pop()
-            .inspect(|e| tracing::info!("gnudb: candidate {}: the only one that fits", shown(e))));
+            .inspect(|e| tracing::info!("gnudb: candidate {}: the only one that fits", shown(e)))
+            .map(|e| (e, None)));
     }
 
     // They fit the TOC equally well: only an outside source can tell which record this is.
@@ -468,17 +534,19 @@ pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbEr
     .await;
     for (e, v) in fitting.iter().zip(&verdicts) {
         match v {
-            Verdict::Confirmed(what) => tracing::info!("gnudb: candidate {}: confirmed ({what})", shown(e)),
+            Verdict::Confirmed(store) => {
+                tracing::info!("gnudb: candidate {}: confirmed ({})", shown(e), store.what)
+            }
             Verdict::Unconfirmed(why) => {
                 tracing::info!("gnudb: candidate {}: not confirmed ({why})", shown(e))
             }
         }
     }
-    let mut confirmed: Vec<Entry> =
-        fitting.into_iter().zip(&verdicts).filter(|(_, v)| v.confirmed()).map(|(e, _)| e).collect();
+    let mut confirmed: Vec<(Entry, Verdict)> =
+        fitting.into_iter().zip(verdicts).filter(|(_, v)| v.confirmed()).collect();
     match confirmed.len() {
         1 => {
-            let e = confirmed.pop().expect("one");
+            let (e, v) = confirmed.pop().expect("one");
             tracing::info!(
                 "gnudb: {} {} is {} / {} (the only confirmed candidate)",
                 e.category,
@@ -486,7 +554,7 @@ pub async fn resolve(net: &impl Net, toc: &Toc) -> Result<Option<Entry>, GnudbEr
                 e.artist,
                 e.album
             );
-            Ok(Some(e))
+            Ok(Some((e, Some(v))))
         }
         n => {
             tracing::info!("gnudb: {n} of the colliding entries confirmed, none used");
@@ -626,6 +694,7 @@ mod tests {
     const READ_FADLADDER: &str = "cddb read data 3703b39a";
     const READ_PULSE: &str = "cddb read data 3703b39c";
     const ITUNES_PULSE: &str = "https://itunes.apple.com/search?term=RESCENE PULSE&entity=album&limit=10";
+    const DEEZER_PULSE: &str = "https://api.deezer.com/search/album?q=RESCENE PULSE";
     const ITUNES_PULSE_TRACKS: &str = "https://itunes.apple.com/lookup?id=6828335122&entity=song";
     const ITUNES_FADLADDER: &str =
         "https://itunes.apple.com/search?term=Fadladder Fadladder Play Erik Satie&entity=album&limit=10";
@@ -702,10 +771,9 @@ mod tests {
     async fn of_two_colliding_entries_the_one_itunes_confirms_names_the_disc() {
         let net = pulse_world();
         let e = resolve(&net, &pulse_toc()).await.unwrap().expect("RESCENE confirmed");
-        assert_eq!(
-            (e.id.as_str(), e.artist.as_str(), e.album.as_str()),
-            ("3703b39c", "RESCENE", "PULSE (미니4집)")
-        );
+        // Named as iTunes names it ("PULSE - EP" without the suffix), gnudb's artist.
+        assert_eq!((e.id.as_str(), e.artist.as_str(), e.album.as_str()), ("3703b39c", "RESCENE", "PULSE"));
+        assert_eq!(e.tracks, ["Finest Thing", "With", "Inside Out", "MEME", "Dragon"]);
         let asked = net.asked();
         assert_eq!(asked[2..4], [READ_FADLADDER, READ_PULSE], "both read, in list order");
         for url in [ITUNES_PULSE, ITUNES_PULSE_TRACKS, ITUNES_FADLADDER, DEEZER_FADLADDER] {
@@ -759,24 +827,133 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_candidate_that_does_not_fit_the_toc_is_dropped_without_asking_anyone() {
+    async fn a_candidate_that_does_not_fit_the_toc_is_dropped_without_asking_about_it() {
         // A disc with other offsets but the same answers: Fadladder's entry doesn't fit it …
         let fad =
             include_str!("../tests/fixtures/gnudb_read_fadladder.txt").replace("#     10725", "#     10800");
-        let net = pulse_gnudb().cddb(READ_FADLADDER, &fad);
+        let net = pulse_world().cddb(READ_FADLADDER, &fad);
         let e = resolve(&net, &pulse_toc()).await.unwrap().expect("the one that fits");
-        assert_eq!(e.artist, "RESCENE");
-        assert!(net.asked().iter().all(|a| !a.starts_with("https://")), "{:?}", net.asked());
+        // … and the one left is still named by the store.
+        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE"));
+        let asked = net.asked();
+        assert!(asked.iter().all(|a| !a.contains("Fadladder")), "{asked:?}");
+        assert_eq!(asked[4..], [ITUNES_PULSE, ITUNES_PULSE_TRACKS]);
     }
 
     #[tokio::test]
-    async fn a_single_match_asks_no_outside_source() {
+    async fn a_single_match_is_named_by_the_store_too() {
+        // gnudb lists only the RESCENE entry: one extra search, and the store's names.
+        let net = pulse_world().cddb(
+            QUERY_947,
+            &include_str!("../tests/fixtures/gnudb_query_pulse.txt")
+                .replace("data 3703b39a Fadladder / Fadladder Play Erik Satie\r\n", ""),
+        );
+        let e = resolve(&net, &pulse_toc()).await.unwrap().expect("known");
+        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE"));
+        assert_eq!(e.tracks[2], "Inside Out");
+        assert_eq!(net.asked()[2..], [READ_PULSE, ITUNES_PULSE, ITUNES_PULSE_TRACKS]);
+
+        // No store knows it (nothing recorded): gnudb's names, unchanged.
         let net = Recorded::new()
             .cddb(&query_command(&heart_toc()), include_str!("../tests/fixtures/gnudb_query_heart.txt"))
             .cddb("cddb read data 4603b98a", include_str!("../tests/fixtures/gnudb_read_heart.txt"));
         let e = resolve(&net, &heart_toc()).await.unwrap().expect("known");
-        assert_eq!(e.album, "ETERNAL FADE");
-        assert_eq!(net.asked(), [query_command(&heart_toc()).as_str(), "cddb read data 4603b98a"]);
+        assert_eq!(e, parse_read(include_str!("../tests/fixtures/gnudb_read_heart.txt")).unwrap());
+        assert_eq!(
+            net.asked(),
+            [
+                query_command(&heart_toc()).as_str(),
+                "cddb read data 4603b98a",
+                "https://itunes.apple.com/search?term=HEART OF WOMAN ETERNAL FADE&entity=album&limit=10",
+                "https://api.deezer.com/search/album?q=HEART OF WOMAN ETERNAL FADE",
+            ]
+        );
+    }
+
+    fn pulse_entry() -> Entry {
+        parse_read(include_str!("../tests/fixtures/gnudb_read_pulse.txt")).unwrap()
+    }
+
+    async fn pulse_store() -> confirm::Store {
+        let net = pulse_world();
+        match confirm::confirm(&net, "RESCENE", "PULSE (미니4집)", &pulse_toc()).await {
+            Verdict::Confirmed(s) => s,
+            v => panic!("{v:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_confirmed_entry_takes_the_stores_album_and_track_titles() {
+        let store = pulse_store().await;
+        assert_eq!(
+            (store.store, store.artist.as_str(), store.album.as_str()),
+            ("iTunes", "RESCENE", "PULSE")
+        );
+        let mut e = pulse_entry();
+        let log = adopt(&mut e, &store);
+        assert_eq!(
+            log,
+            [
+                "album named “PULSE” after iTunes (gnudb said “PULSE (미니4집)”)",
+                "track 3 named “Inside Out” after iTunes (gnudb said “백화요란(Inside Out)”)",
+            ]
+        );
+        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE"));
+        assert_eq!(e.tracks, ["Finest Thing", "With", "Inside Out", "MEME", "Dragon"]);
+        // Again: nothing left to change.
+        assert!(adopt(&mut e, &store).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_store_name_that_does_not_fit_keeps_gnudbs() {
+        let mut store = pulse_store().await;
+        store.album = "Something Else".into();
+        let mut e = pulse_entry();
+        let log = adopt(&mut e, &store);
+        assert_eq!(e.album, "PULSE (미니4집)");
+        assert_eq!(
+            log[0],
+            "iTunes's album “Something Else” doesn't fit “PULSE (미니4집)”, gnudb's title kept"
+        );
+        // Another artist's record is not this one either; the artist is never taken.
+        let mut store = pulse_store().await;
+        store.artist = "Fadladder".into();
+        let mut e = pulse_entry();
+        adopt(&mut e, &store);
+        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE (미니4집)"));
+    }
+
+    #[tokio::test]
+    async fn track_titles_are_taken_all_or_none() {
+        // Deezer (track count only) gives no titles: the album is named, every title stays gnudb's.
+        let net =
+            pulse_gnudb().json(DEEZER_PULSE, include_str!("../tests/fixtures/deezer_search_pulse.json"));
+        let store = match confirm::confirm(&net, "RESCENE", "PULSE (미니4집)", &pulse_toc()).await {
+            Verdict::Confirmed(s) => s,
+            v => panic!("{v:?}"),
+        };
+        assert_eq!((store.store, store.album.as_str()), ("Deezer", "PULSE"));
+        assert!(store.tracks.is_empty());
+        let mut e = pulse_entry();
+        adopt(&mut e, &store);
+        assert_eq!(e.album, "PULSE");
+        assert_eq!(e.tracks, pulse_entry().tracks);
+
+        // An iTunes answer missing one title: none taken.
+        let mut store = pulse_store().await;
+        store.tracks.pop();
+        let mut e = pulse_entry();
+        adopt(&mut e, &store);
+        assert_eq!(e.tracks, pulse_entry().tracks);
+
+        // A store answer that fails the confirmation names nothing: gnudb's entry as it is.
+        let wrong = include_str!("../tests/fixtures/itunes_lookup_pulse.json").replace("140000", "150000");
+        let net = pulse_world().json(ITUNES_PULSE_TRACKS, &wrong);
+        assert!(!confirm::confirm(&net, "RESCENE", "PULSE (미니4집)", &pulse_toc()).await.confirmed());
+        let only = include_str!("../tests/fixtures/gnudb_query_pulse.txt")
+            .replace("data 3703b39a Fadladder / Fadladder Play Erik Satie\r\n", "");
+        let net = net.cddb(QUERY_947, &only);
+        assert_eq!(resolve(&net, &pulse_toc()).await.unwrap(), Some(pulse_entry()));
     }
 
     #[tokio::test]
@@ -825,7 +1002,8 @@ mod tests {
             .await
             .unwrap()
             .expect("confirmed");
-        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE (미니4집)"));
+        assert_eq!((e.artist.as_str(), e.album.as_str()), ("RESCENE", "PULSE"));
+        assert_eq!(e.tracks[2], "Inside Out");
     }
 
     /// Live: the disc from the bug report on gnudb.org (run with --ignored and

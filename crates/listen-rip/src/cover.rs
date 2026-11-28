@@ -261,26 +261,62 @@ async fn image(http: &reqwest::Client, url: &str) -> Option<Vec<u8>> {
     download(http, url, MAX_ORIGINAL_BYTES, Duration::from_secs(30)).await
 }
 
+/// The titles a store is searched with, in order: as stored, then without its bracketed parts
+/// ([`crate::confirm::search_title`]) when that differs. iTunes finds nothing for
+/// "RESCENE PULSE (미니4집)" and "PULSE - EP" for "RESCENE PULSE".
+pub fn search_forms(album: &str) -> Vec<String> {
+    let mut forms = vec![album.trim().to_string()];
+    let bare = crate::confirm::search_title(album);
+    if !forms.contains(&bare) {
+        forms.push(bare);
+    }
+    forms
+}
+
+/// The artwork URL a store lists for artist + album: `search` is asked for "artist title" with
+/// each of [`search_forms`] in turn, and `pick` matches its answer against the title searched.
+pub async fn art_url<F, Fut>(
+    artist: &str,
+    album: &str,
+    search: F,
+    pick: fn(&Value, &str, &str) -> Option<String>,
+) -> Option<String>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = Option<Value>>,
+{
+    for form in search_forms(album) {
+        if let Some(url) = search(format!("{artist} {form}")).await.and_then(|b| pick(&b, artist, &form)) {
+            return Some(url);
+        }
+    }
+    None
+}
+
 async fn apple(http: &reqwest::Client, artist: &str, album: &str) -> Option<Candidate> {
-    let term = format!("{artist} {album}");
-    let url = reqwest::Url::parse_with_params(
-        "https://itunes.apple.com/search",
-        &[("term", term.as_str()), ("entity", "album"), ("limit", "10")],
-    )
-    .ok()?;
-    let art = itunes_pick(&json(http, url.as_str()).await?, artist, album)?;
+    let search = |term: String| async move {
+        let url = reqwest::Url::parse_with_params(
+            "https://itunes.apple.com/search",
+            &[("term", term.as_str()), ("entity", "album"), ("limit", "10")],
+        )
+        .ok()?;
+        json(http, url.as_str()).await
+    };
+    let art = art_url(artist, album, search, itunes_pick).await?;
     let bytes = image(http, &art).await?;
     Some(Candidate { source: Source::Apple, label: "Apple Music".into(), bytes })
 }
 
 async fn deezer(http: &reqwest::Client, artist: &str, album: &str) -> Option<Candidate> {
-    let q = format!("{artist} {album}");
-    let url = reqwest::Url::parse_with_params(
-        "https://api.deezer.com/search/album",
-        &[("q", q.as_str()), ("limit", "5")],
-    )
-    .ok()?;
-    let art = deezer_pick(&json(http, url.as_str()).await?, artist, album)?;
+    let search = |q: String| async move {
+        let url = reqwest::Url::parse_with_params(
+            "https://api.deezer.com/search/album",
+            &[("q", q.as_str()), ("limit", "5")],
+        )
+        .ok()?;
+        json(http, url.as_str()).await
+    };
+    let art = art_url(artist, album, search, deezer_pick).await?;
     let bytes = image(http, &art).await?;
     Some(Candidate { source: Source::Deezer, label: "Deezer".into(), bytes })
 }
@@ -453,6 +489,36 @@ mod tests {
         // "Aeswa – Speedcore Armageddon" is in the answer, but it isn't this record.
         assert_eq!(deezer_pick(&body, "Aeswa", "Armageddon"), None);
         assert_eq!(deezer_pick(&body, "", "Armageddon"), None);
+    }
+
+    /// RESCENE – PULSE (미니4집): iTunes answers nothing for the title as gnudb has it and
+    /// "PULSE - EP" (1400 px) for the bare one; searching only the stored title lost Apple to
+    /// Deezer's 1000 px cover.
+    #[tokio::test]
+    async fn a_bracketed_title_is_searched_bare_as_well() {
+        assert_eq!(search_forms("PULSE (미니4집)"), ["PULSE (미니4집)", "PULSE"]);
+        assert_eq!(search_forms("PULSE"), ["PULSE"]);
+        let asked = std::sync::Mutex::new(Vec::new());
+        let itunes = |term: String| {
+            asked.lock().unwrap().push(term.clone());
+            async move {
+                Some(match term.as_str() {
+                    "RESCENE PULSE" => fixture("itunes_search_pulse.json"),
+                    _ => serde_json::json!({"resultCount": 0, "results": []}),
+                })
+            }
+        };
+        let url = art_url("RESCENE", "PULSE (미니4집)", itunes, itunes_pick).await.expect("Apple's cover");
+        assert!(url.ends_with("/10000x10000bb.jpg"), "{url}");
+        assert_eq!(*asked.lock().unwrap(), ["RESCENE PULSE (미니4집)", "RESCENE PULSE"]);
+
+        let deezer =
+            |q: String| async move { (q == "RESCENE PULSE").then(|| fixture("deezer_search_pulse.json")) };
+        assert!(art_url("RESCENE", "PULSE (미니4집)", deezer, deezer_pick).await.is_some());
+        // Found under the stored title: not asked again.
+        asked.lock().unwrap().clear();
+        assert!(art_url("RESCENE", "PULSE", itunes, itunes_pick).await.is_some());
+        assert_eq!(*asked.lock().unwrap(), ["RESCENE PULSE"]);
     }
 
     #[test]

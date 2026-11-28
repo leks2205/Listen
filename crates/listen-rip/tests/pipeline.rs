@@ -510,8 +510,9 @@ async fn unknown_disc_is_named_from_gnudb_and_still_flagged() {
 
 /// RESCENE – PULSE (미니4집): gnudb refuses the disc's length, then lists two exact entries with the
 /// same TOC (an Erik Satie tribute first). iTunes knows PULSE with the disc's track lengths and
-/// nothing of the other one, so PULSE names the disc; with no outside source confirming either,
-/// neither does.
+/// nothing of the other one, so PULSE names the disc, spelled as iTunes spells it ("PULSE - EP"
+/// without the suffix, "백화요란(Inside Out)" as "Inside Out"); with no outside source confirming
+/// either, neither does.
 #[tokio::test(flavor = "multi_thread")]
 async fn colliding_gnudb_entries_need_an_outside_confirmation() {
     if !tools() {
@@ -562,10 +563,13 @@ async fn colliding_gnudb_entries_need_an_outside_confirmation() {
     assert_eq!(end, Stage::Done, "{updates:?}");
     let report = report_of(&updates);
     assert_eq!(report.source, MetaSource::Gnudb);
-    let dir = sb.dest().join("RESCENE/PULSE (미니4집)");
+    let dir = sb.dest().join("RESCENE/PULSE");
     assert_eq!(report.folder, dir);
     let tags = flac::read_tags(&dir.join("01 Finest Thing.flac")).await.unwrap();
-    assert_eq!(tags_of(&tags, "ALBUM"), ["PULSE (미니4집)"]);
+    assert_eq!(tags_of(&tags, "ALBUM"), ["PULSE"]);
+    let third = flac::read_tags(&dir.join("03 Inside Out.flac")).await.unwrap();
+    assert_eq!(tags_of(&third, "TITLE"), ["Inside Out"]);
+    assert!(!sb.dest().join("RESCENE/PULSE (미니4집)").exists());
     assert_eq!(tags_of(&tags, "ALBUMARTIST"), ["RESCENE"]);
     assert_eq!(tags_of(&tags, "DATE"), ["2026"]);
     assert_eq!(tags_of(&tags, "LISTEN_NEEDS_FIX"), ["1"]);

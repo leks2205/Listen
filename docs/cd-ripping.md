@@ -44,7 +44,7 @@ counts as unreadable.
 | Rip | Fast: `cd-paranoia` burst read + AccurateRip; Secure: whipper secure rip. Drive offset from the AccurateRip drive database (or **Verify offset**) |
 | Identify | MusicBrainz disc ID → fuzzy TOC match whose every track fits within 3 s → gnudb (only with an e-mail address set; colliding entries only when iTunes/Deezer confirm exactly one) → CD-Text → "Unknown Album (…)"; everything after MusicBrainz is listed under "Rips to fix" |
 | Several matching releases | a picker; the best match is taken after 30 s |
-| Cover | Apple Music (iTunes Search API, full size), Cover Art Archive (original image; release → release group) and Deezer (1000 px), asked at the same time; gnudb and CD-Text discs get Apple Music and Deezer by artist and album. Each image is measured from its bytes; under 500 px, not square within 1:1.15, under 10 KB or not JPEG/PNG is rejected. Highest resolution wins; within 10 % the order is Apple → Cover Art Archive → Deezer. Over 3000 px or 8 MB is scaled to 3000 px (JPEG). Embedded + `cover.jpg`/`cover.png` |
+| Cover | Apple Music (iTunes Search API, full size), Cover Art Archive (original image; release → release group) and Deezer (1000 px), asked at the same time; gnudb and CD-Text discs get Apple Music and Deezer by artist and album. Both stores are searched with the album as stored and, if it has bracketed parts, once more without them (iTunes finds nothing for `RESCENE PULSE (미니4집)`). Each image is measured from its bytes; under 500 px, not square within 1:1.15, under 10 KB or not JPEG/PNG is rejected. Highest resolution wins; within 10 % the order is Apple → Cover Art Archive → Deezer. Over 3000 px or 8 MB is scaled to 3000 px (JPEG). Embedded + `cover.jpg`/`cover.png` |
 | Files | `Album Artist/Album/NN Title.flac`, multi-disc `D-NN Title.flac`, ReplayGain track + album |
 | Publish | copied into a hidden `.listen-incoming` folder, then renamed into place in one step |
 | Navidrome | asked to scan when you are signed in as an admin; otherwise its watcher picks the album up |
@@ -73,6 +73,20 @@ iTunes has no album of that name, Deezer's album search with the same track coun
 several confirmed: none is used, and the disc goes on to CD-Text / "Unknown Album". Listen never picks
 among such entries by list order, genre, year or title; the log has one line per entry with its verdict.
 An entry that couldn't be read still counts as one of the colliding entries.
+
+The entry that names the disc, a single one too, is then spelled as the store spells it, because gnudb
+titles carry edition markers no streaming service or Last.fm uses (`PULSE (미니4집)`, "4th mini album"),
+and a scrobbled album or track should be the one Last.fm knows. The single entry is put to the same check
+(one more search, at most 10 s; gnudb's names are kept if the stores are slow). When the store confirms
+it, the album takes the store's title without its format suffix (`PULSE - EP` → `PULSE`: the same suffix
+list Last.fm's album spellings use, `listen_core::text::without_format_suffix`) if it still fits the
+artist and title; the log says `gnudb: album named “PULSE” after iTunes (gnudb said “PULSE (미니4집)”)`.
+When iTunes confirmed it, the track titles are iTunes', by position, all of them or none: the track
+lengths already matched one by one, which is what lines them up. Deezer is only checked by track count,
+so it renames the album but no track. The artist always stays gnudb's. No confirmation, a store name that
+doesn't fit, or nothing found: gnudb's names as they are. The trade-off is deliberate: for Korean releases
+this can drop the Hangul part of a title (`백화요란(Inside Out)` → `Inside Out`), which is what Last.fm
+and the streaming services list. File names follow the titles (`RESCENE/PULSE/03 Inside Out.flac`).
 The album gets no MusicBrainz IDs, stays `LISTEN_NEEDS_FIX=1` and is listed under "Rips to fix" with the link
 for adding the disc to MusicBrainz.
 

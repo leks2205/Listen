@@ -267,7 +267,9 @@ impl AlbumMeta {
             put("MUSICBRAINZ_ALBUMARTISTID", a);
         }
         put("MUSICBRAINZ_DISCID", &self.disc_id);
-        put("ENCODEDBY", concat!("Listen ", env!("CARGO_PKG_VERSION"), " (whipper, FLAC -8)"));
+        // The encoder only: Secure and Fast mode both end in `flac -8`; which ripper read the disc
+        // is the rip log's first line.
+        put("ENCODEDBY", concat!("Listen ", env!("CARGO_PKG_VERSION"), " (FLAC -8)"));
         if self.needs_fix {
             put("LISTEN_NEEDS_FIX", "1");
         }

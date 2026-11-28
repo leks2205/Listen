@@ -26,10 +26,6 @@ const UPLOAD_WORDS: &[&str] = &[
     "special clip",
 ];
 
-/// Album suffixes that only describe the release format.
-const FORMAT_SUFFIXES: &[&str] =
-    &[" - single", " - ep", " (single)", " (ep)", " [single]", " [ep]", " - the 1st single"];
-
 /// Hangul, kana or Han characters: a title in an East Asian script, which uploads often pair with a
 /// translated or romanised name in brackets. U+AC00-D7A3, U+1100-11FF, U+3130-318F, U+3040-30FF,
 /// U+4E00-9FFF: a yes/no for a whole title, so the common blocks are enough.
@@ -173,12 +169,7 @@ pub fn artist_variants(first: &str, line: &str) -> Vec<String> {
 pub fn album_variants(album: &str) -> Vec<String> {
     let mut v = Vec::new();
     push(&mut v, album.to_string());
-    let lower = album.to_lowercase();
-    for suf in FORMAT_SUFFIXES {
-        if lower.ends_with(suf) {
-            push(&mut v, album[..album.len() - suf.len()].to_string());
-        }
-    }
+    push(&mut v, listen_core::text::without_format_suffix(album).to_string());
     push(&mut v, clean_title(album));
     let (outer, parts) = brackets(album);
     if has_cjk(&outer) || parts.iter().any(|p| has_cjk(p)) {

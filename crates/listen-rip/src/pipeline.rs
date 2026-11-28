@@ -560,9 +560,12 @@ impl Drop for GnudbTask {
     }
 }
 
+/// gnudb's own 30 s plus [`gnudb::NAME_WAIT`] for the store that names a single entry.
+const GNUDB_WAIT: Duration = Duration::from_secs(30).saturating_add(gnudb::NAME_WAIT);
+
 /// Starts the gnudb lookup for a disc MusicBrainz doesn't know; `None` when no address is set or
 /// the lookup is offline. The task yields `None` when gnudb has nothing usable (failures are
-/// logged, the disc then falls through to CD-Text); it gives up after 30 s.
+/// logged, the disc then falls through to CD-Text); it gives up after [`GNUDB_WAIT`].
 fn start_gnudb(cfg: &JobConfig, http: &reqwest::Client) -> Option<GnudbTask> {
     if matches!(cfg.lookup, Lookup::Offline) {
         return None;
@@ -577,11 +580,9 @@ fn start_gnudb(cfg: &JobConfig, http: &reqwest::Client) -> Option<GnudbTask> {
         let answer = match &lookup {
             Lookup::Given { gnudb: None, .. } | Lookup::Offline => return None,
             Lookup::Given { gnudb: Some(recorded), .. } => {
-                tokio::time::timeout(Duration::from_secs(30), gnudb::resolve(&**recorded, &toc)).await
+                tokio::time::timeout(GNUDB_WAIT, gnudb::resolve(&**recorded, &toc)).await
             }
-            Lookup::Online => {
-                tokio::time::timeout(Duration::from_secs(30), gnudb::lookup(&http, &toc, &email)).await
-            }
+            Lookup::Online => tokio::time::timeout(GNUDB_WAIT, gnudb::lookup(&http, &toc, &email)).await,
         };
         match answer {
             Ok(Ok(entry)) => entry,

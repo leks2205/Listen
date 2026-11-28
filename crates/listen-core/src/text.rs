@@ -1,7 +1,8 @@
 //! Text matching helpers shared by every crate that compares names (song versions, substitutes,
 //! release radar, headphone models, Last.fm and lyrics titles, CD covers). Look here before writing
 //! another "lower-case, letters and digits only" helper; `letters_and_digits_folds_use_text_fold`
-//! (app) fails on a copy. Cutting `(…)`/`[…]`/`{…}` parts out of a title is [`without_brackets`].
+//! (app) fails on a copy. Cutting `(…)`/`[…]`/`{…}` parts out of a title is [`without_brackets`],
+//! a store's release-format suffix ("OMG - Single", "PULSE - EP") is [`without_format_suffix`].
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -38,9 +39,29 @@ pub fn without_brackets(s: &str) -> String {
     base
 }
 
+/// Album suffixes that only describe the release format (lower case; matched ignoring ASCII case).
+const FORMAT_SUFFIXES: &[&str] =
+    &[" - single", " - ep", " (single)", " (ep)", " [single]", " [ep]", " - the 1st single"];
+
+/// `album` without a store's release-format suffix: `"OMG - Single"` gives `"OMG"`, `"PULSE - EP"`
+/// gives `"PULSE"`. A title with no such suffix, or one that is nothing but the suffix, is returned
+/// as it is. Last.fm's album variants and the CD ripper's store names use it.
+pub fn without_format_suffix(album: &str) -> &str {
+    for suf in FORMAT_SUFFIXES {
+        let Some(cut) = album.len().checked_sub(suf.len()) else { continue };
+        if album.is_char_boundary(cut) && album[cut..].eq_ignore_ascii_case(suf) {
+            let bare = &album[..cut];
+            if !bare.trim().is_empty() {
+                return bare;
+            }
+        }
+    }
+    album
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{fold, without_brackets};
+    use super::{fold, without_brackets, without_format_suffix};
     use unicode_normalization::UnicodeNormalization;
 
     #[test]
@@ -69,5 +90,19 @@ mod tests {
         assert_eq!(without_brackets("closer) only"), "closer only");
         assert_eq!(without_brackets("open (never closed"), "open ");
         assert_eq!(without_brackets("러브 다이브 (Love Dive)"), "러브 다이브 ");
+    }
+
+    #[test]
+    fn without_format_suffix_cuts_only_a_release_format() {
+        assert_eq!(without_format_suffix("PULSE - EP"), "PULSE");
+        assert_eq!(without_format_suffix("OMG - Single"), "OMG");
+        assert_eq!(without_format_suffix("Ditto (Single)"), "Ditto");
+        assert_eq!(without_format_suffix("Ditto [EP]"), "Ditto");
+        assert_eq!(without_format_suffix("Bang - The 1st Single"), "Bang");
+        assert_eq!(without_format_suffix(" - Single"), " - Single", "nothing would be left");
+        assert_eq!(without_format_suffix("(EP)"), "(EP)");
+        assert_eq!(without_format_suffix("PULSE"), "PULSE");
+        assert_eq!(without_format_suffix("Sleep"), "Sleep", "a word ending in ep is not a suffix");
+        assert_eq!(without_format_suffix("펄스 - EP"), "펄스");
     }
 }
