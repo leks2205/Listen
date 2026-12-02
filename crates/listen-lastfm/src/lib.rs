@@ -42,6 +42,9 @@ mod api_code {
     pub const TOKEN_NOT_AUTHORISED: i64 = 14;
     pub const TEMPORARILY_UNAVAILABLE: i64 = 16;
     pub const RATE_LIMIT: i64 = 29;
+    /// The API key's owner has no Pro subscription. Since 1 December 2026 Last.fm answers this to every
+    /// method of such a key except sign-in, now playing and scrobbling, so name lookups fail for good.
+    pub const PRO_REQUIRED: i64 = 33;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -68,6 +71,11 @@ impl Error {
             ),
             Error::Bad(_) => false,
         }
+    }
+
+    /// The key may only sign in and scrobble (no Pro): lookups and covers are refused for good.
+    pub fn pro_required(&self) -> bool {
+        matches!(self, Error::Api { code: api_code::PRO_REQUIRED, .. })
     }
 
     /// The session key is no longer valid: sign in again.
@@ -392,6 +400,8 @@ pub struct Resolver {
     client: Client,
     path: Option<PathBuf>,
     cache: tokio::sync::Mutex<HashMap<String, Cached>>,
+    /// Last.fm refused lookups for good (key without Pro): send the cleaned names without asking.
+    lookups_off: std::sync::atomic::AtomicBool,
 }
 
 impl Resolver {
@@ -401,19 +411,42 @@ impl Resolver {
             .and_then(|p| std::fs::read(p).ok())
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Resolver { client, path: cache_file, cache: tokio::sync::Mutex::new(cache) }
+        Resolver {
+            client,
+            path: cache_file,
+            cache: tokio::sync::Mutex::new(cache),
+            lookups_off: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 
     /// The names to send for `t`. On a network error the error is returned (the play waits in the queue);
-    /// names Last.fm doesn't know keep their cleaned spelling.
+    /// names Last.fm doesn't know keep their cleaned spelling, and so does every play when Last.fm refuses
+    /// lookups for good (a key without Pro may still scrobble): a lookup must never hold a scrobble back.
     pub async fn resolve(&self, t: &Track) -> Result<Track, Error> {
+        use std::sync::atomic::Ordering;
         let key = t.key();
         if let Some(c) = self.cache.lock().await.get(&key)
             && now_s() - c.at < CACHE_DAYS * 86400
         {
             return Ok(c.track.clone());
         }
-        let out = self.lookup(t).await?;
+        if self.lookups_off.load(Ordering::Relaxed) {
+            return Ok(plain(t));
+        }
+        let out = match self.lookup(t).await {
+            Ok(out) => out,
+            Err(e) if e.transient() || e.signed_out() => return Err(e),
+            Err(e) => {
+                if e.pro_required() && !self.lookups_off.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "Last.fm refuses name lookups for this API key ({e}); scrobbling the names as played"
+                    );
+                } else if !e.pro_required() {
+                    tracing::warn!("Last.fm lookup failed ({e}); scrobbling the names as played");
+                }
+                return Ok(plain(t));
+            }
+        };
         let mut cache = self.cache.lock().await;
         cache.insert(key, Cached { track: out.clone(), at: now_s() });
         if cache.len() > CACHE_MAX {
@@ -501,6 +534,17 @@ impl Resolver {
             .or_else(|| t.album.as_deref().map(names::clean_title))
             .filter(|a| !a.is_empty());
         Ok(Track { artist, title, album, duration_s: t.duration_s, artist_line: t.artist_line.clone() })
+    }
+}
+
+/// `t` with its own names, cleaned of upload labels: what is sent when Last.fm can't be asked.
+fn plain(t: &Track) -> Track {
+    Track {
+        artist: names::clean_title(&t.artist),
+        title: names::clean_title(&t.title),
+        album: t.album.as_deref().map(names::clean_title).filter(|a| !a.is_empty()),
+        duration_s: t.duration_s,
+        artist_line: t.artist_line.clone(),
     }
 }
 
@@ -672,6 +716,29 @@ mod tests {
         h.update(b"api_keyxxmethodauth.getSessiontokenyysecret");
         let want: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(c.signature(&params), want);
+    }
+
+    #[tokio::test]
+    async fn a_key_without_pro_still_resolves_to_the_played_names() {
+        let e = Error::Api { code: api_code::PRO_REQUIRED, message: "Pro Required".into() };
+        assert!(
+            e.pro_required() && !e.transient() && !e.signed_out(),
+            "a refused lookup must not hold the queue"
+        );
+        let r = Resolver::new(Client::new(Creds { api_key: "k".into(), secret: "s".into() }), None);
+        r.lookups_off.store(true, std::sync::atomic::Ordering::Relaxed);
+        let t = Track {
+            artist: "NewJeans".into(),
+            title: "Ditto (Official Audio)".into(),
+            album: Some("OMG".into()),
+            duration_s: Some(185),
+            artist_line: "NewJeans".into(),
+        };
+        let out = r.resolve(&t).await.unwrap();
+        assert_eq!(
+            (out.artist.as_str(), out.title.as_str(), out.album.as_deref()),
+            ("NewJeans", "Ditto", Some("OMG"))
+        );
     }
 
     #[tokio::test]
