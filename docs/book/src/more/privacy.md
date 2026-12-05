@@ -60,7 +60,7 @@ Neither server returns passwords, cookies, API keys or the token itself. See [Re
 
 ## Single instance and local sockets
 
-Listen runs once per user. A second start talks to the first through a local socket (Linux: in `$XDG_RUNTIME_DIR`) or lock file (Windows) and exits. The audio player mpv is controlled through a private local socket. Neither is reachable from the network.
+Listen runs once per user. A second start talks to the first through a local socket (Linux: in `$XDG_RUNTIME_DIR`) or lock file (Windows) and exits. If the first one does not answer because it hangs while closing, the new start waits up to about 12 seconds for it to go, then ends it and its players and starts normally. The audio player mpv is controlled through a private local socket. Neither is reachable from the network.
 
 ## Reading browser cookies (YouTube Music)
 

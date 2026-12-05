@@ -36,6 +36,7 @@ pub mod notify;
 pub mod playback;
 pub mod remote;
 pub mod secrets;
+pub mod shutdown;
 pub mod single_instance;
 pub mod style;
 #[cfg(target_os = "linux")]

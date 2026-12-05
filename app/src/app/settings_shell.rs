@@ -187,7 +187,16 @@ impl Listen {
             c
         };
         match cmd.args(&args).spawn() {
-            Ok(_) => iced::exit(),
+            Ok(_) => {
+                self.leave_discord();
+                // The new Listen is our child on Windows: end only this process if leaving stalls.
+                crate::shutdown::watchdog(
+                    crate::shutdown::QUIT_GRACE,
+                    crate::shutdown::Leave::ProcessOnly,
+                    "relaunch",
+                );
+                iced::exit()
+            }
             Err(e) => {
                 self.toast_error(format!("Could not relaunch {}: {e}", program.display()));
                 Task::none()

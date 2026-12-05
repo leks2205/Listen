@@ -458,11 +458,7 @@ impl Listen {
                 self.config.settings.queue.side_layout = layout;
                 self.save_config();
             }
-            SidebarMsg::Quit => {
-                self.save_queue_now();
-                self.save_window_state_now();
-                return iced::exit();
-            }
+            SidebarMsg::Quit => return self.quit(),
             SidebarMsg::OpenReleases => {
                 self.sb.popup = None;
                 super::album_page::open_url(RELEASES_URL);

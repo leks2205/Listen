@@ -19,9 +19,12 @@ const LAYOUT: &str = "v1";
 pub const FLUSH_INTERVAL: Duration = Duration::from_secs(30);
 /// …or once this many are pending (fewer, larger writes: less sync churn).
 pub const FLUSH_RECORDS: usize = 50;
-/// A chunk is closed (and becomes immutable) past either limit.
-pub const ROTATE_BYTES: u64 = 4 * 1024 * 1024;
-pub const ROTATE_RECORDS: usize = 2000;
+/// A chunk is closed (and becomes immutable) past either limit. Kept small because sync clients
+/// (Nextcloud) have no delta sync: every append makes every other device download the whole open
+/// chunk again, and a closed chunk is downloaded once. Readers read every chunk, so the size only
+/// changes how many files there are, not the format.
+pub const ROTATE_BYTES: u64 = 256 * 1024;
+pub const ROTATE_RECORDS: usize = 200;
 
 #[derive(Debug, Default, Clone, Copy)]
 struct FileState {
@@ -663,6 +666,50 @@ mod tests {
         let a = ShardStore::open(&dir.0, "m-1").unwrap();
         assert_eq!(a.writer.number, 2, "continues the open chunk");
         assert_eq!(a.len(), ROTATE_RECORDS + 10);
+    }
+
+    #[test]
+    fn chunks_stay_small_for_sync() {
+        let dir = TempDir::new("rotate-bytes");
+        let mut a = ShardStore::open(&dir.0, "m-1").unwrap();
+        for i in 0..ROTATE_RECORDS * 3 {
+            a.append(rec(&format!("s{i}"), "m-1", 1, false)).unwrap();
+            if i % 37 == 0 {
+                a.flush().unwrap();
+            }
+        }
+        a.flush().unwrap();
+        let chunks: Vec<_> = fs::read_dir(dir.0.join("v1/m-1")).unwrap().flatten().collect();
+        assert!(chunks.len() >= 3, "{} chunks", chunks.len());
+        for c in chunks {
+            let len = c.metadata().unwrap().len();
+            assert!(len <= ROTATE_BYTES, "{} is {len} bytes", c.path().display());
+        }
+    }
+
+    #[test]
+    fn an_old_large_open_chunk_is_closed() {
+        let dir = TempDir::new("rotate-old");
+        let own = dir.0.join("v1/m-1");
+        fs::create_dir_all(&own).unwrap();
+        // Written by a version with 4 MB chunks: over today's limit, so it is not appended to.
+        let line = serde_json::to_string(&rec("s0", "m-1", 1, false)).unwrap();
+        let mut text = String::new();
+        while (text.len() as u64) <= ROTATE_BYTES {
+            text.push_str(&line);
+            text.push('\n');
+        }
+        fs::write(own.join("000001.jsonl"), &text).unwrap();
+        let mut a = ShardStore::open(&dir.0, "m-1").unwrap();
+        assert_eq!(a.writer.number, 2);
+        a.append(rec("s1", "m-1", 1, false)).unwrap();
+        a.flush().unwrap();
+        assert_eq!(
+            fs::read_to_string(own.join("000001.jsonl")).unwrap(),
+            text,
+            "the closed chunk is untouched"
+        );
+        assert!(own.join("000002.jsonl").exists());
     }
 
     #[test]

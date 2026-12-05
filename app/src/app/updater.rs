@@ -670,11 +670,8 @@ fn run_windows_installer(installer: &Path) -> Result<(), String> {
 /// repainting keeps the installer waiting for it to close, and the user is left with a frozen
 /// Listen instead of the new version. Queue and window state are saved before this runs.
 fn exit_for_installer() {
-    std::thread::spawn(|| {
-        std::thread::sleep(Duration::from_secs(8));
-        tracing::warn!("shutdown for the update took longer than 8 s; ending the process");
-        std::process::exit(0);
-    });
+    // Only this process: the installer was started by it and must survive.
+    crate::shutdown::watchdog(Duration::from_secs(8), crate::shutdown::Leave::ProcessOnly, "update");
 }
 
 /// The `listen` file one folder down in an unpacked release tarball.

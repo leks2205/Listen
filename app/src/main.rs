@@ -181,13 +181,19 @@ fn main() -> iced::Result {
     }
     // One Listen per user: a second launch brings the running one forward and exits.
     if !listen::single_instance::exempt(&args) {
-        use listen::single_instance::{Instance, acquire, forward_for, install, runtime_dir};
-        match acquire(&runtime_dir(), &forward_for(args.route.as_deref())) {
+        use listen::single_instance::{Instance, acquire, forward_for, install, runtime_dir, take_over};
+        let (dir, forward) = (runtime_dir(), forward_for(args.route.as_deref()));
+        let got = match acquire(&dir, &forward) {
+            Ok(Instance::Stuck { pid }) => take_over(&dir, &forward, pid),
+            other => other,
+        };
+        match got {
             Ok(Instance::Primary(lock)) => install(lock),
             Ok(Instance::Secondary) => {
                 eprintln!("Listen is already running; brought it forward.");
                 std::process::exit(0);
             }
+            Ok(Instance::Stuck { .. }) => unreachable!("take_over resolves a stuck holder"),
             Err(e) => tracing::warn!("single-instance lock unavailable: {e}"),
         }
     }

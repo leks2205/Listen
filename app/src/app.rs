@@ -1626,6 +1626,30 @@ impl Listen {
         self.write_queue(true);
     }
 
+    /// Quits: saves queue and window, clears the Discord status, and arms the exit watchdog so a
+    /// shutdown that stalls cannot leave a frozen Listen (and its players) running.
+    pub(crate) fn quit(&mut self) -> Task<Message> {
+        self.save_queue_now();
+        self.save_window_state_now();
+        self.leave_discord();
+        crate::shutdown::watchdog(crate::shutdown::QUIT_GRACE, crate::shutdown::Leave::WithChildren, "quit");
+        iced::exit()
+    }
+
+    /// Clears the Discord status before leaving (bounded: the IPC is blocking), so a profile never
+    /// keeps showing a song from a Listen that is gone.
+    pub(crate) fn leave_discord(&self) {
+        let discord = self.discord.clone();
+        let (done, wait) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("discord-quit".into()).spawn(move || {
+            discord.quit();
+            let _ = done.send(());
+        });
+        if started.is_ok() {
+            let _ = wait.recv_timeout(Duration::from_millis(800));
+        }
+    }
+
     fn write_queue(&mut self, blocking: bool) {
         if self.ephemeral || self.demo || !self.config.settings.queue.save_play_queue {
             return;
@@ -4373,11 +4397,7 @@ impl Listen {
                             self.show_window()
                         }
                     }
-                    TrayCmd::Quit => {
-                        self.save_queue_now();
-                        self.save_window_state_now();
-                        iced::exit()
-                    }
+                    TrayCmd::Quit => self.quit(),
                 };
             }
             Message::Keyboard(event) => return self.on_key(event),
@@ -4415,7 +4435,7 @@ impl Listen {
             }
             Message::WindowClosed(id) => {
                 if Some(id) == self.main_window {
-                    return iced::exit();
+                    return self.quit();
                 }
             }
             Message::WindowEvent(id, event) => {
