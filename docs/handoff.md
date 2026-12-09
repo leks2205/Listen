@@ -22,6 +22,8 @@ All routes need `Authorization: Bearer <token>`.
   "position_s": 83.2,
   "song": {"server_key": "youtubemusic", "song": <Song>},
   "queue": {"index": 20, "items": [{"server_key": "...", "song": <Song>}]},
+  "modes": {"play_mode": "auto_dj", "repeat": "off", "album_play": true, "skip_singles": false,
+            "focus": false, "heart_rate": false},
   "took_from": "other-device"
 }
 ```
@@ -33,6 +35,15 @@ All routes need `Authorization: Bearer <token>`.
 - `queue` is optional; leave it out when the queue did not change and the server keeps the last one.
   At most 20 songs before and 150 after the current one; `index` points at the current song (during a DJ
   bridge, which is never sent, at the song after it).
+- `modes` goes with every state: the play-mode settings that travel with the music (listen-server
+  releases after 0.10.3 keep it as sent and hand it back, unknown fields included; 0.10.3 and older
+  drop it):
+  - `play_mode`: `off`, `shuffle`, `auto_dj` or `ai_dj`;
+  - `repeat`: `off`, `one` or `all`;
+  - `album_play`, `skip_singles` (Album Play skips singles and EPs), `focus` (Focus mode);
+  - `heart_rate`: heart-rate tempo is on. Informational: it is never applied on takeover, because it
+    needs the taking device's own heart-rate sensor.
+  A change of any of them counts as a change of the state, so it goes out with the next check.
 - `took_from` is sent once, with the state that follows a takeover. The server stamps it with the record's
   `seq` (`took_seq`) and keeps it until the next takeover.
 
@@ -81,8 +92,15 @@ Taking over, in this order:
    `docs/history-sync.md`: same `server_key`, else the only server of that kind; local folders never
    match) and drop the songs that cannot play here. When the current song cannot play here, nothing
    is taken over.
-4. Replace the queue, start the current song at the other device's position now, and send the new
-   state with `took_from`.
+4. Replace the queue with the songs as sent, in their order: an Album Play expansion or a shuffle
+   that happened there is not done again here (shuffle comes over as the flag only).
+5. When the record has `modes`, take them over before the song starts, each through the setter the
+   user's own switch uses (and saved like it): the play mode first (the Auto-DJ or the AI DJ starts
+   and seeds from the song taken over; the AI DJ already on here is reseeded; the AI DJ without a
+   Gemini key here warns and leaves the play mode as it is), then repeat, skip singles, Album Play and
+   Focus. A field that is missing or has a value this app does not know leaves that setting as it is;
+   a record without `modes` (an older app) leaves all of them as they are.
+6. Start the current song at the other device's position now, and send the new state with `took_from`.
 
 The desktop watches mpv's `audio-device-list` for new outputs; the phone uses `AudioDeviceCallback`
 (Bluetooth A2DP/LE, wired, USB headsets and hearing aids).

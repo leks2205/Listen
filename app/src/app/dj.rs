@@ -137,6 +137,33 @@ pub struct Planned {
     whys: Vec<listen_core::queue::Why>,
 }
 
+#[cfg(test)]
+impl Listen {
+    /// A plan for the DJ's current generation arrives (tests elsewhere in the app).
+    pub(super) fn dj_plan_arrives(&mut self, planned: Planned) -> Task<Message> {
+        self.dj_planned(self.dj.generation, Ok(planned))
+    }
+}
+
+#[cfg(test)]
+impl Planned {
+    /// A set of `songs` (each with its reason) without speech, as Gemini's plan would hand it over.
+    pub(super) fn of(songs: Vec<Song>, whys: Vec<listen_core::queue::Why>) -> Self {
+        Self {
+            songs,
+            mood: "calm".into(),
+            line: String::new(),
+            clip: None,
+            clip_secs: 0.0,
+            seed_context: vec![],
+            mode: BreakMode::Between,
+            tts_error: None,
+            pool: vec![],
+            whys,
+        }
+    }
+}
+
 impl DjState {
     pub fn has_key(&self) -> bool {
         self.key.is_some()

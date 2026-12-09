@@ -4,10 +4,12 @@
 //! The device that lost the music pauses. Wire format and rules: `docs/handoff.md`.
 
 use super::history_sync;
+use super::play_mode::PlayMode;
 use super::{Listen, Message};
 use iced::Task;
 use listen_core::config::ServerConfig;
 use listen_core::model::Song;
+use listen_core::queue::Repeat;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -36,6 +38,86 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(WAIT_S + 15);
 /// position `at` is. During a bridge that is the song after it, or the last one sent when none follows.
 fn sent_index(positions: &[usize], at: usize) -> usize {
     positions.iter().position(|&p| p >= at).unwrap_or(positions.len().saturating_sub(1))
+}
+
+/// The play-mode settings that travel with the music (`"modes"` in the record, `docs/handoff.md`). Every
+/// field is optional on the way in: a record from an older app has none, a newer app may send fields this
+/// one does not know, and an unknown value leaves that setting as it is here.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Modes {
+    pub play_mode: Option<PlayMode>,
+    pub repeat: Option<Repeat>,
+    pub album_play: Option<bool>,
+    pub skip_singles: Option<bool>,
+    pub focus: Option<bool>,
+    /// Heart-rate tempo: sent so the others can show it, never applied (it needs this device's own
+    /// heart-rate sensor).
+    pub heart_rate: Option<bool>,
+}
+
+impl PlayMode {
+    /// The mode's name on the wire.
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Shuffle => "shuffle",
+            Self::AutoDj => "auto_dj",
+            Self::AiDj => "ai_dj",
+        }
+    }
+
+    pub fn from_wire(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.wire() == name)
+    }
+}
+
+fn repeat_wire(r: Repeat) -> &'static str {
+    match r {
+        Repeat::Off => "off",
+        Repeat::One => "one",
+        Repeat::All => "all",
+    }
+}
+
+fn repeat_from_wire(name: &str) -> Option<Repeat> {
+    [Repeat::Off, Repeat::One, Repeat::All].into_iter().find(|r| repeat_wire(*r) == name)
+}
+
+impl Modes {
+    pub fn to_json(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        if let Some(m) = self.play_mode {
+            out.insert("play_mode".into(), json!(m.wire()));
+        }
+        if let Some(r) = self.repeat {
+            out.insert("repeat".into(), json!(repeat_wire(r)));
+        }
+        for (key, v) in [
+            ("album_play", self.album_play),
+            ("skip_singles", self.skip_singles),
+            ("focus", self.focus),
+            ("heart_rate", self.heart_rate),
+        ] {
+            if let Some(v) = v {
+                out.insert(key.into(), json!(v));
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// The modes of a record, or `None` when it has none (an app from before modes travelled).
+    pub fn of_record(record: &Value) -> Option<Self> {
+        let m = record.get("modes")?.as_object()?;
+        let flag = |k: &str| m.get(k).and_then(Value::as_bool);
+        Some(Self {
+            play_mode: m.get("play_mode").and_then(Value::as_str).and_then(PlayMode::from_wire),
+            repeat: m.get("repeat").and_then(Value::as_str).and_then(repeat_from_wire),
+            album_play: flag("album_play"),
+            skip_singles: flag("skip_singles"),
+            focus: flag("focus"),
+            heart_rate: flag("heart_rate"),
+        })
+    }
 }
 
 /// Another device as listen-server reports it.
@@ -106,8 +188,8 @@ pub enum HandoffMsg {
     PlayHere(String),
 }
 
-/// What was last sent: playing, the song (uid), the queue fingerprint.
-type Sig = (bool, Option<u64>, u64);
+/// What was last sent: playing, the song (uid), the queue fingerprint, the modes.
+type Sig = (bool, Option<u64>, u64, Modes);
 
 #[derive(Debug, Default)]
 pub struct Handoff {
@@ -260,6 +342,57 @@ impl Listen {
         self.handoff_base().is_some()
     }
 
+    /// The play-mode settings as they go out with every state.
+    pub(super) fn handoff_modes(&self) -> Modes {
+        let playback = &self.config.settings.playback;
+        Modes {
+            play_mode: Some(self.play_mode()),
+            repeat: Some(self.queue.repeat),
+            album_play: Some(playback.album_play),
+            skip_singles: Some(playback.skip_singles),
+            focus: Some(self.focus_on()),
+            heart_rate: Some(self.hr_on()),
+        }
+    }
+
+    /// Takes over another device's modes, each through the setter the user's own switch uses (saved
+    /// like a switch), after the taken-over queue was set and before it starts. Nothing here edits that
+    /// queue: it arrives expanded and shuffled the way it played there.
+    pub(super) fn handoff_apply_modes(&mut self, modes: &Modes) -> Task<Message> {
+        use super::settings_msg::Setting;
+        let mut tasks = Vec::new();
+        // The play mode through the play-mode button's setter: the Auto-DJ and the AI DJ start (and
+        // reseed from the song taken over) as if switched here; the AI DJ without a key here warns and
+        // leaves the mode as it is.
+        // (Always through the setter: the shuffle flag already came with the queue, so `play_mode` may
+        // read Shuffle while the Auto-DJ switch is still on; the setter changes only what differs.)
+        match modes.play_mode {
+            // Already the AI DJ here: it goes on from the song taken over, as after a list started with Play.
+            Some(PlayMode::AiDj) if self.ai_dj_on() => self.dj_reseed(),
+            Some(mode) => tasks.push(self.set_play_mode(mode)),
+            None => {}
+        }
+        if let Some(r) = modes.repeat {
+            self.queue.repeat = r;
+        }
+        if let Some(v) = modes.skip_singles
+            && v != self.config.settings.playback.skip_singles
+        {
+            tasks.push(self.change_setting(Setting::SkipSingles(v)));
+        }
+        if let Some(v) = modes.album_play
+            && v != self.album_play_on()
+        {
+            // The Album Play switch's setter: the queue taken over has no DJ picks to swap and no album
+            // tracks of its own marked to take out, so it only sets the switch (and shuffle in albums).
+            tasks.push(self.change_setting(Setting::AlbumPlay(v)));
+        }
+        if let Some(v) = modes.focus {
+            tasks.push(self.on_focus(super::focus::FocusMsg::Set(v)));
+        }
+        Task::batch(tasks)
+    }
+
     pub(super) fn on_handoff(&mut self, msg: HandoffMsg) -> Task<Message> {
         match msg {
             HandoffMsg::Tick => self.handoff_tick(),
@@ -353,7 +486,8 @@ impl Listen {
         let playing = self.playing_here();
         let pos = self.playback.position.as_secs_f64();
         let queue_sig = self.queue.signature();
-        let sig: Sig = (playing, current.map(|i| i.uid), queue_sig);
+        let modes = self.handoff_modes();
+        let sig: Sig = (playing, current.map(|i| i.uid), queue_sig, modes.clone());
         let due = match &self.handoff.sent {
             None => true,
             Some((s, at, sent_pos)) => {
@@ -374,6 +508,7 @@ impl Listen {
             "playing": playing,
             "position_s": pos,
             "song": current.filter(|i| i.bridge.is_none()).map(|i| wire_song(&i.song, servers)),
+            "modes": modes.to_json(),
         });
         if self.handoff.queue_sent != Some(queue_sig) && self.radio.active.is_none() {
             let at = self.queue.current_position().unwrap_or(0);
@@ -493,7 +628,20 @@ impl Listen {
         }
         tracing::info!("handoff ({trigger:?}): continuing “{}” from {name} at {at:.1} s", songs[start].title);
         self.toast_info(crate::i18n::trf("Continuing from {}.", &[&name]));
-        self.queue.set(songs, start);
+        // The queue comes as it played there: Album Play's albums already expanded, a shuffle already
+        // done. It is never expanded or shuffled again here, and an expansion of a list started here
+        // before (still on its way) is dropped.
+        self.album_list_gen += 1;
+        let modes = Modes::of_record(&record);
+        // Shuffle comes as a flag on the queue (the order is the other device's shuffled one already).
+        let shuffle = match modes.as_ref().and_then(|m| m.play_mode) {
+            Some(PlayMode::AiDj) if !self.ai_dj_available() => self.queue.shuffle(),
+            Some(mode) => mode == PlayMode::Shuffle,
+            None => self.queue.shuffle(),
+        };
+        self.queue.set_in_order(songs, start, shuffle);
+        // A record from an older app has no modes: the ones here stay.
+        let modes_task = modes.map_or_else(Task::none, |m| self.handoff_apply_modes(&m));
         let task = self.start_current();
         if at > 1.0 {
             self.resume_at = Some((self.play_token, Duration::from_secs_f64(at)));
@@ -504,7 +652,7 @@ impl Listen {
         // Playing from here on; the state goes out with the takeover mark.
         self.playback.playing = true;
         self.handoff.sent = None;
-        Task::batch([task, self.handoff_publish(true)])
+        Task::batch([modes_task, task, self.handoff_publish(true)])
     }
 
     /// The other devices playing now (for the strip over the player bar).
@@ -643,6 +791,200 @@ mod tests {
             "song": {"server_key": "local:x", "song": song("a", "x", SourceKind::Local)},
         });
         assert!(queue_of(&record, &here).is_none());
+    }
+
+    #[test]
+    fn modes_round_trip_through_the_record() {
+        let all = Modes {
+            play_mode: Some(PlayMode::AutoDj),
+            repeat: Some(Repeat::One),
+            album_play: Some(true),
+            skip_singles: Some(false),
+            focus: Some(true),
+            heart_rate: Some(false),
+        };
+        let json = all.to_json();
+        assert_eq!(
+            json,
+            json!({"play_mode": "auto_dj", "repeat": "one", "album_play": true, "skip_singles": false,
+                   "focus": true, "heart_rate": false})
+        );
+        assert_eq!(Modes::of_record(&json!({ "modes": json })), Some(all));
+        for m in PlayMode::ALL {
+            assert_eq!(PlayMode::from_wire(m.wire()), Some(m));
+        }
+        // An older app sends none; a newer one may send what this one does not know.
+        assert_eq!(Modes::of_record(&json!({"playing": true})), None);
+        let newer = json!({"modes": {"play_mode": "party", "repeat": "all", "crossfade": 3}});
+        assert_eq!(
+            Modes::of_record(&newer),
+            Some(Modes { repeat: Some(Repeat::All), ..Modes::default() }),
+            "unknown values and fields are left out"
+        );
+    }
+
+    /// The demo app (no listen-server: nothing is sent) with one server the demo songs map to, in Off.
+    fn app() -> Listen {
+        let mut s = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() }).0;
+        s.config.servers = vec![server("demo", SourceKind::Subsonic, "https://music.example.org")];
+        s.config.settings.auto_dj.enabled = false;
+        s.config.settings.ai_dj.enabled = false;
+        s.config.settings.queue.confirm_queue_changes = false;
+        s
+    }
+
+    /// A record of a device that plays `songs` from `index`, with `modes` when given.
+    fn record_of(songs: &[Song], index: usize, modes: Option<Value>) -> Value {
+        let servers = [server("nav-phone", SourceKind::Subsonic, "https://music.example.org")];
+        let wire: Vec<Value> = songs.iter().map(|s| wire_song(s, &servers)).collect();
+        let mut r = json!({
+            "device": "phone", "name": "Phone", "playing": true, "position_s": 0.0,
+            "song": wire[index].clone(),
+            "queue": {"index": index, "items": wire},
+        });
+        if let Some(m) = modes {
+            r["modes"] = m;
+        }
+        r
+    }
+
+    fn take(s: &mut Listen, record: Value) {
+        let _ = s.update(Message::Handoff(HandoffMsg::Fetched(Trigger::Button, Ok(record))));
+    }
+
+    fn queue_ids(s: &Listen) -> Vec<String> {
+        s.queue.iter().map(|i| i.song.id.clone()).collect()
+    }
+
+    /// Songs from three demo albums, interleaved the way a shuffled, expanded queue arrives.
+    fn mixed() -> Vec<Song> {
+        let (a, b, c) =
+            (crate::demo::album_songs(1), crate::demo::album_songs(2), crate::demo::album_songs(3));
+        vec![b[0].clone(), a[2].clone(), c[1].clone(), a[0].clone(), b[2].clone(), c[0].clone()]
+    }
+
+    #[test]
+    fn the_published_modes_follow_every_switch() {
+        let mut s = app();
+        let before = s.handoff_modes();
+        assert_eq!(before.play_mode, Some(PlayMode::Off));
+        assert_eq!(before.album_play, Some(false));
+        let _ = s.update(Message::ToggleAlbumPlay);
+        let _ = s.update(Message::CycleRepeat);
+        let _ = s.update(Message::SetPlayMode(PlayMode::Shuffle));
+        let after = s.handoff_modes();
+        assert_ne!(before, after, "a mode change is a change of what was sent");
+        assert_eq!(after.album_play, Some(true));
+        assert_eq!(after.repeat, Some(Repeat::One));
+        assert_eq!(after.play_mode, Some(PlayMode::Shuffle));
+    }
+
+    #[test]
+    fn a_takeover_applies_the_other_devices_modes() {
+        let mut s = app();
+        s.queue.set(crate::demo::album_songs(0), 0);
+        let songs = mixed();
+        let modes = json!({"play_mode": "shuffle", "repeat": "all", "album_play": true,
+                           "skip_singles": true, "focus": false});
+        take(&mut s, record_of(&songs, 2, Some(modes)));
+        assert_eq!(s.play_mode(), PlayMode::Shuffle);
+        assert_eq!(s.queue.repeat, Repeat::All);
+        assert!(s.album_play_on() && s.config.settings.playback.album_play);
+        assert!(s.config.settings.playback.skip_singles);
+        assert!(!s.focus_on());
+        // The shuffled queue plays in the order it came in, from the song that played there.
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+        assert_eq!(s.queue.current().unwrap().song.id, songs[2].id);
+        // Then Auto-DJ with Focus, from another device.
+        take(&mut s, record_of(&songs, 0, Some(json!({"play_mode": "auto_dj", "focus": true}))));
+        assert_eq!(s.play_mode(), PlayMode::AutoDj);
+        assert!(s.config.settings.auto_dj.enabled && !s.queue.shuffle());
+        assert!(s.focus_on());
+        assert!(s.album_play_on(), "a field left out stays as it is");
+    }
+
+    #[test]
+    fn shuffle_taken_over_switches_the_auto_dj_off_here() {
+        let mut s = app();
+        let _ = s.update(Message::SetPlayMode(PlayMode::AutoDj));
+        let songs = mixed();
+        take(&mut s, record_of(&songs, 0, Some(json!({"play_mode": "shuffle"}))));
+        assert_eq!(s.play_mode(), PlayMode::Shuffle);
+        assert!(!s.config.settings.auto_dj.enabled, "Shuffle is Shuffle alone, as from the button");
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+        // And back: Off from another device un-shuffles without reordering.
+        take(&mut s, record_of(&songs, 0, Some(json!({"play_mode": "off"}))));
+        assert_eq!(s.play_mode(), PlayMode::Off);
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_record_without_modes_keeps_the_ones_here() {
+        let mut s = app();
+        let _ = s.update(Message::SetPlayMode(PlayMode::AutoDj));
+        let _ = s.update(Message::ToggleAlbumPlay);
+        s.queue.repeat = Repeat::One;
+        let before = s.handoff_modes();
+        let songs = mixed();
+        take(&mut s, record_of(&songs, 1, None));
+        assert_eq!(s.handoff_modes(), before);
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn the_ai_dj_without_a_key_here_leaves_the_mode_as_it_is() {
+        let mut s = app();
+        let _ = s.update(Message::SetPlayMode(PlayMode::Shuffle));
+        let songs = mixed();
+        take(&mut s, record_of(&songs, 0, Some(json!({"play_mode": "ai_dj", "repeat": "all"}))));
+        assert_eq!(s.play_mode(), PlayMode::Shuffle, "like the play-mode button without a key");
+        assert!(!s.config.settings.ai_dj.enabled);
+        assert_eq!(s.queue.repeat, Repeat::All, "the other modes still come");
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+        // With a key the AI DJ takes over from the song taken over.
+        s.dj.key = Some("k".into());
+        take(&mut s, record_of(&songs, 3, Some(json!({"play_mode": "ai_dj"}))));
+        assert_eq!(s.play_mode(), PlayMode::AiDj);
+        assert_eq!(s.dj.seed.as_ref().map(|x| x.id.clone()), Some(songs[3].id.clone()));
+    }
+
+    #[test]
+    fn a_queue_taken_over_with_album_play_on_is_not_expanded_again() {
+        let mut s = app();
+        let _ = s.update(Message::ToggleAlbumPlay);
+        // A playlist started with Play here: its album expansion is still on its way.
+        let list = vec![crate::demo::album_songs(4)[1].clone(), crate::demo::album_songs(5)[0].clone()];
+        let _ = s.play_songs(list.clone(), 0);
+        let pending = s.album_list_gen;
+        let songs = mixed();
+        take(&mut s, record_of(&songs, 4, Some(json!({"play_mode": "off", "album_play": true}))));
+        let want: Vec<String> = songs.iter().map(|x| x.id.clone()).collect();
+        assert_eq!(queue_ids(&s), want, "songs from different albums stay as they came, nothing added");
+        assert!(s.album_play_pending.is_none());
+        // The earlier expansion arrives now and is dropped.
+        let album: Vec<(Song, listen_core::queue::Why)> = crate::demo::album_songs(4)
+            .into_iter()
+            .map(|x| {
+                (
+                    x,
+                    listen_core::queue::Why::new(
+                        listen_core::history::Picker::Album,
+                        listen_core::queue::WhyCode::NewToYou,
+                    ),
+                )
+            })
+            .collect();
+        let _ = s.update(Message::AlbumPlayExpanded(
+            super::super::album_play::AlbumPlayFor::ListFirst { generation: pending, list, reseed: false },
+            album,
+        ));
+        assert_eq!(queue_ids(&s), want);
+        // And Album Play turned on by a takeover adds nothing either.
+        let _ = s.update(Message::ToggleAlbumPlay);
+        assert!(!s.album_play_on());
+        take(&mut s, record_of(&songs, 0, Some(json!({"album_play": true}))));
+        assert!(s.album_play_on());
+        assert_eq!(queue_ids(&s), want);
     }
 
     #[test]

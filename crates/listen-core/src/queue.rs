@@ -301,6 +301,15 @@ impl Queue {
         self.position = self.order.iter().position(|&i| i == start);
     }
 
+    /// Replaces the queue with `songs` in exactly this play order (a queue taken over from another
+    /// device, already shuffled and expanded there) and starts at `start`. `shuffle` only sets the flag:
+    /// nothing is reshuffled, and turning shuffle off later keeps this order.
+    pub fn set_in_order(&mut self, songs: Vec<Song>, start: usize, shuffle: bool) {
+        self.shuffle = false;
+        self.set(songs, start);
+        self.shuffle = shuffle;
+    }
+
     /// [`Self::set`] from the first song, each song with its reason (Album Play: the other tracks of an
     /// album the user started a song of say whose album they are; `None` for the user's own songs).
     pub fn set_with_whys(&mut self, songs: Vec<(Song, Option<Why>)>) {
@@ -1365,6 +1374,25 @@ mod tests {
         q.move_item(0, 2);
         assert_eq!(ids(&q), ["b", "c", "a"]);
         assert_eq!(cur(&q), Some("a"));
+    }
+
+    #[test]
+    fn a_queue_set_in_order_is_never_reshuffled() {
+        let mut q = abc();
+        q.set_album_blocks(true);
+        q.toggle_shuffle();
+        let songs: Vec<Song> = ["x", "y", "z", "w"].iter().map(|id| song(id)).collect();
+        for _ in 0..20 {
+            q.set_in_order(songs.clone(), 1, true);
+            assert_eq!(ids(&q), ["x", "y", "z", "w"]);
+            assert_eq!(q.current().unwrap().song.id, "y");
+            assert!(q.shuffle());
+        }
+        // Shuffle off afterwards keeps the order it came in.
+        q.toggle_shuffle();
+        assert_eq!(ids(&q), ["x", "y", "z", "w"]);
+        q.set_in_order(songs, 0, false);
+        assert!(!q.shuffle());
     }
 
     #[test]

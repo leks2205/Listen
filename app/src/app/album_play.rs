@@ -465,4 +465,305 @@ mod tests {
             }
         }
     }
+
+    /// A source that serves the demo albums and an open playlist, and records every call that would
+    /// change a playlist, a favourite, a rating or the server's play queue.
+    struct Counting {
+        playlist: Vec<Song>,
+        reads: std::sync::Mutex<Vec<String>>,
+        writes: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl Counting {
+        fn read(&self, what: String) {
+            self.reads.lock().unwrap().push(what);
+        }
+        fn wrote(&self, what: &str) -> listen_source::Result<()> {
+            self.writes.lock().unwrap().push(what.to_string());
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl listen_source::MusicSource for Counting {
+        fn kind(&self) -> listen_core::model::SourceKind {
+            listen_core::model::SourceKind::Subsonic
+        }
+        fn capabilities(&self) -> listen_source::Capabilities {
+            listen_source::Capabilities::all()
+        }
+        async fn ping(&self) -> listen_source::Result<()> {
+            Ok(())
+        }
+        async fn albums(
+            &self,
+            _: &listen_source::AlbumQuery,
+        ) -> listen_source::Result<listen_core::model::Page<Album>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn album(&self, id: &str) -> listen_source::Result<Album> {
+            self.read(format!("album {id}"));
+            crate::demo::albums()
+                .into_iter()
+                .find(|a| a.id == id)
+                .ok_or(listen_source::SourceError::Unsupported)
+        }
+        async fn artists(
+            &self,
+            _: &listen_source::ListQuery,
+        ) -> listen_source::Result<listen_core::model::Page<listen_core::model::Artist>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn artist(&self, _: &str) -> listen_source::Result<listen_core::model::Artist> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn artist_albums(&self, _: &str) -> listen_source::Result<Vec<Album>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn top_songs(
+            &self,
+            _: &listen_core::model::Artist,
+            _: usize,
+        ) -> listen_source::Result<Vec<Song>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn songs(
+            &self,
+            _: &listen_source::SongQuery,
+        ) -> listen_source::Result<listen_core::model::Page<Song>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn random_songs(&self, _: usize, _: Option<&str>) -> listen_source::Result<Vec<Song>> {
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn search(
+            &self,
+            text: &str,
+            _: usize,
+        ) -> listen_source::Result<listen_core::model::SearchResults> {
+            self.read(format!("search {text}"));
+            Ok(listen_core::model::SearchResults::default())
+        }
+        async fn playlists(&self) -> listen_source::Result<Vec<listen_core::model::Playlist>> {
+            Ok(vec![])
+        }
+        async fn playlist_songs(&self, _: &str) -> listen_source::Result<Vec<Song>> {
+            Ok(self.playlist.clone())
+        }
+        async fn stream(&self, song: &Song) -> listen_source::Result<listen_source::StreamSource> {
+            Ok(listen_source::StreamSource::direct(format!("https://music.example/{}", song.id)))
+        }
+        fn image_url(&self, _: &listen_core::model::ImageRef, _: u32) -> Option<String> {
+            None
+        }
+        // Everything that writes.
+        async fn create_playlist(
+            &self,
+            _: &str,
+            _: &[String],
+        ) -> listen_source::Result<listen_core::model::Playlist> {
+            self.wrote("create_playlist")?;
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn add_to_playlist(&self, _: &str, _: &[String]) -> listen_source::Result<()> {
+            self.wrote("add_to_playlist")
+        }
+        async fn remove_from_playlist(&self, _: &str, _: &[usize]) -> listen_source::Result<()> {
+            self.wrote("remove_from_playlist")
+        }
+        async fn create_smart_playlist(
+            &self,
+            _: &listen_source::SmartPlaylistDef,
+        ) -> listen_source::Result<listen_core::model::Playlist> {
+            self.wrote("create_smart_playlist")?;
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn update_smart_playlist(
+            &self,
+            _: &str,
+            _: &listen_source::SmartPlaylistDef,
+        ) -> listen_source::Result<()> {
+            self.wrote("update_smart_playlist")
+        }
+        async fn delete_playlist(&self, _: &str) -> listen_source::Result<()> {
+            self.wrote("delete_playlist")
+        }
+        async fn rename_playlist(&self, _: &str, _: &str) -> listen_source::Result<()> {
+            self.wrote("rename_playlist")
+        }
+        async fn create_playlist_full(
+            &self,
+            _: &listen_source::NewPlaylist,
+            _: &[String],
+        ) -> listen_source::Result<listen_core::model::Playlist> {
+            self.wrote("create_playlist_full")?;
+            Err(listen_source::SourceError::Unsupported)
+        }
+        async fn set_playlist_order(&self, _: &str, _: &[usize]) -> listen_source::Result<()> {
+            self.wrote("set_playlist_order")
+        }
+        async fn delete_playlist_image(&self, _: &str) -> listen_source::Result<()> {
+            self.wrote("delete_playlist_image")
+        }
+        async fn move_in_playlist(&self, _: &str, _: usize, _: usize) -> listen_source::Result<()> {
+            self.wrote("move_in_playlist")
+        }
+        async fn update_playlist(
+            &self,
+            _: &str,
+            _: &listen_source::PlaylistUpdate,
+        ) -> listen_source::Result<()> {
+            self.wrote("update_playlist")
+        }
+        async fn upload_playlist_image(&self, _: &str, _: &[u8], _: &str) -> listen_source::Result<()> {
+            self.wrote("upload_playlist_image")
+        }
+        async fn set_favorite(&self, _: &[String], _: bool) -> listen_source::Result<()> {
+            self.wrote("set_favorite")
+        }
+        async fn set_disliked(&self, _: &[String], _: bool) -> listen_source::Result<()> {
+            self.wrote("set_disliked")
+        }
+        async fn set_favorite_items(
+            &self,
+            _: listen_source::ItemKind,
+            _: &[String],
+            _: bool,
+        ) -> listen_source::Result<()> {
+            self.wrote("set_favorite_items")
+        }
+        async fn set_rating(&self, _: &str, _: u8) -> listen_source::Result<()> {
+            self.wrote("set_rating")
+        }
+        async fn set_item_rating(
+            &self,
+            _: listen_source::ItemKind,
+            _: &str,
+            _: u8,
+        ) -> listen_source::Result<()> {
+            self.wrote("set_item_rating")
+        }
+        async fn save_play_queue(&self, _: &listen_source::PlayQueue) -> listen_source::Result<()> {
+            self.wrote("save_play_queue")
+        }
+    }
+
+    /// Album Play's network step as the app runs it (`album_play_task`, the AI DJ's plan), through the
+    /// app's own sources.
+    fn expand_via(
+        s: &Listen,
+        picks: Vec<(Song, Why)>,
+        played: &HashSet<String>,
+        limit: usize,
+    ) -> Vec<(Song, Why)> {
+        let sources = s.sources.clone();
+        iced::futures::executor::block_on(listen_source::album_play::expand(
+            |song: &Song| sources.get(&song.server_id).cloned(),
+            picks,
+            played,
+            s.config.settings.playback.skip_singles,
+            limit,
+        ))
+    }
+
+    /// Album Play may read albums and write the play queue, nothing else: a playlist started with Play,
+    /// an Auto-DJ fill, an AI DJ set and the on/off swap never write a playlist (or a favourite, a
+    /// rating, the server's play queue), and the open playlist page keeps its own songs.
+    #[test]
+    fn album_play_never_writes_a_playlist_and_the_playlist_keeps_its_songs() {
+        let mut s = boot();
+        let (a, b, c) =
+            (crate::demo::album_songs(1), crate::demo::album_songs(2), crate::demo::album_songs(3));
+        let list = vec![b[1].clone(), a[0].clone(), c[1].clone()];
+        let fake = std::sync::Arc::new(Counting {
+            playlist: list.clone(),
+            reads: Default::default(),
+            writes: Default::default(),
+        });
+        s.sources.insert(list[0].server_id.clone(), fake.clone());
+        // The playlist page is open on it.
+        let mut detail = crate::demo::navidrome_playlist();
+        detail.songs = list.clone();
+        let playlist_id = detail.playlist.id.clone();
+        s.library.playlist = Some(detail);
+        let _ = s.playlist_page_loaded();
+        let rows_before = s.playlist_page.rows.clone();
+        assert_eq!(rows_before.len(), list.len());
+
+        // D4: Play on the playlist with Album Play on.
+        let _ = s.play_songs(list.clone(), 0);
+        let generation = s.album_list_gen;
+        let first = expand_via(&s, user_picks(list[..1].to_vec()), &HashSet::new(), 1);
+        assert!(!first.is_empty());
+        let played = albums_of(first.iter().map(|(x, _)| x));
+        let _ = s.update(Message::AlbumPlayExpanded(
+            AlbumPlayFor::ListFirst { generation, list: list.clone(), reseed: false },
+            first,
+        ));
+        let rest = expand_via(&s, user_picks(list[1..].to_vec()), &played, LIST_ALBUMS);
+        let _ = s.update(Message::AlbumPlayExpanded(AlbumPlayFor::ListRest(generation), rest));
+        let mut want = album_ids(2);
+        want.extend(album_ids(1));
+        want.extend(album_ids(3));
+        assert_eq!(ids(&s), want, "the queue holds the albums");
+
+        // An Auto-DJ fill.
+        s.autodj_gen += 1;
+        s.autodj_busy = true;
+        s.autodj_for_ai = false;
+        let generation = s.autodj_generation();
+        let fill =
+            AutoDjFill { songs: crate::demo::album_songs(4), similar: Default::default(), seed: "x".into() };
+        let _ = s.update(Message::AutoDjFilled(generation, Ok(fill)));
+        let picks = s.album_play_pending.take().expect("the fill asked for an album");
+        let out = expand_via(&s, picks, &s.albums_played(&[]), 1);
+        let _ = s.update(Message::AlbumPlayExpanded(AlbumPlayFor::AutoDj(generation), out));
+
+        // An AI DJ set.
+        s.dj.key = Some("k".into());
+        let _ = s.update(Message::SetPlayMode(crate::app::play_mode::PlayMode::AiDj));
+        let note = Why::new(Picker::AiDj, WhyCode::AiDj { note: "for you".into() });
+        let set = expand_via(
+            &s,
+            vec![(crate::demo::album_songs(5)[1].clone(), note)],
+            &s.albums_played(&[]),
+            usize::MAX,
+        );
+        assert!(!set.is_empty());
+        let (songs, whys): (Vec<Song>, Vec<Why>) = set.into_iter().unzip();
+        let _ = s.dj_plan_arrives(crate::app::dj::Planned::of(songs, whys));
+
+        // Off and on again: the albums to come go, the picks to come become albums.
+        let _ = s.update(Message::ToggleAlbumPlay);
+        s.queue.add_picked(vec![(
+            crate::demo::album_songs(6)[0].clone(),
+            Why::new(Picker::AutoDj, WhyCode::NewToYou),
+        )]);
+        let _ = s.update(Message::ToggleAlbumPlay);
+        let picks = s.queue.upcoming_auto_picks();
+        let uids: Vec<u64> = picks.iter().map(|p| p.0).collect();
+        let out = expand_via(
+            &s,
+            picks.into_iter().map(|(_, x, w)| (x, w)).collect(),
+            &s.albums_played(&uids),
+            usize::MAX,
+        );
+        let _ = s.update(Message::AlbumPlayExpanded(AlbumPlayFor::Swap(uids), out));
+        let _ = s.update(Message::ToggleAlbumPlay);
+
+        assert!(
+            fake.reads.lock().unwrap().iter().any(|r| r.starts_with("album ")),
+            "the albums came from the source"
+        );
+        assert_eq!(*fake.writes.lock().unwrap(), Vec::<String>::new(), "Album Play wrote to the server");
+        let open = s.library.playlist.as_ref().expect("the playlist is still open");
+        assert_eq!(open.playlist.id, playlist_id);
+        assert_eq!(
+            open.songs.iter().map(|x| &x.id).collect::<Vec<_>>(),
+            list.iter().map(|x| &x.id).collect::<Vec<_>>(),
+            "the playlist shows its own songs, not the albums"
+        );
+        s.playlist_rows_sync();
+        assert_eq!(s.playlist_page.rows, rows_before);
+    }
 }
