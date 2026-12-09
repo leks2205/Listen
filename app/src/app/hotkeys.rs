@@ -78,6 +78,7 @@ impl Listen {
             "skipForward" => Some(Message::SkipForward),
             "skipBackward" => Some(Message::SkipBackward),
             "toggleShuffle" => Some(Message::ToggleShuffle),
+            "albumPlay" => Some(Message::ToggleAlbumPlay),
             "toggleRepeat" => Some(Message::CycleRepeat),
             "volumeUp" => Some(Message::VolumeWheel(1.0)),
             "volumeDown" => Some(Message::VolumeWheel(-1.0)),

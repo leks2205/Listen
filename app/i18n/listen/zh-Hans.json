@@ -2106,5 +2106,13 @@
 "{} did not answer within {} s": "{} 在 {} 秒内没有响应",
 "{}: could not be read as a theme ({})": "{}：无法作为主题读取（{}）",
 "Play next (shuffled)": "下一个（随机）",
-"Play last (shuffled)": "最后（随机）"
+"Play last (shuffled)": "最后（随机）",
+"From the album of “{}”": "来自“{}”所在的专辑",
+"Album Play: picked songs play their whole album": "整张专辑：选中的歌曲播放其整张专辑",
+"Album Play is on: picked songs play their whole album": "整张专辑已开启：选中的歌曲播放其整张专辑",
+"Toggle Album Play": "开启/关闭整张专辑",
+"Album Play": "整张专辑",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "自动 DJ、AI DJ、电台或你开始播放的列表选中的每首歌，都会从第 1 首到最后一首播放其整张专辑，然后才是下一张专辑。可与任何播放模式同时使用。",
+"Album Play: skip singles": "整张专辑：跳过单曲",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "整张专辑会跳过单曲和 EP（3 首及以下）。"
 }

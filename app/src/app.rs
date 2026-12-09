@@ -25,6 +25,7 @@ use std::time::Duration;
 pub mod about;
 pub mod advanced;
 pub mod album_page;
+pub mod album_play;
 pub mod analysis;
 pub mod appearance;
 pub mod artist_page;
@@ -636,6 +637,13 @@ pub struct Listen {
     /// Version keys of every song played since Listen started: the Auto-DJ
     /// and the AI DJ don't pick them (or another version of them) again.
     session_played: std::collections::HashSet<String>,
+    /// Albums Album Play queued this session (`album_play::album_key`): not queued again.
+    album_play_seen: std::collections::HashSet<String>,
+    /// Stale guard of a list started with Play while Album Play is on (its albums arrive later).
+    album_list_gen: u64,
+    /// Tests: the picks the last Auto-DJ fill handed to Album Play (the album task does not run there).
+    #[cfg(test)]
+    album_play_pending: Option<Vec<(Song, listen_core::queue::Why)>>,
     /// Auto-DJ picks so far: every eighth is a forgotten favourite (`memory.rs`).
     dj_picks_counted: usize,
     /// Flow weights learnt from early skips (`flow_weights.rs`), with the history length they were fitted on.
@@ -942,6 +950,10 @@ pub enum Message {
     /// An Auto-DJ fill that knows which songs came from the similar list (reasons for the queue).
     /// An Auto-DJ fetch answered; the number is `autodj_gen` when it started.
     AutoDjFilled(u64, Result<AutoDjFill, String>),
+    /// Album Play fetched the albums of some picks: what they were for, and the tracks to queue.
+    AlbumPlayExpanded(album_play::AlbumPlayFor, Vec<(Song, listen_core::queue::Why)>),
+    /// The Album Play toggle (player bar, queue header, tray, hotkey `albumPlay`).
+    ToggleAlbumPlay,
     /// A planned AI DJ set (generation, result).
     DjPlanned(u64, Result<dj::Planned, listen_dj::DjError>),
     /// Periodic AI DJ refill check.
@@ -1241,6 +1253,10 @@ impl Listen {
             modifiers: iced::keyboard::Modifiers::default(),
             seek_preview: None,
             session_played: Default::default(),
+            album_play_seen: Default::default(),
+            album_list_gen: 0,
+            #[cfg(test)]
+            album_play_pending: None,
             dj_picks_counted: 0,
             flow_learnt,
             flow_learnt_len: 0,
@@ -1337,6 +1353,7 @@ impl Listen {
         }
         state.history_boot();
         state.restore_queue();
+        state.queue.set_album_blocks(state.config.settings.playback.album_play);
         state.dj_boot();
         state.translation_key_boot();
         state.rip_boot();
@@ -2558,8 +2575,6 @@ impl Listen {
                     picked.len(),
                     if self.autodj_for_ai { " (fallback for the AI DJ)" } else { "" }
                 );
-                let had_next = self.queue.peek_next().is_some();
-                let refs: Vec<ImageRef> = picked.iter().filter_map(|s| s.image.clone()).collect();
                 // Why each song is here ("Why this song?").
                 let now = listen_core::history::now_secs();
                 let listening = listen_dj::Listening::new(&self.history.entries, now);
@@ -2586,26 +2601,47 @@ impl Listen {
                     queued.iter().chain(&self.session_played).chain(&blocked).cloned().collect();
                 // Not in heart-rate mode: a favourite at another tempo would break the run.
                 let picked = if tempo.is_some() { picked } else { self.with_forgotten(picked, &skip) };
-                let uids = self.queue.add_picked(picked);
-                // Focus mode: sung picks are swapped for their instrumental version when the source has one.
-                let instrumentals = if focus { self.focus_instrumentals(&uids) } else { Task::none() };
-                let images = Task::batch([self.request_images(refs.iter().map(Some)), instrumentals]);
-                if let Some(play) = self.dj_after_fill() {
-                    return Task::batch([images, play]);
+                if self.album_play_on() {
+                    // Album Play: the top pick as it comes is the seed of one album (the next fill
+                    // follows once its last track plays); the fill stays busy until it arrives.
+                    self.autodj_busy = true;
+                    self.autodj_since = Some(std::time::Instant::now());
+                    let played = self.albums_played(&[]);
+                    #[cfg(test)]
+                    {
+                        self.album_play_pending = Some(picked.clone());
+                    }
+                    let purpose = album_play::AlbumPlayFor::AutoDj(generation);
+                    return self.album_play_task(picked, played, 1, purpose);
                 }
-                if had_next {
-                    return images;
-                }
-                // The queue had run dry: start what just arrived.
-                return match self.keep_going() {
-                    Some(play) => Task::batch([images, play]),
-                    None => Task::batch([images, self.refresh_next()]),
-                };
+                return self.autodj_queue(picked, focus);
             }
             Err(e) => tracing::warn!("Auto-DJ: {e}"),
         }
 
         Task::none()
+    }
+
+    /// Queues the Auto-DJ's picks (each with its reason; with Album Play the tracks of one album), starts
+    /// them when the queue had run dry, and fetches their covers.
+    fn autodj_queue(&mut self, picked: Vec<(Song, listen_core::queue::Why)>, focus: bool) -> Task<Message> {
+        let had_next = self.queue.peek_next().is_some();
+        let refs: Vec<ImageRef> = picked.iter().filter_map(|(s, _)| s.image.clone()).collect();
+        let uids = self.queue.add_picked(picked);
+        // Focus mode: sung picks are swapped for their instrumental version when the source has one.
+        let instrumentals = if focus { self.focus_instrumentals(&uids) } else { Task::none() };
+        let images = Task::batch([self.request_images(refs.iter().map(Some)), instrumentals]);
+        if let Some(play) = self.dj_after_fill() {
+            return Task::batch([images, play]);
+        }
+        if had_next {
+            return images;
+        }
+        // The queue had run dry: start what just arrived.
+        match self.keep_going() {
+            Some(play) => Task::batch([images, play]),
+            None => Task::batch([images, self.refresh_next()]),
+        }
     }
 
     /// A fill that never came back stops blocking later ones; if it still comes back, its generation is
@@ -2633,6 +2669,10 @@ impl Listen {
         if self.ai_dj_on()
             && let Some(song) = songs.get(start).cloned()
         {
+            // Album Play: the song's album plays, and seeds the DJ.
+            if let Some(task) = self.album_play_list(std::slice::from_ref(&song), 0, true) {
+                return task;
+            }
             self.note_skip();
             self.queue.set(vec![song], 0);
             self.dj_reseed();
@@ -2646,6 +2686,10 @@ impl Listen {
     fn play_songs(&mut self, songs: Vec<Song>, start: usize) -> Task<Message> {
         if songs.is_empty() {
             return Task::none();
+        }
+        // Album Play: each song of the list plays its album (an album itself plays as it is).
+        if let Some(task) = self.album_play_list(&songs, start, false) {
+            return task;
         }
         self.note_skip();
         self.queue.set(songs, start);
@@ -4388,6 +4432,7 @@ impl Listen {
                     TrayCmd::Next => self.handle(Message::Next),
                     TrayCmd::Previous => self.handle(Message::Previous),
                     TrayCmd::Stop => self.handle(Message::Stop),
+                    TrayCmd::AlbumPlay => self.handle(Message::ToggleAlbumPlay),
                     TrayCmd::Show => self.show_window(),
                     // A click on the icon hides the window again when minimize-to-tray is on.
                     TrayCmd::Toggle => {
@@ -4555,6 +4600,10 @@ impl Listen {
                 return self.autodj_loaded(self.autodj_gen, fill);
             }
             Message::AutoDjFilled(generation, result) => return self.autodj_loaded(generation, result),
+            Message::AlbumPlayExpanded(purpose, picks) => return self.album_play_expanded(purpose, picks),
+            Message::ToggleAlbumPlay => {
+                return self.change_setting(settings_msg::Setting::AlbumPlay(!self.album_play_on()));
+            }
             Message::DjPlanned(generation, result) => return self.dj_planned(generation, result),
             Message::DjCheck => {
                 self.autodj_timeout();

@@ -29,6 +29,29 @@ With the AI DJ on, clicking a single song in a list plays that song alone and ma
 
 **The DJs stay in the scene of what is playing.** Every song the Auto-DJ or the AI DJ adds (similar songs, favourites from your history, random filler) must belong to the scene of the playing song: the same language, the same genre and an era within a decade (the 1990s fit the 1980s, the 2020s don't). The playing song leads: after you pick a 1980s ballad, the next songs are from the 1980s or 1990s even if the songs before it were recent K-pop. When too few candidates are left, songs of that scene from your history and your analysed songs fill up (ones you have played first), never songs of another scene. The AI DJ is also told the scene and each candidate's scene. Without anything known about the playing song's scene, nothing is filtered; when nothing of the scene is left at all, songs whose scene is unknown are kept so the music doesn't stop (never ones of a known other scene). The log line: `AI DJ pool: 23 kept, 17 rejected (other scene 9, other era 6, unknown 2, no language 0) [session scene ko · pop · 1980s …]`. `listen --check-ai-dj-pool <analysis copy> <embeddings dir> <history.jsonl> [--at TITLE]` replays the pool at a moment of your history.
 
+## Album Play
+
+**Album Play** is a separate toggle next to the play-mode button: the album icon in the player bar, the album chip in the queue header (it reads **Albums** while on), the tray menu entry **Toggle Album Play**, the hotkey **Toggle Album Play** (`albumPlay`) and **Settings → Playback → Album Play**. It works together with every play mode. While it is on, every song a picker chooses is only the seed: Listen queues that song's **whole album, from track 1 to the last**, and starts the next album only after it. The picked song gets no head start: if it is track 7, the album still starts at track 1.
+
+| Who picks | With Album Play on |
+|---|---|
+| **Auto-DJ** and [autoplay](#autoplay) | Each fill queues one album: the album of the Auto-DJ's top pick (its usual ranking, scene and flow rules choose the pick). The next fill comes when the album is nearly over. |
+| **AI DJ** | A set has at most two picks, and each becomes its album. The DJ is told that each pick starts a whole album and prefers songs from proper albums. It talks between albums: its break airs before track 1. |
+| **Radio**, **Start radio** | The radio's songs play as their albums, in order. |
+| **Play** on a playlist, search results or any song list | Each song becomes its album, in list order; songs from one album give that album once. The first album starts as soon as it is loaded, the others follow. Playing an album page is unchanged (it already is the album). |
+
+Details:
+
+- Inside an album the tracks play gapless as always; DJ transitions, bridges and the AI DJ's talk only happen between albums.
+- An album that already played or was queued in this session is not queued again (the next pick is used). A list you start yourself plays even an album you heard earlier.
+- A pick whose album can't be found plays on its own. A YouTube Music video is first mapped to its song (with its album).
+- The album plays exactly as the source lists it, with every track (also songs you snoozed or marked "Not interested"), including clean and explicit versions or bonus tracks on YouTube Music.
+- **Skip singles** (**Settings → Playback → Album Play: skip singles**, off by default) leaves out singles and EPs with three tracks or fewer.
+- The picked track keeps its reason in the queue ("Why this song?"); the other tracks say "From the album of “…”". They are not DJ choices, so skipping one of them teaches the DJs nothing.
+- **Turning it on** swaps the songs the DJs or a radio added that have not started for their albums; the playing song plays to its end, and songs you queued yourself stay where they are. **Turning it off** lets the playing album finish and takes the albums still to come out of the queue (songs you queued stay; a list you started goes back to its own songs); then the normal picker goes on.
+- **Shuffle** moves whole albums: the tracks of an album stay together and in order. **Repeat All** loops the queue album by album.
+- While Album Play is on, a **Next album** button sits next to Next in the player bar (also Alt+Next and the hotkey **Next album**).
+
 ## Repeat
 
 The repeat button cycles **Off, One, All**:

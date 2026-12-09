@@ -9,6 +9,8 @@ pub enum TrayCmd {
     Next,
     Previous,
     Stop,
+    /// Album Play on or off.
+    AlbumPlay,
     /// "Open main window".
     Show,
     /// A click on the icon.
@@ -29,6 +31,7 @@ pub fn menu(playing: bool) -> Vec<Option<(&'static str, TrayCmd)>> {
         Some(("Next Track", TrayCmd::Next)),
         Some(("Previous Track", TrayCmd::Previous)),
         Some(("Stop", TrayCmd::Stop)),
+        Some(("Toggle Album Play", TrayCmd::AlbumPlay)),
         None,
         Some(("Open main window", TrayCmd::Show)),
         Some(("Quit", TrayCmd::Quit)),
@@ -49,6 +52,7 @@ mod tests {
                 Some("Next Track"),
                 Some("Previous Track"),
                 Some("Stop"),
+                Some("Toggle Album Play"),
                 None,
                 Some("Open main window"),
                 Some("Quit")

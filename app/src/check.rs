@@ -44,6 +44,51 @@ pub fn youtube_music() -> i32 {
     )
 }
 
+/// One Album Play expansion of a radio pick against the real account: prints the album, its tracks in
+/// play order and whether it starts at track 1 with the pick inside it.
+async fn album_play_step(yt: &listen_ytmusic::YouTubeMusic, pick: &listen_core::model::Song) {
+    use listen_core::history::Picker;
+    use listen_core::queue::{Why, WhyCode};
+    let t = std::time::Instant::now();
+    let why = Why::new(Picker::AutoDj, WhyCode::NewToYou);
+    let expanded = listen_source::album_play::expand_with(
+        vec![((pick.clone(), why), ())],
+        |(s, _): &(listen_core::model::Song, Why), ()| {
+            let s = s.clone();
+            async move {
+                if listen_core::album_play::album_key(&s).is_some() {
+                    return None;
+                }
+                listen_source::album_play::album_song(yt, &s).await
+            }
+        },
+        |id: String, ()| async move { yt.album(&id).await.map_err(|e| e.to_string()) },
+        &Default::default(),
+        false,
+        1,
+    )
+    .await;
+    let kind = if pick.album_id.is_some() { "song" } else { "video" };
+    let numbers: Vec<Option<u32>> = expanded.iter().map(|(s, _)| s.track_number).collect();
+    let ordered = numbers.windows(2).all(|w| w[0] <= w[1]);
+    let seed_in = expanded.iter().any(|(_, w)| w.picker == Picker::AutoDj);
+    let album = expanded.first().and_then(|(s, _)| s.album.clone()).unwrap_or_default();
+    let whole = expanded.len() > 1 || numbers.first() == Some(&Some(1));
+    let mark = if ordered && seed_in && whole { "✓" } else { "✗" };
+    println!(
+        "{mark} album play: radio pick “{}” ({kind}) → {} tracks of “{album}” in {:.1}s (from track {}, pick inside: {seed_in})",
+        pick.title,
+        expanded.len(),
+        t.elapsed().as_secs_f32(),
+        numbers.first().copied().flatten().map_or("?".into(), |n| n.to_string()),
+    );
+    for (s, w) in &expanded {
+        let n = s.track_number.map_or("?".into(), |n| n.to_string());
+        let seed = if w.picker == Picker::AutoDj { "  ← the pick" } else { "" };
+        println!("    {n:>2}. {}{seed}", s.title);
+    }
+}
+
 async fn run() -> Result<(), String> {
     let (mut profile, header) =
         tokio::task::spawn_blocking(listen_ytmusic::browser::detect).await.map_err(|e| e.to_string())??;
@@ -205,6 +250,20 @@ async fn run() -> Result<(), String> {
                 Err(e) => println!("recommended: error: {e}"),
             },
             Err(e) => println!("recommended: could not read \"{}\": {e}", p.name),
+        }
+    }
+    // Album Play (read-only): the song radio of the first library track, its first pick expanded to its
+    // whole album the way the Auto-DJ does it (a video is mapped to its song first).
+    if let Some(seed) = songs.as_ref().ok().and_then(|p| p.items.first()) {
+        match yt.similar_songs(seed, 10).await {
+            Ok(radio) if !radio.is_empty() => {
+                album_play_step(&yt, &radio[0]).await;
+                if let Some(video) = radio.iter().find(|s| s.album_id.is_none()) {
+                    album_play_step(&yt, video).await;
+                }
+            }
+            Ok(_) => println!("album play: the radio of “{}” is empty", seed.title),
+            Err(e) => println!("✗ album play: radio of “{}”: {e}", seed.title),
         }
     }
     // Opens a random handful of playlists and albums with human pauses: this is a real account and must not
@@ -626,6 +685,7 @@ async fn run_ai_dj(check: AiDjCheck) -> Result<(), String> {
             show: listen_dj::Show { language, location: &settings.location, notes: &settings.notes },
             requests,
             requests_fresh: round == 2,
+            album_play: false,
         };
         if check.dump {
             println!("\n— prompt {round}:\n{}", listen_dj::prompt::user_prompt(&req));

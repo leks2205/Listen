@@ -15,6 +15,8 @@ const fn action(id: &'static str, label: &'static str, allow_global: bool) -> Ho
 
 /// Every Feishin hotkey action, in the order of its settings table.
 pub const HOTKEY_ACTIONS: &[HotkeyAction] = &[
+    // Listen's own: Album Play on or off.
+    action("albumPlay", "Toggle Album Play", true),
     action("browserBack", "Browser back", false),
     action("browserForward", "Browser forward", false),
     action("favoriteCurrentAdd", "Favorite current song", true),

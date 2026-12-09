@@ -28,9 +28,72 @@ pub(super) fn min_width(state: &Listen, squeeze: u8) -> f32 {
         9.0
     } else {
         7.0
-    } + if heart { 1.0 } else { 0.0 };
+    } + if heart { 1.0 } else { 0.0 }
+        + if album_toggle_shown(state, squeeze) { 1.0 } else { 0.0 }
+        + if state.album_play_on() { 1.0 } else { 0.0 };
     let bpm = if heart && state.hr_button_bpm().is_some() { HEART_BPM_W } else { 0.0 };
     n * metrics::CONTROL + (n - 1.0) * metrics::space_sm() + bpm
+}
+
+/// The Album Play toggle shows unless the bar is at its narrowest (then only while it is on).
+fn album_toggle_shown(state: &Listen, squeeze: u8) -> bool {
+    squeeze < 2 || state.album_play_on()
+}
+
+/// Widget ids of the Album Play toggle and the Next album button (UI tests click them).
+pub const ALBUM_PLAY_ID: &str = "album-play-button";
+pub const NEXT_ALBUM_ID: &str = "next-album-button";
+
+/// The Album Play toggle: the album icon, filled and highlighted while on. Shared with the queue header.
+pub(crate) fn album_play_button<'a>(
+    state: &'a Listen,
+    icon_size: f32,
+    side: f32,
+    id: &'static str,
+) -> Element<'a, Message> {
+    let t = state.tokens;
+    let on = state.album_play_on();
+    let glyph = icon(
+        if on { Icon::RiAlbumFill } else { Icon::RiAlbumLine },
+        icon_size,
+        if on { t.primary } else { t.foreground },
+    );
+    let b = button(container(glyph).id(iced::widget::Id::new(id)).center(Length::Fill))
+        .width(side)
+        .height(side)
+        .padding(0)
+        .style(style::icon_button(t, on))
+        .on_press(Message::ToggleAlbumPlay);
+    let label = if on {
+        tr("Album Play is on: picked songs play their whole album")
+    } else {
+        tr("Album Play: picked songs play their whole album")
+    };
+    tip_raw(state, b, label, Some("albumPlay"), Position::Top)
+}
+
+/// "Next album" (Alt+Next), shown while Album Play is on: the next-track arrow with a small album.
+pub(crate) fn next_album_button<'a>(
+    state: &'a Listen,
+    icon_size: f32,
+    side: f32,
+    id: &'static str,
+) -> Element<'a, Message> {
+    let t = state.tokens;
+    let enabled = state.queue.current().is_some() && !state.radio_active();
+    let glyph = row![
+        icon(Icon::LuSkipForward, icon_size * 0.8, t.foreground),
+        icon(Icon::RiAlbumLine, icon_size * 0.55, t.foreground)
+    ]
+    .spacing(0)
+    .align_y(Alignment::End);
+    let b = button(container(glyph).id(iced::widget::Id::new(id)).center(Length::Fill))
+        .width(side)
+        .height(side)
+        .padding(0)
+        .style(style::icon_button(t, false))
+        .on_press_maybe(enabled.then_some(Message::NextAlbum));
+    tip_raw(state, b, tr("Next album"), Some("nextAlbum"), Position::Top)
 }
 
 /// Room for the target BPM beside the heart.
@@ -179,6 +242,10 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
                 Position::Top,
             )
         })
+        .push(
+            album_toggle_shown(state, squeeze)
+                .then(|| album_play_button(state, size, metrics::CONTROL, ALBUM_PLAY_ID)),
+        )
         .push(heart_shown(state, squeeze).then(|| heart_button(state, size, metrics::CONTROL, HEART_ID)))
         .push(ctl(Icon::LuSkipBack, size, false, Message::PreviousClick, "Previous track", Some("previous")));
     if skips {
@@ -204,6 +271,7 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
     }
     controls = controls
         .push(ctl(Icon::LuSkipForward, size, false, Message::NextClick, "Next track", Some("next")))
+        .push(state.album_play_on().then(|| next_album_button(state, size, metrics::CONTROL, NEXT_ALBUM_ID)))
         .push(ctl_if(
             repeat_icon,
             size,

@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime};
 /// How many playlist songs the default [`MusicSource::playlist_recommendations`] seeds from.
 pub const RECOMMENDATION_SEEDS: usize = 3;
 
+pub mod album_play;
 pub mod clientside;
 pub mod nsp;
 pub mod sorting;

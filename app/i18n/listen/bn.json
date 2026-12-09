@@ -2594,5 +2594,13 @@
 "{} did not answer within {} s": "{} {} সেকেন্ডের মধ্যে সাড়া দেয়নি",
 "{}: could not be read as a theme ({})": "{}: থিম হিসেবে পড়া যায়নি ({})",
 "Play next (shuffled)": "পরবর্তী (এলোমেলো)",
-"Play last (shuffled)": "শেষ (এলোমেলো)"
+"Play last (shuffled)": "শেষ (এলোমেলো)",
+"From the album of “{}”": "“{}”-এর অ্যালবাম থেকে",
+"Album Play: picked songs play their whole album": "পুরো অ্যালবাম: বাছাই করা গান তার পুরো অ্যালবাম বাজায়",
+"Album Play is on: picked songs play their whole album": "পুরো অ্যালবাম চালু: বাছাই করা গান তার পুরো অ্যালবাম বাজায়",
+"Toggle Album Play": "পুরো অ্যালবাম চালু/বন্ধ",
+"Album Play": "পুরো অ্যালবাম",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ, AI DJ, কোনো রেডিও বা আপনার শুরু করা তালিকা যে গানই বাছুক, তার পুরো অ্যালবাম ট্র্যাক ১ থেকে শেষ পর্যন্ত বাজে, তারপর পরের অ্যালবাম। যেকোনো প্লে মোডের সাথে কাজ করে।",
+"Album Play: skip singles": "পুরো অ্যালবাম: সিঙ্গেল বাদ দিন",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "পুরো অ্যালবাম সিঙ্গেল ও EP (৩ বা কম ট্র্যাক) বাদ দেয়।"
 }

@@ -196,6 +196,8 @@ Shown only when the connected server supports smart playlists.
 | Fade songs in and out | Each song fades in at its start and out at its end, 0 to 10 s in half-second steps (0 is off). The AI DJ uses the same speed for turning the music down and up (at least 1 s). | 1.5 s | `settings.playback.track_fade_secs` |
 | Fade on pause | Fades out briefly when pausing and back in when resuming. | On | `settings.playback.fade_on_pause` |
 | Prefer my own servers for YouTube Music songs | Only shown with a YouTube Music account. Plays a YouTube Music song from your Navidrome, Jellyfin or local library when it has the same song. The song stays a YouTube Music song. See [YouTube Music](../getting-started/youtube-music.md). | On | `settings.playback.prefer_own_servers` |
+| Album Play | Every song a DJ, a radio or a list you start picks plays its whole album, track 1 to the last. Also the album button in the player bar and the queue header. See [Album Play](../playback/play-modes.md#album-play). | Off | `settings.playback.album_play` |
+| Album Play: skip singles | Album Play leaves out singles and EPs (3 tracks or fewer). | Off | `settings.playback.skip_singles` |
 | Cast to DLNA devices | Looks for DLNA / UPnP speakers and TVs on the network and shows a cast button when some answer. See [Casting](../playback/casting.md). | On | `settings.playback.dlna_enabled` |
 
 The player bar's volume (0 to 100) is saved in `settings.playback.volume` (default 70).

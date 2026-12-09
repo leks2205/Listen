@@ -89,6 +89,8 @@ pub enum WhyCode {
     NewRelease { artist: String },
     /// A random song from the library (the Auto-DJ's random fill).
     Random,
+    /// Album Play: on the album of the picked song titled `seed`.
+    FromAlbumOf { seed: String },
 }
 
 impl Why {
@@ -114,6 +116,7 @@ impl Why {
             WhyCode::Request { text } => ("For your request “{}”", vec![text.clone()]),
             WhyCode::NewRelease { artist } => ("New release by {}", vec![artist.clone()]),
             WhyCode::Random => ("Random pick from your library", vec![]),
+            WhyCode::FromAlbumOf { seed } => ("From the album of “{}”", vec![seed.clone()]),
         }
     }
 
@@ -165,6 +168,10 @@ pub struct Queue {
     /// restores the user's own order (empty: the order songs were added in).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unshuffled: Vec<u64>,
+    /// Album Play is on: shuffling moves whole albums (runs of one album's tracks keep their order).
+    /// Set by the app from its setting, never saved.
+    #[serde(skip)]
+    album_blocks: bool,
 }
 
 /// The queue as saved between runs, with how far the current song had played (seconds).
@@ -294,6 +301,27 @@ impl Queue {
         self.position = self.order.iter().position(|&i| i == start);
     }
 
+    /// [`Self::set`] from the first song, each song with its reason (Album Play: the other tracks of an
+    /// album the user started a song of say whose album they are; `None` for the user's own songs).
+    pub fn set_with_whys(&mut self, songs: Vec<(Song, Option<Why>)>) {
+        let (songs, whys): (Vec<Song>, Vec<Option<Why>>) = songs.into_iter().unzip();
+        self.set(songs, 0);
+        for (item, why) in self.items.iter_mut().zip(whys) {
+            item.why = why;
+        }
+    }
+
+    /// Appends songs the user started (not automatic), each with its reason; returns their uids.
+    pub fn add_with_whys(&mut self, songs: Vec<(Song, Option<Why>)>) -> Vec<u64> {
+        let (songs, whys): (Vec<Song>, Vec<Option<Why>>) = songs.into_iter().unzip();
+        let new = self.push(songs, false);
+        for (&i, why) in new.iter().zip(whys) {
+            self.items[i].why = why;
+        }
+        self.start_if_fresh();
+        new.iter().map(|&i| self.items[i].uid).collect()
+    }
+
     /// Inserts songs right after the current track.
     pub fn add_next(&mut self, songs: Vec<Song>) {
         let at = self.next_start();
@@ -356,11 +384,26 @@ impl Queue {
 
     /// Appends songs a DJ picked, each with its reason (`ai` when the AI DJ picked it, also for a request). Returns their uids.
     pub fn add_picked(&mut self, picks: Vec<(Song, Why)>) -> Vec<u64> {
+        // Album Play: the rest of an album the AI DJ picked from counts as the AI DJ's.
+        let ai_album: std::collections::HashMap<String, bool> = picks
+            .iter()
+            .filter(|(_, w)| w.picker != Picker::Album)
+            .filter_map(|(s, w)| {
+                Some((crate::album_play::album_key(s)?, matches!(w.picker, Picker::AiDj | Picker::Request)))
+            })
+            .collect();
+        let ai_batch = picks.iter().any(|(_, w)| matches!(w.picker, Picker::AiDj | Picker::Request));
         let (songs, whys): (Vec<Song>, Vec<Why>) = picks.into_iter().unzip();
         let new = self.push(songs, true);
         let mut uids = Vec::with_capacity(new.len());
         for (i, why) in new.into_iter().zip(whys) {
-            self.items[i].ai = matches!(why.picker, Picker::AiDj | Picker::Request);
+            self.items[i].ai = match why.picker {
+                Picker::AiDj | Picker::Request => true,
+                Picker::Album => crate::album_play::album_key(&self.items[i].song)
+                    .and_then(|k| ai_album.get(&k).copied())
+                    .unwrap_or(ai_batch),
+                _ => false,
+            };
             self.items[i].why = Some(why);
             uids.push(self.items[i].uid);
         }
@@ -600,7 +643,9 @@ impl Queue {
         }
         if self.shuffle && current.is_none() && anchor.is_some() {
             // A finished queue stays finished: only the songs added since are shuffled.
-            self.order[start..].shuffle(&mut rand::rng());
+            let rest = self.order.split_off(start);
+            let rest = self.shuffled(rest);
+            self.order.extend(rest);
         } else if self.shuffle {
             self.reshuffle_keeping(anchor);
         } else {
@@ -743,11 +788,136 @@ impl Queue {
         let anchor = self.position.or_else(|| self.ended_pos());
         let (before, after) = anchor.map_or((0, 0), |p| (p, p + 1));
         let manual_end = self.manual_end().max(after);
-        let mut rng = rand::rng();
-        self.order[..before].shuffle(&mut rng);
-        self.order[after..manual_end].shuffle(&mut rng);
-        self.order[manual_end..].shuffle(&mut rng);
+        // Album Play: the album that plays now goes on after the manual queue; the others move whole.
+        let playing = self.album_run_end(anchor, manual_end);
+        let mut order = std::mem::take(&mut self.order);
+        let rest = order.split_off(playing);
+        let mut kept = order.split_off(before);
+        let head = self.shuffled(order);
+        kept[after - before..manual_end - before].shuffle(&mut rand::rng());
+        let rest = self.shuffled(rest);
+        self.order = head.into_iter().chain(kept).chain(rest).collect();
         self.follow(current);
+    }
+
+    /// Album Play turned on or off (shuffle then moves whole albums).
+    pub fn set_album_blocks(&mut self, on: bool) {
+        self.album_blocks = on;
+    }
+
+    /// The album a queue item counts for when shuffling in album blocks; a bridge has none.
+    fn block_key(&self, i: usize) -> Option<String> {
+        let it = &self.items[i];
+        if it.bridge.is_some() { None } else { crate::album_play::album_key(&it.song) }
+    }
+
+    /// `entries` (item indices) shuffled: one by one, or with Album Play on as whole albums (runs of
+    /// consecutive tracks of one album keep their order).
+    fn shuffled(&self, mut entries: Vec<usize>) -> Vec<usize> {
+        if !self.album_blocks {
+            entries.shuffle(&mut rand::rng());
+            return entries;
+        }
+        let mut blocks = self.blocks(&entries);
+        blocks.shuffle(&mut rand::rng());
+        blocks.concat()
+    }
+
+    /// Runs of consecutive entries of one album; a song without an album is a block of its own.
+    fn blocks(&self, entries: &[usize]) -> Vec<Vec<usize>> {
+        let mut blocks: Vec<Vec<usize>> = Vec::new();
+        let mut last: Option<String> = None;
+        for &i in entries {
+            let key = self.block_key(i);
+            match blocks.last_mut() {
+                Some(block) if key.is_some() && key == last => block.push(i),
+                _ => blocks.push(vec![i]),
+            }
+            last = key;
+        }
+        blocks
+    }
+
+    /// With Album Play on, the play-order end of the tracks from `from` on that belong to the album of
+    /// the song at `anchor` (they finish before any other album); `from` otherwise.
+    fn album_run_end(&self, anchor: Option<usize>, from: usize) -> usize {
+        let Some(key) = anchor.filter(|_| self.album_blocks).and_then(|p| self.block_key(self.order[p]))
+        else {
+            return from;
+        };
+        from + self.order[from.min(self.order.len())..]
+            .iter()
+            .take_while(|&&i| self.block_key(i).as_ref() == Some(&key))
+            .count()
+    }
+
+    /// Album Play turned on: the picks still to come that a DJ or radio chose and the user did not
+    /// queue, as `(uid, song, reason)`, for swapping each for its album ([`Self::swap_upcoming`]).
+    /// Albums already queued whole, bridges and the manual queue stay as they are.
+    pub fn upcoming_auto_picks(&self) -> Vec<(u64, Song, Why)> {
+        let start = self.next_start();
+        let whole: std::collections::HashSet<String> = self.order[start.min(self.order.len())..]
+            .iter()
+            .map(|&i| &self.items[i])
+            .filter(|it| it.why.as_ref().is_some_and(|w| w.picker == Picker::Album))
+            .filter_map(|it| crate::album_play::album_key(&it.song))
+            .collect();
+        self.order[start.min(self.order.len())..]
+            .iter()
+            .map(|&i| &self.items[i])
+            .filter(|it| it.auto && !it.queued && it.bridge.is_none())
+            .filter(|it| crate::album_play::album_key(&it.song).is_none_or(|k| !whole.contains(&k)))
+            .filter_map(|it| Some((it.uid, it.song.clone(), it.why.clone()?)))
+            .collect()
+    }
+
+    /// Replaces the picks `uids` that are still to come with `albums` (their expansion), appended at
+    /// the end like any pick. A pick that started meanwhile stays, and its song is not queued again.
+    pub fn swap_upcoming(&mut self, uids: &[u64], albums: Vec<(Song, Why)>) -> Vec<u64> {
+        let start = self.next_start();
+        let waiting: Vec<u64> = self.order[start.min(self.order.len())..]
+            .iter()
+            .map(|&i| self.items[i].uid)
+            .filter(|uid| uids.contains(uid))
+            .collect();
+        let started: Vec<String> = self
+            .iter()
+            .filter(|it| uids.contains(&it.uid) && !waiting.contains(&it.uid))
+            .map(|it| it.song.id.clone())
+            .collect();
+        self.remove_many(&waiting);
+        self.add_picked(albums.into_iter().filter(|(s, _)| !started.contains(&s.id)).collect())
+    }
+
+    /// Album Play turned off: the albums still to come are taken out (their "From the album of" tracks
+    /// and the pick each album was queued for), except the album that plays now, which finishes. The
+    /// manual queue and the songs of a list the user started stay. Returns the removed uids.
+    pub fn drop_upcoming_albums(&mut self) -> Vec<u64> {
+        let anchor = self.position.or_else(|| self.ended_pos());
+        let playing = anchor.and_then(|p| crate::album_play::album_key(&self.items[self.order[p]].song));
+        let start = self.next_start().min(self.order.len());
+        let upcoming: Vec<&QueueItem> = self.order[start..]
+            .iter()
+            .map(|&i| &self.items[i])
+            .filter(|it| !it.queued && it.bridge.is_none())
+            .filter(|it| crate::album_play::album_key(&it.song).is_none_or(|k| Some(&k) != playing.as_ref()))
+            .collect();
+        let albums: std::collections::HashSet<String> = upcoming
+            .iter()
+            .filter(|it| it.why.as_ref().is_some_and(|w| w.picker == Picker::Album))
+            .filter_map(|it| crate::album_play::album_key(&it.song))
+            .collect();
+        let gone: Vec<u64> = upcoming
+            .iter()
+            .filter(|it| {
+                it.why.as_ref().is_some_and(|w| w.picker == Picker::Album)
+                    || (it.auto
+                        && crate::album_play::album_key(&it.song).is_some_and(|k| albums.contains(&k)))
+            })
+            .map(|it| it.uid)
+            .collect();
+        self.remove_many(&gone);
+        gone
     }
 
     fn next_position(&self) -> Option<usize> {
@@ -765,7 +935,25 @@ impl Queue {
     }
 
     /// Shuffles the play order and puts `first` (an item index) at the front.
+    /// With Album Play on, whole albums move and the rest of `first`'s album follows it.
     fn reshuffle_keeping(&mut self, first: Option<usize>) {
+        if self.album_blocks {
+            let mut blocks = self.blocks(&(0..self.items.len()).collect::<Vec<_>>());
+            let mut tail = Vec::new();
+            if let Some(f) = first
+                && let Some(b) = blocks.iter().position(|b| b.contains(&f))
+            {
+                let block = blocks.remove(b);
+                let at = block.iter().position(|&i| i == f).unwrap_or(0);
+                tail = block[at + 1..].to_vec();
+                if at > 0 {
+                    blocks.push(block[..at].to_vec());
+                }
+            }
+            blocks.shuffle(&mut rand::rng());
+            self.order = first.into_iter().chain(tail).chain(blocks.concat()).collect();
+            return;
+        }
         let mut rest: Vec<usize> = (0..self.items.len()).filter(|&i| Some(i) != first).collect();
         rest.shuffle(&mut rand::rng());
         self.order = first.into_iter().chain(rest).collect();
@@ -1762,5 +1950,99 @@ mod tests {
         let j = serde_json::to_string(&w(WhyCode::Random)).unwrap();
         assert_eq!(j, r#"{"picker":"auto_dj","code":"random"}"#);
         assert_eq!(serde_json::from_str::<Why>(&j).unwrap().code, WhyCode::Random);
+    }
+
+    // ---- Album Play -------------------------------------------------------------
+
+    fn pick(id: &str, album: &str, picker: Picker) -> (Song, Why) {
+        let code = if picker == Picker::Album {
+            WhyCode::FromAlbumOf { seed: "s".into() }
+        } else {
+            WhyCode::NewToYou
+        };
+        (album_song(id, Some(album), None), Why::new(picker, code))
+    }
+
+    /// Whether the play order keeps each album's tracks together and in order.
+    fn albums_whole(q: &Queue) -> bool {
+        let ids = ids(q);
+        let mut seen: Vec<char> = Vec::new();
+        for w in ids.windows(2) {
+            let (a, b) = (w[0].chars().next().unwrap(), w[1].chars().next().unwrap());
+            if a == b && w[0] > w[1] {
+                return false;
+            }
+            if a != b {
+                if seen.contains(&b) {
+                    return false;
+                }
+                seen.push(a);
+            }
+        }
+        true
+    }
+
+    #[test]
+    fn album_play_shuffles_whole_albums() {
+        for _ in 0..20 {
+            let mut q = albums();
+            q.set_album_blocks(true);
+            q.toggle_shuffle();
+            assert_eq!(cur(&q), Some("a1"));
+            assert!(albums_whole(&q), "{:?}", ids(&q));
+            assert_eq!(&ids(&q)[..2], ["a1", "a2"], "the playing album goes on");
+            q.shuffle_all();
+            assert!(albums_whole(&q), "{:?}", ids(&q));
+            assert_eq!(&ids(&q)[..2], ["a1", "a2"]);
+            // Started in the middle of an album: its later tracks follow.
+            let mut q = albums();
+            q.set_album_blocks(true);
+            q.toggle_shuffle();
+            q.jump_to(uid_at(&q, ids(&q).iter().position(|i| i == "b2").unwrap()));
+            q.toggle_shuffle();
+            q.toggle_shuffle();
+            let at = ids(&q).iter().position(|i| i == "b2").unwrap();
+            assert_eq!(ids(&q)[at + 1], "b3", "{:?}", ids(&q));
+        }
+    }
+
+    #[test]
+    fn album_play_swaps_upcoming_picks_for_their_albums() {
+        let mut q = Queue::new();
+        q.set(vec![album_song("u1", Some("U"), None)], 0);
+        q.add_picked(vec![pick("a2", "A", Picker::AutoDj), pick("b1", "B", Picker::AiDj)]);
+        q.enqueue(vec![album_song("m1", Some("M"), None)]);
+        let picks = q.upcoming_auto_picks();
+        assert_eq!(picks.iter().map(|p| p.1.id.as_str()).collect::<Vec<_>>(), ["a2", "b1"]);
+        let uids: Vec<u64> = picks.iter().map(|p| p.0).collect();
+        let albums = vec![
+            pick("a1", "A", Picker::Album),
+            pick("a2", "A", Picker::AutoDj),
+            pick("b1", "B", Picker::AiDj),
+            pick("b2", "B", Picker::Album),
+        ];
+        q.swap_upcoming(&uids, albums);
+        assert_eq!(ids(&q), ["u1", "m1", "a1", "a2", "b1", "b2"]);
+        // The rest of an album the AI DJ picked counts as the AI DJ's.
+        assert!(q.iter().nth(5).unwrap().ai && !q.iter().nth(2).unwrap().ai);
+        // Albums already whole are not swapped again.
+        assert!(q.upcoming_auto_picks().is_empty());
+    }
+
+    #[test]
+    fn album_play_off_keeps_the_playing_album_and_the_users_songs() {
+        let mut q = Queue::new();
+        q.set(vec![album_song("p1", Some("P"), None), album_song("p2", Some("P"), None)], 0);
+        q.set_why(uid_at(&q, 1), Some(pick("p2", "P", Picker::Album).1));
+        q.add_picked(vec![
+            pick("a1", "A", Picker::Album),
+            pick("a2", "A", Picker::AutoDj),
+            pick("x", "X", Picker::AutoDj),
+        ]);
+        q.enqueue(vec![album_song("m1", Some("A"), None)]);
+        let gone = q.drop_upcoming_albums();
+        assert_eq!(gone.len(), 2);
+        // p2 (the album that plays), m1 (queued by hand) and x (a pick that is no album) stay.
+        assert_eq!(ids(&q), ["p1", "m1", "p2", "x"]);
     }
 }

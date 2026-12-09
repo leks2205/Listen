@@ -365,6 +365,16 @@ impl Listen {
         self.dj.quota.roll(quota::pacific_day(SystemTime::now()));
     }
 
+    /// Album Play swapped the picks `from` for albums: a break armed before one of them airs before
+    /// `to` (the first track of the first album) instead.
+    pub(super) fn dj_break_moved(&mut self, from: &[u64], to: u64) {
+        if let Break::Armed { before_uid, .. } = &mut self.dj.brk
+            && from.contains(before_uid)
+        {
+            *before_uid = to;
+        }
+    }
+
     pub(super) fn drop_break(&mut self) {
         match std::mem::take(&mut self.dj.brk) {
             Break::Armed { clip: Some(clip), .. } | Break::Airing { clip } => {
@@ -880,6 +890,17 @@ impl Listen {
         let context_len = self.config.settings.auto_dj.item_count.clamp(1, 10) as usize;
         let dir = self.dj_dir();
         let generation = self.dj.generation;
+        // Album Play: each pick becomes its whole album (expanded here, so the break airs before track 1
+        // of the first album), and a set has at most two picks.
+        let album_play = self.album_play_on();
+        let album_played = if album_play { self.albums_played(&[]) } else { HashSet::new() };
+        let album_sources = self.sources.clone();
+        let skip_singles = self.config.settings.playback.skip_singles;
+        let (set_min, set_max) = {
+            let max = s.set_max.max(s.set_min).max(1) as usize;
+            let max = if album_play { max.min(listen_core::album_play::AI_DJ_SET_PICKS) } else { max };
+            ((s.set_min.max(1) as usize).min(max), max)
+        };
         tracing::info!(
             "AI DJ planning a set (seed “{}”, {} played since the break, voice: {voice}, break {})",
             seed.title,
@@ -1038,8 +1059,8 @@ impl Listen {
                     candidates: &pool,
                     notes: &notes,
                     familiar: &familiar,
-                    set_min: s.set_min.max(1) as usize,
-                    set_max: s.set_max.max(s.set_min).max(1) as usize,
+                    set_min,
+                    set_max,
                     first,
                     mode,
                     duo,
@@ -1050,14 +1071,36 @@ impl Listen {
                     },
                     requests: &requests,
                     requests_fresh,
+                    album_play,
                 };
                 let (plan, _) = gemini.plan(&s.text_model, &req).await?;
                 let songs: Vec<Song> = plan.picks.iter().map(|&i| pool[i].clone()).collect();
-                let whys = songs
+                let whys: Vec<listen_core::queue::Why> = songs
                     .iter()
                     .zip(&plan.notes)
                     .map(|(song, note)| listen_dj::why::ai_dj(note, &listening.of(song), now_secs))
                     .collect();
+                let (songs, whys) = if album_play {
+                    let picks: Vec<(Song, listen_core::queue::Why)> = songs.into_iter().zip(whys).collect();
+                    let albums = listen_source::album_play::expand(
+                        |s: &Song| album_sources.get(&s.server_id).cloned(),
+                        picks.clone(),
+                        &album_played,
+                        skip_singles,
+                        usize::MAX,
+                    )
+                    .await;
+                    tracing::info!(
+                        "AI DJ: Album Play made {} picks {} album tracks",
+                        picks.len(),
+                        albums.len()
+                    );
+                    // Every album played already: the picks play as songs rather than no set at all.
+                    let picks = if albums.is_empty() { picks } else { albums };
+                    picks.into_iter().unzip()
+                } else {
+                    (songs, whys)
+                };
                 let (mut clip, mut clip_secs, mut tts_error) = (None, 0.0, None);
                 if voice && !plan.turns.is_empty() {
                     match speak(
@@ -1551,5 +1594,61 @@ mod tests {
         assert!(!busy_expired(false, long_ago, now));
         assert!(!busy_expired(true, Some(now), now));
         assert!(!busy_expired(true, None, now));
+    }
+
+    /// Album Play: the set arrives as whole albums (expanded inside the plan), so the DJ's break airs
+    /// before track 1 of the first album; inside an album nothing is mixed, between albums it may be.
+    #[test]
+    fn album_play_talk_lands_before_track_one_and_albums_play_unmixed_inside() {
+        use listen_core::history::Picker;
+        use listen_core::queue::{Why, WhyCode};
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        s.config.settings.ai_dj.enabled = true;
+        s.config.settings.auto_dj.enabled = false;
+        let _ = s.set_album_play(true);
+        s.queue.set(crate::demo::album_songs(0), crate::demo::album_songs(0).len() - 1);
+        // The DJ picked track 2 of the second album; the plan expanded it to the album.
+        let album = crate::demo::album_songs(1);
+        let note = Why::new(Picker::AiDj, WhyCode::AiDj { note: "for you".into() });
+        let picks = vec![(album[1].clone(), note)];
+        let albums: std::collections::HashMap<String, listen_core::model::Album> = crate::demo::albums()
+            .into_iter()
+            .map(|a| (listen_core::album_play::album_key_of(&a), a))
+            .collect();
+        let expanded = listen_core::album_play::expand(picks, &albums, &s.albums_played(&[]), false);
+        let (songs, whys): (Vec<Song>, Vec<Why>) = expanded.into_iter().unzip();
+        let planned = Planned {
+            songs,
+            mood: "calm".into(),
+            line: "Here is a whole album.".into(),
+            clip: None,
+            clip_secs: 0.0,
+            seed_context: vec![],
+            mode: BreakMode::Between,
+            tts_error: None,
+            pool: vec![],
+            whys,
+        };
+        let _ = s.dj_planned(s.dj.generation, Ok(planned));
+        let first = s.queue.iter().find(|i| i.song.id == album[0].id).expect("track 1 is queued");
+        assert_eq!(
+            s.dj_break_before(),
+            Some(first.uid),
+            "the break airs before track 1, not before the pick"
+        );
+        assert!(first.ai, "the album the AI DJ picked counts as the AI DJ's");
+        // No DJ mix inside the album; the step from the last album into it may mix.
+        let mixing = listen_core::settings::Mixing { enabled: true, ..Default::default() };
+        let items: Vec<_> = s.queue.iter().cloned().collect();
+        let start = crate::demo::album_songs(0).len();
+        for w in items[start..].windows(2) {
+            assert!(
+                !listen_mix::plan::mix_eligible(&w[0], &w[1], true, false, &mixing),
+                "{} → {}",
+                w[0].song.id,
+                w[1].song.id
+            );
+        }
+        assert!(listen_mix::plan::mix_eligible(&items[start - 1], &items[start], true, false, &mixing));
     }
 }

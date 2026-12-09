@@ -2532,5 +2532,13 @@
 "{} did not answer within {} s": "لم يستجب {} خلال {} ث",
 "{}: could not be read as a theme ({})": "{}: تعذّرت قراءته كسمة ({})",
 "Play next (shuffled)": "التالي (عشوائيًا)",
-"Play last (shuffled)": "الأخير (عشوائيًا)"
+"Play last (shuffled)": "الأخير (عشوائيًا)",
+"From the album of “{}”": "من ألبوم «{}»",
+"Album Play: picked songs play their whole album": "الألبومات كاملة: الأغاني المختارة تشغّل ألبومها كاملًا",
+"Album Play is on: picked songs play their whole album": "الألبومات كاملة مفعّلة: الأغاني المختارة تشغّل ألبومها كاملًا",
+"Toggle Album Play": "تشغيل/إيقاف الألبومات كاملة",
+"Album Play": "الألبومات كاملة",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "كل أغنية يختارها Auto-DJ أو منسّق الذكاء الاصطناعي أو راديو أو قائمة تبدأها تشغّل ألبومها كاملًا، من المقطع 1 إلى الأخير، قبل الألبوم التالي. يعمل مع كل أوضاع التشغيل.",
+"Album Play: skip singles": "الألبومات كاملة: تخطّي الأغاني المنفردة",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "تتخطّى الألبومات كاملة الأغاني المنفردة وEP (3 مقاطع أو أقل)."
 }

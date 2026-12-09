@@ -153,9 +153,9 @@ impl Learnt {
 }
 
 fn automatic(e: &Entry) -> bool {
-    e.ctx
-        .as_ref()
-        .is_some_and(|c| c.picker.automatic() && !matches!(c.picker, Picker::Request | Picker::Other))
+    e.ctx.as_ref().is_some_and(|c| {
+        c.picker.automatic() && !matches!(c.picker, Picker::Request | Picker::Album | Picker::Other)
+    })
 }
 
 fn device(e: &Entry) -> &str {
@@ -521,6 +521,20 @@ mod tests {
             mixable_in: true,
             mixable_out: true,
             vocal: None,
+        }
+    }
+
+    /// Album Play's other album tracks are not DJ choices: their skips teach the learning nothing.
+    #[test]
+    fn album_play_tracks_are_not_dj_choices() {
+        for (picker, dj) in [
+            (Picker::AutoDj, true),
+            (Picker::AiDj, true),
+            (Picker::Album, false),
+            (Picker::Request, false),
+            (Picker::User, false),
+        ] {
+            assert_eq!(automatic(&entry("a", 0, PlayStatus::Skipped, 5.0, picker, "d")), dj, "{picker:?}");
         }
     }
 

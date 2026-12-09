@@ -569,10 +569,12 @@ pub fn mode_switcher(state: &Listen) -> Element<'_, Message> {
     let hint = super::tip::play_mode_tip(state);
     let mode_button =
         super::tip::tip_raw(state, b, &hint, Some("toggleShuffle"), super::tip::Position::Bottom);
+    let mode_button =
+        row![mode_button, album_play_chip(state)].spacing(metrics::space_xs()).align_y(Alignment::Center);
     // Focus applies to the DJs' picks: offered in Auto-DJ and AI DJ (and while on, so it can be switched off).
     let focus = state.focus_on();
     if !state.focus_chip_shown() {
-        return mode_button;
+        return mode_button.into();
     }
     let color = if focus { t.primary } else { t.muted };
     let chip = button(label_w("Focus", metrics::font_sm(), color, Weight::Semibold))
@@ -591,6 +593,33 @@ pub fn mode_switcher(state: &Listen) -> Element<'_, Message> {
         super::tip::Position::Bottom,
     );
     row![mode_button, chip].spacing(metrics::space_xs()).align_y(Alignment::Center).into()
+}
+
+/// The Album Play toggle of the queue header: the album icon, with the tag "Albums" while it is on.
+pub fn album_play_chip(state: &Listen) -> Element<'_, Message> {
+    let t = state.tokens;
+    let on = state.album_play_on();
+    let color = if on { t.primary } else { t.muted };
+    let glyph =
+        super::icon(if on { Icon::RiAlbumFill } else { Icon::RiAlbumLine }, metrics::font_md(), color);
+    let content: Element<'_, Message> = if on {
+        row![glyph, label_w("Albums", metrics::font_sm(), color, Weight::Semibold)]
+            .spacing(metrics::space_xs())
+            .align_y(Alignment::Center)
+            .into()
+    } else {
+        glyph
+    };
+    let b = button(content)
+        .padding(Padding::from([metrics::space_xs(), metrics::space_sm()]))
+        .style(style::icon_button(t, on))
+        .on_press(Message::ToggleAlbumPlay);
+    let hint = if on {
+        crate::i18n::tr("Album Play is on: picked songs play their whole album")
+    } else {
+        crate::i18n::tr("Album Play: picked songs play their whole album")
+    };
+    super::tip::tip_raw(state, b, hint, Some("albumPlay"), super::tip::Position::Bottom)
 }
 
 fn header_row(state: &Listen) -> Element<'_, Message> {

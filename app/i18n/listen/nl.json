@@ -2085,5 +2085,13 @@
 "{} did not answer within {} s": "{} reageerde niet binnen {} s",
 "{}: could not be read as a theme ({})": "{}: kon niet als thema worden gelezen ({})",
 "Play next (shuffled)": "Als volgende toevoegen (willekeurig)",
-"Play last (shuffled)": "Als laatste toevoegen (willekeurig)"
+"Play last (shuffled)": "Als laatste toevoegen (willekeurig)",
+"From the album of “{}”": "Van het album van ‘{}’",
+"Album Play: picked songs play their whole album": "Hele albums: gekozen nummers spelen hun hele album",
+"Album Play is on: picked songs play their whole album": "Hele albums staat aan: gekozen nummers spelen hun hele album",
+"Toggle Album Play": "Hele albums aan/uit",
+"Album Play": "Hele albums",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Elk nummer dat de Auto-DJ, de AI-DJ, een radio of een lijst die je start kiest, speelt zijn hele album, van track 1 tot de laatste, voor het volgende album. Werkt naast elke afspeelmodus.",
+"Album Play: skip singles": "Hele albums: singles overslaan",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Hele albums slaat singles en EP's over (3 tracks of minder)."
 }

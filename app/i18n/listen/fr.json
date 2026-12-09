@@ -2078,5 +2078,13 @@
 "{} did not answer within {} s": "{} n'a pas répondu en {} s",
 "{}: could not be read as a theme ({})": "{} : n'a pas pu être lu comme thème ({})",
 "Play next (shuffled)": "Prochain (mélangé)",
-"Play last (shuffled)": "Dernier (mélangé)"
+"Play last (shuffled)": "Dernier (mélangé)",
+"From the album of “{}”": "De l’album de « {} »",
+"Album Play: picked songs play their whole album": "Albums entiers : les titres choisis jouent tout leur album",
+"Album Play is on: picked songs play their whole album": "Albums entiers activé : les titres choisis jouent tout leur album",
+"Toggle Album Play": "Activer/désactiver Albums entiers",
+"Album Play": "Albums entiers",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Chaque titre choisi par l’Auto-DJ, le DJ IA, une radio ou une liste que vous lancez joue tout son album, de la piste 1 à la dernière, avant l’album suivant. Fonctionne avec tous les modes de lecture.",
+"Album Play: skip singles": "Albums entiers : ignorer les singles",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Albums entiers ignore les singles et les EP (3 pistes ou moins)."
 }

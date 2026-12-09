@@ -129,6 +129,19 @@ fn playback_section(state: &Listen) -> Element<'_, Message> {
         ),
         line(
             state,
+            "Album Play",
+            "Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from \
+             track 1 to the last, before the next album. Works next to every play mode.",
+            switch(p.album_play, Setting::AlbumPlay),
+        ),
+        line(
+            state,
+            "Album Play: skip singles",
+            "Album Play leaves out singles and EPs (3 tracks or fewer).",
+            switch(p.skip_singles, Setting::SkipSingles),
+        ),
+        line(
+            state,
             "Cast to DLNA devices",
             "Look for speakers and TVs (DLNA / UPnP media renderers) on the network and show a cast button \
              in the player bar when some answer. Playing on one hands the queue over to it.",

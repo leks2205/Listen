@@ -2710,5 +2710,13 @@
 "{} did not answer within {} s": "{} nu a răspuns în {} s",
 "{}: could not be read as a theme ({})": "{}: nu a putut fi citit ca temă ({})",
 "Play next (shuffled)": "Următoarea (aleatoriu)",
-"Play last (shuffled)": "Ultima (aleatoriu)"
+"Play last (shuffled)": "Ultima (aleatoriu)",
+"From the album of “{}”": "De pe albumul „{}”",
+"Album Play: picked songs play their whole album": "Albume întregi: piesele alese cântă tot albumul lor",
+"Album Play is on: picked songs play their whole album": "Albume întregi este pornit: piesele alese cântă tot albumul lor",
+"Toggle Album Play": "Pornește/oprește albume întregi",
+"Album Play": "Albume întregi",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Fiecare piesă aleasă de Auto-DJ, de DJ-ul AI, de un radio sau de o listă pornită de tine cântă tot albumul ei, de la piesa 1 la ultima, înainte de albumul următor. Merge alături de orice mod de redare.",
+"Album Play: skip singles": "Albume întregi: sari peste single-uri",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Albume întregi lasă deoparte single-urile și EP-urile (3 piese sau mai puțin)."
 }

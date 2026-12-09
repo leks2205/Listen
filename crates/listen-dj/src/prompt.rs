@@ -136,6 +136,8 @@ pub struct PlanRequest<'a> {
     pub requests: &'a crate::steer::Requests,
     /// A request changed since the last set: the break acknowledges it.
     pub requests_fresh: bool,
+    /// Album Play is on: every pick is queued with its whole album, track 1 to the last.
+    pub album_play: bool,
 }
 
 impl PlanRequest<'_> {
@@ -465,6 +467,13 @@ pub fn user_prompt(r: &PlanRequest<'_>) -> String {
         None => {}
     }
     let (set_min, set_max) = r.set_bounds();
+    if r.album_play {
+        let _ = writeln!(
+            p,
+            "\nAlbum Play is on: each pick starts a whole album, played from track 1 to the last. Prefer \
+             songs from proper albums, pick {set_min}–{set_max} songs."
+        );
+    }
     let _ = writeln!(p, "\nCandidates (pick {set_min}–{set_max} by number):");
     for (i, song) in r.candidates.iter().enumerate() {
         let _ = write!(p, "{i}. ");
@@ -707,7 +716,18 @@ mod tests {
             show: Show::default(),
             requests,
             requests_fresh: false,
+            album_play: false,
         }
+    }
+
+    #[test]
+    fn album_play_asks_for_songs_from_proper_albums() {
+        let pool: Vec<Song> = (0..10).map(|i| song(&format!("Song {i}"), "Artist", 2000, "Pop")).collect();
+        let (familiar, notes, requests) = (HashMap::new(), HashMap::new(), crate::steer::Requests::default());
+        let req = bare_request(&pool, &familiar, &notes, &requests);
+        assert!(!user_prompt(&req).contains("Album Play"));
+        let req = PlanRequest { album_play: true, set_min: 1, set_max: 2, ..req };
+        assert!(user_prompt(&req).contains("each pick starts a whole album, played from track 1 to the last. Prefer songs from proper albums, pick 1–2 songs."));
     }
 
     #[test]
@@ -836,6 +856,7 @@ mod tests {
             show: Show { language: "German", ..Show::default() },
             requests: &crate::steer::Requests::default(),
             requests_fresh: false,
+            album_play: false,
         };
         let p = user_prompt(&req);
         assert!(!p.contains("requests right now"));

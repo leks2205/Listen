@@ -13,8 +13,10 @@
 //! - `files`: saving a whole file atomically (`files::write_atomic`: every save that must not be left
 //!   half-written);
 //! - `markup`: plain text for notification servers that read markup (every notification sender);
-//! - `releases`: the release radar.
+//! - `releases`: the release radar;
+//! - `album_play`: Album Play (a picked song queues its whole album, track 1 to the last).
 
+pub mod album_play;
 pub mod analysis;
 pub mod config;
 pub mod describe;

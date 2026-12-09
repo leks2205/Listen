@@ -39,6 +39,10 @@ pub enum Setting {
     TrackFade(f32),
     FadeOnPause(bool),
     PreferOwnServers(bool),
+    /// Album Play on or off (`album_play.rs`).
+    AlbumPlay(bool),
+    /// Album Play skips singles and EPs.
+    SkipSingles(bool),
     EqEnabled(bool),
     EqBand(usize, f32),
     EqPreamp(f32),
@@ -198,6 +202,12 @@ impl Listen {
                 s.playback.prefer_own_servers = v;
                 self.substitutes.set_enabled(v);
             }
+            Setting::AlbumPlay(v) => {
+                let task = self.set_album_play(v);
+                self.save_config();
+                return task;
+            }
+            Setting::SkipSingles(v) => s.playback.skip_singles = v,
             Setting::EqEnabled(v) => {
                 s.playback.equalizer_enabled = v;
                 player_changed = true;

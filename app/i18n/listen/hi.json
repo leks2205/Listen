@@ -2594,5 +2594,13 @@
 "{} did not answer within {} s": "{} ने {} सेकंड में जवाब नहीं दिया",
 "{}: could not be read as a theme ({})": "{}: थीम के रूप में नहीं पढ़ी जा सकी ({})",
 "Play next (shuffled)": "अगला (शफ़ल)",
-"Play last (shuffled)": "अंतिम (शफ़ल)"
+"Play last (shuffled)": "अंतिम (शफ़ल)",
+"From the album of “{}”": "“{}” के एल्बम से",
+"Album Play: picked songs play their whole album": "पूरे एल्बम: चुने गए गाने अपना पूरा एल्बम बजाते हैं",
+"Album Play is on: picked songs play their whole album": "पूरे एल्बम चालू है: चुने गए गाने अपना पूरा एल्बम बजाते हैं",
+"Toggle Album Play": "पूरे एल्बम चालू/बंद करें",
+"Album Play": "पूरे एल्बम",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ, AI DJ, कोई रेडियो या आपकी शुरू की गई सूची जो भी गाना चुने, उसका पूरा एल्बम ट्रैक 1 से आख़िरी तक बजता है, फिर अगला एल्बम। हर प्ले मोड के साथ काम करता है।",
+"Album Play: skip singles": "पूरे एल्बम: सिंगल छोड़ें",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "पूरे एल्बम सिंगल और EP (3 या कम ट्रैक) छोड़ देता है।"
 }

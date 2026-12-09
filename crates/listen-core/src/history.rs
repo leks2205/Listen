@@ -55,6 +55,9 @@ pub enum Picker {
     Tempo,
     /// Picked for a listener request to the AI DJ ("Tell the DJ").
     Request,
+    /// Album Play: another track of the album of a song a picker chose ("From the album of …").
+    /// Not a DJ choice, so the DJ learning leaves it out.
+    Album,
     /// A picker written by a newer version.
     #[serde(other)]
     Other,

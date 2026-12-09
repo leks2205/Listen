@@ -2726,5 +2726,13 @@
 "{} did not answer within {} s": "{} نے {} سیکنڈ میں جواب نہیں دیا",
 "{}: could not be read as a theme ({})": "{}: تھیم کے طور پر نہیں پڑھا جا سکا ({})",
 "Play next (shuffled)": "اگلا (بے ترتیب)",
-"Play last (shuffled)": "آخری (بے ترتیب)"
+"Play last (shuffled)": "آخری (بے ترتیب)",
+"From the album of “{}”": "«{}» کے البم سے",
+"Album Play: picked songs play their whole album": "پورے البم: چنے گئے گانے اپنا پورا البم چلاتے ہیں",
+"Album Play is on: picked songs play their whole album": "پورے البم آن ہے: چنے گئے گانے اپنا پورا البم چلاتے ہیں",
+"Toggle Album Play": "پورے البم آن/آف",
+"Album Play": "پورے البم",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ، AI DJ، کوئی ریڈیو یا آپ کی شروع کی ہوئی فہرست جو بھی گانا چنے، اس کا پورا البم ٹریک 1 سے آخری تک چلتا ہے، پھر اگلا البم۔ ہر پلے موڈ کے ساتھ کام کرتا ہے۔",
+"Album Play: skip singles": "پورے البم: سنگلز چھوڑیں",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "پورے البم سنگلز اور EP (3 یا کم ٹریک) چھوڑ دیتا ہے۔"
 }

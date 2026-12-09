@@ -2332,5 +2332,13 @@
 "{} did not answer within {} s": "{}이(가) {}초 안에 응답하지 않았습니다",
 "{}: could not be read as a theme ({})": "{}: 테마로 읽을 수 없습니다({})",
 "Play next (shuffled)": "다음 (무작위)",
-"Play last (shuffled)": "마지막 (섞인)"
+"Play last (shuffled)": "마지막 (섞인)",
+"From the album of “{}”": "“{}”의 앨범에서",
+"Album Play: picked songs play their whole album": "앨범 전체 재생: 고른 곡의 앨범 전체를 재생",
+"Album Play is on: picked songs play their whole album": "앨범 전체 재생 켜짐: 고른 곡의 앨범 전체를 재생",
+"Toggle Album Play": "앨범 전체 재생 켜기/끄기",
+"Album Play": "앨범 전체 재생",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ, AI DJ, 라디오 또는 직접 시작한 목록이 고른 곡마다 그 앨범 전체를 1번 트랙부터 마지막 트랙까지 재생한 뒤 다음 앨범으로 넘어갑니다. 모든 재생 모드와 함께 쓸 수 있습니다.",
+"Album Play: skip singles": "앨범 전체 재생: 싱글 건너뛰기",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "앨범 전체 재생에서 싱글과 EP(3곡 이하)를 건너뜁니다."
 }

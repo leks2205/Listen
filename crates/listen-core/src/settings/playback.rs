@@ -222,6 +222,11 @@ pub struct Playback {
     pub scrobble_at_percent: u8,
     pub scrobble_at_secs: u32,
     pub volume: u8,
+    /// Album Play: every song a picker chooses (Auto-DJ, AI DJ, radio, a list started with Play) queues
+    /// its whole album, track 1 to the last (`listen_core::album_play`). Next to any play mode.
+    pub album_play: bool,
+    /// Album Play leaves out singles and EPs (at most `album_play::SINGLE_MAX_TRACKS` tracks).
+    pub skip_singles: bool,
 }
 
 impl Default for Playback {
@@ -264,6 +269,8 @@ impl Default for Playback {
             scrobble_at_percent: 75,
             scrobble_at_secs: 240,
             volume: 70,
+            album_play: false,
+            skip_singles: false,
         }
     }
 }

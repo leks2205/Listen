@@ -2090,5 +2090,13 @@
 "{} did not answer within {} s": "{} не відповів за {} с",
 "{}: could not be read as a theme ({})": "{}: не вдалося прочитати як тему ({})",
 "Play next (shuffled)": "Наступним (перемішано)",
-"Play last (shuffled)": "У кінець (перемішано)"
+"Play last (shuffled)": "У кінець (перемішано)",
+"From the album of “{}”": "З альбому «{}»",
+"Album Play: picked songs play their whole album": "Альбоми повністю: вибрані пісні грають увесь свій альбом",
+"Album Play is on: picked songs play their whole album": "Альбоми повністю увімкнено: вибрані пісні грають увесь свій альбом",
+"Toggle Album Play": "Увімк./вимк. альбоми повністю",
+"Album Play": "Альбоми повністю",
+"Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Кожна пісня, яку вибирає авто-DJ, ШІ-DJ, радіо чи запущений вами список, грає увесь свій альбом — від першого треку до останнього — перед наступним альбомом. Працює з будь-яким режимом відтворення.",
+"Album Play: skip singles": "Альбоми повністю: пропускати сингли",
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Альбоми повністю пропускає сингли та EP (3 треки або менше)."
 }
