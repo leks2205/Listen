@@ -174,4 +174,67 @@ mod tests {
         let _ = s.stop_player();
         assert!(!s.playback.idle, "stopping clears the idle flag");
     }
+
+    fn fail(s: &mut Listen) {
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error("loading failed".into()))));
+    }
+
+    /// Fails the current song through its whole retry ladder (three retries, then the skip).
+    fn fail_ladder(s: &mut Listen) {
+        for _ in 0..4 {
+            fail(s);
+        }
+    }
+
+    fn title(s: &Listen) -> String {
+        s.queue.current().map(|i| i.song.title.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_failing_song_on_repeat_one_is_not_retried_forever() {
+        let mut s = boot();
+        let songs = demo::album_songs(0);
+        s.queue.repeat = listen_core::queue::Repeat::One;
+        s.queue.set(songs.clone(), songs.len() - 1);
+        fail_ladder(&mut s);
+        assert!(!s.playback.playing, "the song that can't play is not started again");
+        assert!(s.keep_going().is_none(), "nor restarted by the idle watchdog");
+        assert_eq!(s.overlay.toasts.len(), 1, "one error, not one per lap");
+    }
+
+    #[test]
+    fn a_queue_where_nothing_plays_stops_after_one_lap_on_repeat_all() {
+        let mut s = boot();
+        let songs = demo::album_songs(0);
+        s.queue.repeat = listen_core::queue::Repeat::All;
+        for _ in 0..songs.len() {
+            fail_ladder(&mut s);
+        }
+        assert!(!s.playback.playing, "every song failed once: no second lap");
+        assert!(s.keep_going().is_none());
+    }
+
+    #[test]
+    fn a_song_that_played_resets_the_lap() {
+        let mut s = boot();
+        let songs = demo::album_songs(0);
+        s.queue.repeat = listen_core::queue::Repeat::All;
+        for _ in 0..songs.len() - 1 {
+            fail_ladder(&mut s);
+        }
+        // The last song plays fine for a while, then fails; the queue wraps to the first song.
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Position(Duration::from_secs(30)))));
+        fail_ladder(&mut s);
+        assert_eq!(title(&s), songs[0].title, "a skip after a working song is an ordinary skip");
+        assert!(s.playback.playing);
+    }
+
+    #[test]
+    fn a_failing_last_song_without_repeat_leaves_the_queue_open_for_new_songs() {
+        let mut s = boot();
+        let songs = demo::album_songs(0);
+        s.queue.set(songs.clone(), songs.len() - 1);
+        fail_ladder(&mut s);
+        assert!(!s.playback.playing && s.playback.idle, "idle: whatever gets queued next starts");
+    }
 }

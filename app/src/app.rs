@@ -590,6 +590,9 @@ pub struct Listen {
     /// Retries so far for a queue entry that failed to play: (uid, attempts,
     /// position to resume at).
     retried: Option<(u64, u8, Duration)>,
+    /// The first of the songs skipped in a row because they failed to play (cleared once a song
+    /// plays): with repeat on, a queue where nothing plays would otherwise be retried lap after lap.
+    failed_from: Option<u64>,
     /// Play the next resolved stream from its backup server.
     use_backup: bool,
     /// Start position for the play request with this token (resuming a
@@ -1227,6 +1230,7 @@ impl Listen {
             live_token: Arc::default(),
             substitutes,
             retried: None,
+            failed_from: None,
             use_backup: false,
             resume_at: None,
             restored: None,
@@ -2849,9 +2853,21 @@ impl Listen {
         }
         self.resume_at = None;
         self.toast_error(format!("Couldn't play “{}”, skipped it. ({reason})", song.title));
-        if self.queue.skip_next().is_some() {
+        let from = *self.failed_from.get_or_insert(uid);
+        let next = self.queue.skip_next().map(|i| i.uid);
+        // Repeat brings the failed song (repeat one) or the whole failed queue (repeat all) back:
+        // stop instead of failing it again, lap after lap.
+        if next == Some(from) {
+            tracing::warn!("no song in the queue plays; stopped instead of starting another lap");
+            self.failed_from = None;
+            self.stop_first = false;
+            self.playback.halt();
+            return self.stop_player();
+        }
+        if next.is_some() {
             return self.start_current();
         }
+        self.failed_from = None;
         self.stop_first = false;
         // The queue ran out of songs that play: whatever gets queued next must start
         // (`keep_going`), and a DJ set that lands must play (`dj_resume`).
@@ -2995,6 +3011,9 @@ impl Listen {
                 // failure of this entry starts the retry ladder afresh.
                 if self.retried.is_some_and(|(_, _, at)| pos > at + Duration::from_secs(10)) {
                     self.retried = None;
+                }
+                if pos > Duration::from_secs(10) {
+                    self.failed_from = None;
                 }
                 if let Some(task) = self.lyrics_tick(pos) {
                     return task;
