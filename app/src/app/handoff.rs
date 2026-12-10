@@ -975,7 +975,12 @@ mod tests {
             })
             .collect();
         let _ = s.update(Message::AlbumPlayExpanded(
-            super::super::album_play::AlbumPlayFor::ListFirst { generation: pending, list, reseed: false },
+            super::super::album_play::AlbumPlayFor::ListFirst {
+                generation: pending,
+                list,
+                reseed: false,
+                source: None,
+            },
             album,
         ));
         assert_eq!(queue_ids(&s), want);

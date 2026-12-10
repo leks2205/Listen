@@ -91,6 +91,8 @@ pub enum WhyCode {
     Random,
     /// Album Play: on the album of the picked song titled `seed`.
     FromAlbumOf { seed: String },
+    /// From the playlist named `name` that was started with a DJ on ([`crate::playlist_source`]).
+    FromPlaylist { name: String },
 }
 
 impl Why {
@@ -117,6 +119,8 @@ impl Why {
             WhyCode::NewRelease { artist } => ("New release by {}", vec![artist.clone()]),
             WhyCode::Random => ("Random pick from your library", vec![]),
             WhyCode::FromAlbumOf { seed } => ("From the album of “{}”", vec![seed.clone()]),
+            WhyCode::FromPlaylist { name } if name.trim().is_empty() => ("From your playlist", vec![]),
+            WhyCode::FromPlaylist { name } => ("From the playlist “{}”", vec![name.trim().to_string()]),
         }
     }
 
@@ -172,6 +176,10 @@ pub struct Queue {
     /// Set by the app from its setting, never saved.
     #[serde(skip)]
     album_blocks: bool,
+    /// A playlist started with a DJ on: the songs of it not queued yet, for the refills
+    /// ([`crate::playlist_source`]). Replacing or clearing the queue drops it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<crate::playlist_source::PlaylistSource>,
 }
 
 /// The queue as saved between runs, with how far the current song had played (seconds).
@@ -283,8 +291,33 @@ impl Queue {
         }
     }
 
+    /// The playlist this queue refills from (a playlist started with a DJ on), if songs of it are left.
+    pub fn source(&self) -> Option<&crate::playlist_source::PlaylistSource> {
+        self.source.as_ref()
+    }
+
+    pub fn source_mut(&mut self) -> Option<&mut crate::playlist_source::PlaylistSource> {
+        self.source.as_mut()
+    }
+
+    /// Sets the playlist the queue refills from, after the queue was set to its block; an empty one is none.
+    pub fn set_source(&mut self, source: Option<crate::playlist_source::PlaylistSource>) {
+        self.source = source.filter(|s| !s.is_empty());
+    }
+
+    /// Drops the source once every song of it was queued (the DJ goes on with its own picks); returns
+    /// whether it was dropped now.
+    pub fn drop_source_if_done(&mut self) -> bool {
+        let done = self.source.as_ref().is_some_and(|s| s.is_empty());
+        if done {
+            self.source = None;
+        }
+        done
+    }
+
     /// Replaces the queue and starts at `start` (an index into `songs`).
     pub fn set(&mut self, songs: Vec<Song>, start: usize) {
+        self.source = None;
         self.items.clear();
         self.order.clear();
         self.position = None;
@@ -629,6 +662,7 @@ impl Queue {
     }
 
     pub fn clear(&mut self) {
+        self.source = None;
         self.items.clear();
         self.order.clear();
         self.position = None;
@@ -1143,6 +1177,43 @@ mod tests {
 
     fn ids(q: &Queue) -> Vec<String> {
         q.iter().map(|i| i.song.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_playlist_source_lives_until_the_queue_is_replaced_and_is_saved_with_it() {
+        use crate::playlist_source::split;
+        let songs: Vec<Song> = (0..10).map(|i| song(&format!("p{i}"))).collect();
+        let (block, source) = split(songs, 0, "Mix");
+        let mut q = Queue::default();
+        q.set(block, 0);
+        q.set_source(Some(source));
+        assert_eq!(ids(&q), ["p0", "p1", "p2", "p3"]);
+        assert_eq!(q.source().map(|s| s.len()), Some(6));
+        // Saved and loaded with the queue (a restart keeps refilling from the playlist).
+        let json = serde_json::to_string(&SavedQueue { queue: q.clone(), position_secs: 1.0 }).unwrap();
+        let back: SavedQueue = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.queue.source(), q.source());
+        // A queue saved by an older version has none.
+        let old: Queue = serde_json::from_str(&serde_json::to_string(&Queue::default()).unwrap()).unwrap();
+        assert!(old.source().is_none());
+        // Songs added keep it; replacing or clearing the queue drops it.
+        q.add_last(vec![song("x")], false);
+        assert!(q.source().is_some());
+        let mut replaced = q.clone();
+        replaced.set(vec![song("y")], 0);
+        assert!(replaced.source().is_none());
+        q.clear();
+        assert!(q.source().is_none());
+        // An empty source is none; an exhausted one is dropped.
+        q.set_source(Some(crate::playlist_source::PlaylistSource::default()));
+        assert!(q.source().is_none());
+        let (_, mut source) = split((0..5).map(|i| song(&format!("p{i}"))).collect(), 0, "");
+        q.set_source(Some(source.clone()));
+        source.songs.clear();
+        assert!(!q.drop_source_if_done());
+        q.source_mut().unwrap().songs.clear();
+        assert!(q.drop_source_if_done());
+        assert!(q.source().is_none());
     }
 
     fn cur(q: &Queue) -> Option<&str> {

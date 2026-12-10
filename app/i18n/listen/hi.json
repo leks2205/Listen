@@ -2602,5 +2602,7 @@
 "Album Play": "पूरे एल्बम",
 "Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ, AI DJ, कोई रेडियो या आपकी शुरू की गई सूची जो भी गाना चुने, उसका पूरा एल्बम ट्रैक 1 से आख़िरी तक बजता है, फिर अगला एल्बम। हर प्ले मोड के साथ काम करता है।",
 "Album Play: skip singles": "पूरे एल्बम: सिंगल छोड़ें",
-"Album Play leaves out singles and EPs (3 tracks or fewer).": "पूरे एल्बम सिंगल और EP (3 या कम ट्रैक) छोड़ देता है।"
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "पूरे एल्बम सिंगल और EP (3 या कम ट्रैक) छोड़ देता है।",
+"From the playlist “{}”": "“{}” प्लेलिस्ट से",
+"From your playlist": "आपकी प्लेलिस्ट से"
 }

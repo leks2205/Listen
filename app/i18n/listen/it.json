@@ -2102,5 +2102,7 @@
 "Album Play": "Album interi",
 "Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Ogni brano scelto dall’Auto-DJ, dal DJ IA, da una radio o da una lista che avvii suona tutto il suo album, dalla traccia 1 all’ultima, prima dell’album successivo. Funziona con ogni modalità di riproduzione.",
 "Album Play: skip singles": "Album interi: salta i singoli",
-"Album Play leaves out singles and EPs (3 tracks or fewer).": "Album interi salta singoli ed EP (3 tracce o meno)."
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Album interi salta singoli ed EP (3 tracce o meno).",
+"From the playlist “{}”": "Dalla playlist «{}»",
+"From your playlist": "Dalla tua playlist"
 }

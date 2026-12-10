@@ -14,7 +14,8 @@
 //!   half-written);
 //! - `markup`: plain text for notification servers that read markup (every notification sender);
 //! - `releases`: the release radar;
-//! - `album_play`: Album Play (a picked song queues its whole album, track 1 to the last).
+//! - `album_play`: Album Play (a picked song queues its whole album, track 1 to the last);
+//! - `playlist_source`: a playlist started with a DJ on queues a short block and stays the DJ's source.
 
 pub mod album_play;
 pub mod analysis;
@@ -28,6 +29,7 @@ pub mod memory;
 pub mod model;
 pub mod peq;
 pub mod platform;
+pub mod playlist_source;
 pub mod queue;
 pub mod releases;
 pub mod scene;

@@ -2602,5 +2602,7 @@
 "Album Play": "পুরো অ্যালবাম",
 "Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Auto-DJ, AI DJ, কোনো রেডিও বা আপনার শুরু করা তালিকা যে গানই বাছুক, তার পুরো অ্যালবাম ট্র্যাক ১ থেকে শেষ পর্যন্ত বাজে, তারপর পরের অ্যালবাম। যেকোনো প্লে মোডের সাথে কাজ করে।",
 "Album Play: skip singles": "পুরো অ্যালবাম: সিঙ্গেল বাদ দিন",
-"Album Play leaves out singles and EPs (3 tracks or fewer).": "পুরো অ্যালবাম সিঙ্গেল ও EP (৩ বা কম ট্র্যাক) বাদ দেয়।"
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "পুরো অ্যালবাম সিঙ্গেল ও EP (৩ বা কম ট্র্যাক) বাদ দেয়।",
+"From the playlist “{}”": "“{}” প্লেলিস্ট থেকে",
+"From your playlist": "আপনার প্লেলিস্ট থেকে"
 }

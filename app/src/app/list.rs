@@ -1036,6 +1036,15 @@ impl Listen {
         if index >= songs.len() {
             return Task::none();
         }
+        // A playlist with a DJ on: the block of four, the rest of the playlist stays the DJ's source.
+        if let ListId::Playlist(p) = id
+            && listen_core::playlist_source::wants_block(self.dj_fills(), songs.len())
+        {
+            let (all, start) = self.without_hidden(p, songs.to_vec(), index, true);
+            let name = self.open_playlist_name();
+            let how = super::menu::PlaylistStart { name, shuffle: false, row: Some(start) };
+            return self.apply_to_songs(MenuAction::PlayPlaylist(how), all);
+        }
         let from = index.saturating_sub(50);
         let to = (index + 51).min(songs.len());
         let window = songs[from..to].to_vec();

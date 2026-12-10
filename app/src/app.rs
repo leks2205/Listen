@@ -69,6 +69,7 @@ pub mod onboarding;
 pub mod overlay;
 pub mod palette;
 pub mod play_mode;
+mod playlist_dj;
 pub mod playlists;
 pub mod queue_ui;
 pub mod radio;
@@ -2380,6 +2381,7 @@ impl Listen {
             self.session_played.insert(listen_core::versions::song_key(&item.song));
         }
         self.analysis_want();
+        self.playlist_source_sync();
         let refill = if self.ai_dj_on() { self.dj_track_changed() } else { self.maybe_autodj() };
         // Both songs may be analysed already (no `Analysed` will come): plan now.
         let mix = self.mix_consider();
@@ -2408,6 +2410,10 @@ impl Listen {
                 return Task::none();
             }
             return self.fetch_autodj();
+        }
+        // A playlist started with a DJ on, the DJ off now: the next songs of the playlist.
+        if let Some(task) = self.playlist_refill() {
+            return task;
         }
         if !self.autoplay_due() {
             return Task::none();
@@ -2546,7 +2552,9 @@ impl Listen {
                     let mut skip: std::collections::HashSet<String> =
                         queued.iter().chain(&self.session_played).chain(&blocked).cloned().collect();
                     skip.extend(self.queue.current().map(|i| song_key(&i.song)));
-                    self.autodj_scene_gate(picked, &skip, n)
+                    let picked = self.autodj_scene_gate(picked, &skip, n);
+                    // A playlist started with the DJ on: its songs compete with the DJ's own.
+                    self.autodj_with_playlist(picked, &skip, n)
                 };
                 let s = &self.config.settings.auto_dj;
                 // Focus mode: only the least sung, calmest songs (low-vocal history songs join the pool).
@@ -2584,6 +2592,10 @@ impl Listen {
                         let seed = similar.contains(&song.id).then_some(seed.as_str());
                         let tempo_why = tempo.as_ref().and_then(|t| self.hr_why(&song, t));
                         let why = if let Some(why) = tempo_why {
+                            why
+                        } else if let Some(why) =
+                            self.playlist_why(&song, listen_core::history::Picker::AutoDj)
+                        {
                             why
                         } else if focus && self.focus_friendly(&song) {
                             listen_core::queue::Why::new(
@@ -2626,6 +2638,7 @@ impl Listen {
     /// them when the queue had run dry, and fetches their covers.
     fn autodj_queue(&mut self, picked: Vec<(Song, listen_core::queue::Why)>, focus: bool) -> Task<Message> {
         let had_next = self.queue.peek_next().is_some();
+        self.playlist_taken(picked.iter().map(|(s, _)| s));
         let refs: Vec<ImageRef> = picked.iter().filter_map(|(s, _)| s.image.clone()).collect();
         let uids = self.queue.add_picked(picked);
         // Focus mode: sung picks are swapped for their instrumental version when the source has one.

@@ -2098,5 +2098,7 @@
 "Album Play": "Альбоми повністю",
 "Every song the Auto-DJ, the AI DJ, a radio or a list you start picks plays its whole album, from track 1 to the last, before the next album. Works next to every play mode.": "Кожна пісня, яку вибирає авто-DJ, ШІ-DJ, радіо чи запущений вами список, грає увесь свій альбом — від першого треку до останнього — перед наступним альбомом. Працює з будь-яким режимом відтворення.",
 "Album Play: skip singles": "Альбоми повністю: пропускати сингли",
-"Album Play leaves out singles and EPs (3 tracks or fewer).": "Альбоми повністю пропускає сингли та EP (3 треки або менше)."
+"Album Play leaves out singles and EPs (3 tracks or fewer).": "Альбоми повністю пропускає сингли та EP (3 треки або менше).",
+"From the playlist “{}”": "З плейлиста «{}»",
+"From your playlist": "З вашого плейлиста"
 }

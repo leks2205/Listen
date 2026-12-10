@@ -68,6 +68,16 @@ With the Auto-DJ and the AI DJ off, the music still doesn't stop when the queue 
 
 Repeat turns autoplay off: with **One** the song loops, with **All** the album or playlist starts again. Turning repeat off during the last song adds the similar songs right away. A radio station, Jukebox mode and casting to a DLNA speaker are left alone.
 
+## Starting a playlist with a DJ on
+
+With the Auto-DJ or the AI DJ on, starting a playlist (Play or Shuffle on the playlist, or a double-click on one of its songs) queues only the started song and the next three. The rest of the playlist stays the source of the session, so the DJ gets its turn after four songs instead of after the whole playlist:
+
+- **Auto-DJ:** when it fills the queue, songs of the playlist that are still to come compete with its own similar songs; the flow ranking (tempo, key, energy) decides which come next, so playlist songs and its own picks mix.
+- **AI DJ:** the playlist songs still to come are offered to the DJ as candidates, marked as coming from your playlist; the DJ decides how they mix with its own picks.
+- **Off or Shuffle** (switched to after the start): when the last queued song starts, the next four songs of the playlist follow, in the playlist's order or, in Shuffle, at random.
+
+Playlist songs added this way say "From the playlist “…”" under **Why this song?**. A song of the playlist that already played or is in the queue is not added again; once every song of the playlist was queued, the DJ goes on with its own picks. Replacing the queue ends it. With **Album Play** on, the started song's album is the first block. A playlist of four songs or fewer is queued whole, and with no DJ on a playlist plays as it always did: the whole list.
+
 ## Auto-DJ
 
 The Auto-DJ keeps the music going without you filling the queue. It watches how many songs are left after the playing one. When at most one song is left, it asks the server of the playing song for songs similar to it, adds a few random songs as filler, and appends the best candidates to the end of the queue. Songs it added are tagged **Auto** in the queue. See [Player bar and queue](queue.md#queued-songs-and-dj-songs).

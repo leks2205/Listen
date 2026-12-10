@@ -34,7 +34,13 @@ pub enum AlbumPlayFor {
     Swap(Vec<u64>),
     /// A list started with Play (`list`: from the song started on): its first album, which starts
     /// playing; the albums of the rest of the list follow it.
-    ListFirst { generation: u64, list: Vec<Song>, reseed: bool },
+    ListFirst {
+        generation: u64,
+        list: Vec<Song>,
+        reseed: bool,
+        /// A playlist started with a DJ on: the queue's source once the first album is the queue.
+        source: Option<listen_core::playlist_source::PlaylistSource>,
+    },
     /// The rest of a list started with Play, appended after its first album.
     ListRest(u64),
 }
@@ -126,7 +132,7 @@ impl Listen {
                 );
                 self.after_queue_change()
             }
-            AlbumPlayFor::ListFirst { generation, list, reseed } => {
+            AlbumPlayFor::ListFirst { generation, list, reseed, source } => {
                 if generation != self.album_list_gen {
                     return Task::none();
                 }
@@ -135,6 +141,7 @@ impl Listen {
                     // plays as it is.
                     self.note_skip();
                     self.queue.set(list, 0);
+                    self.queue.set_source(source);
                     return self.list_started(reseed);
                 }
                 let rest: Vec<Song> = list.into_iter().skip(1).collect();
@@ -142,6 +149,7 @@ impl Listen {
                 let played = albums_of(picks.iter().map(|(s, _)| s));
                 self.note_skip();
                 self.queue.set_with_whys(user_whys(picks));
+                self.queue.set_source(source);
                 let start = self.list_started(reseed);
                 if rest.is_empty() {
                     return start;
@@ -185,6 +193,18 @@ impl Listen {
         start: usize,
         reseed: bool,
     ) -> Option<Task<Message>> {
+        self.album_play_list_from(songs, start, reseed, None)
+    }
+
+    /// [`Self::album_play_list`] for a playlist started with a DJ on: `source` becomes the queue's source
+    /// once the first album is the queue.
+    pub(super) fn album_play_list_from(
+        &mut self,
+        songs: &[Song],
+        start: usize,
+        reseed: bool,
+        source: Option<listen_core::playlist_source::PlaylistSource>,
+    ) -> Option<Task<Message>> {
         if !self.album_play_on() || songs.is_empty() {
             return None;
         }
@@ -201,7 +221,7 @@ impl Listen {
             first,
             HashSet::new(),
             1,
-            AlbumPlayFor::ListFirst { generation, list, reseed },
+            AlbumPlayFor::ListFirst { generation, list, reseed, source },
         ))
     }
 
@@ -425,7 +445,7 @@ mod tests {
         let first = expanded(user_picks(list[..1].to_vec()), &HashSet::new(), 1);
         let rest = list[1..].to_vec();
         let _ = s.update(Message::AlbumPlayExpanded(
-            AlbumPlayFor::ListFirst { generation, list: list.clone(), reseed: false },
+            AlbumPlayFor::ListFirst { generation, list: list.clone(), reseed: false, source: None },
             first.clone(),
         ));
         assert_eq!(ids(&s), album_ids(2));
@@ -697,7 +717,7 @@ mod tests {
         assert!(!first.is_empty());
         let played = albums_of(first.iter().map(|(x, _)| x));
         let _ = s.update(Message::AlbumPlayExpanded(
-            AlbumPlayFor::ListFirst { generation, list: list.clone(), reseed: false },
+            AlbumPlayFor::ListFirst { generation, list: list.clone(), reseed: false, source: None },
             first,
         ));
         let rest = expand_via(&s, user_picks(list[1..].to_vec()), &played, LIST_ALBUMS);

@@ -570,6 +570,15 @@ impl Listen {
         if shuffled {
             songs.shuffle(&mut rand::rng());
         }
+        // Play / Shuffle: with a DJ on, the playlist becomes its source (a block of four is queued).
+        let action = match action {
+            MenuAction::Play | MenuAction::Shuffle => {
+                let shuffle = matches!(action, MenuAction::Shuffle);
+                let name = self.open_playlist_name();
+                MenuAction::PlayPlaylist(super::menu::PlaylistStart { name, shuffle, row: None })
+            }
+            a => a,
+        };
         self.apply_to_songs(action, songs)
     }
 

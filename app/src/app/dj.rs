@@ -885,6 +885,8 @@ impl Listen {
         let mut tempo_skip = exclude.clone();
         tempo_skip.extend(self.queue.current().map(|i| song_key(&i.song)));
         let picks = self.dj.listener_picks.clone();
+        // A playlist started with the DJ on: the songs of it still to come are candidates too.
+        let playlist = self.ai_dj_playlist(&exclude);
         let requests = self.dj.requests.clone();
         let requests_fresh = std::mem::take(&mut self.dj.requests_fresh);
         let steer_energy = self.dj.steer_energy.take();
@@ -970,7 +972,20 @@ impl Listen {
                 let session_scene = gated.scene;
                 let pool_scenes: std::collections::HashMap<String, listen_core::scene::Scene> =
                     gated.scenes.into_iter().collect();
-                let pool = gated.songs;
+                let mut pool = gated.songs;
+                // The playlist's songs join the pool past the scene gate: the listener chose them.
+                let playlist_ids: HashSet<String> = match &playlist {
+                    Some((name, songs)) => {
+                        let before = pool.len();
+                        let ids = listen_core::playlist_source::join_pool(&mut pool, songs);
+                        tracing::info!(
+                            "AI DJ pool: {} songs of playlist “{name}” added",
+                            pool.len() - before
+                        );
+                        ids
+                    }
+                    None => HashSet::new(),
+                };
                 // Focus mode: the least sung, calmest candidates (instrumentals first).
                 let pool = if focus { super::focus::focus_songs(pool, &lookup, FOCUS_POOL) } else { pool };
                 // Tell the DJ: keep the candidates that fit the requests (energy, tempo, what the listener knows).
@@ -1063,7 +1078,15 @@ impl Listen {
                         listen_dj::scene::add_note(notes.entry(song.id.clone()).or_default(), scene);
                     }
                 }
+                // Each playlist candidate says so, and the notes say what the playlist is.
+                for song in pool.iter().filter(|s| playlist_ids.contains(&s.id)) {
+                    listen_core::playlist_source::add_note(notes.entry(song.id.clone()).or_default());
+                }
                 let show_notes = listen_dj::scene::rule(&s.notes, session_scene.as_ref());
+                let show_notes = match &playlist {
+                    Some((name, _)) => listen_core::playlist_source::prompt_rule(&show_notes, name),
+                    None => show_notes,
+                };
                 let show_notes = match &tempo {
                     Some(t) => listen_dj::tempo::rule(&show_notes, t.bpm, t.tol),
                     None => show_notes,
@@ -1217,6 +1240,7 @@ impl Listen {
         }
         let refs: Vec<ImageRef> = planned.songs.iter().filter_map(|s| s.image.clone()).collect();
         let first = planned.songs.first().cloned();
+        self.playlist_taken(planned.songs.iter());
         self.queue.add_picked(planned.songs.into_iter().zip(planned.whys).collect());
         let before_uid = self.queue.iter().nth(self.queue.len().saturating_sub(count)).map(|i| i.uid);
         match before_uid {
@@ -1611,6 +1635,27 @@ mod tests {
         assert_eq!(plan_blocker(true, true, 0, false), Some(Blocker::AlreadyPlanning));
         assert_eq!(plan_blocker(true, false, 2, false), Some(Blocker::SongsQueued));
         assert_eq!(plan_blocker(true, false, 0, true), Some(Blocker::BackingOff));
+    }
+
+    /// "AI shuffle stops after the first batch" (Windows, 2026-10-28): a set that played past its last
+    /// song must leave nothing "still queued", or the DJ never plans the next set (before 0.42.0 a queue
+    /// that ran past its end counted all its songs as upcoming).
+    #[test]
+    fn a_set_that_played_past_its_end_lets_the_dj_plan_the_next() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        s.demo = false; // the AI DJ is never on in demo mode
+        s.config.settings.ai_dj.enabled = true;
+        s.dj.key = Some("test".into());
+        let songs = crate::demo::album_songs(0);
+        s.queue.set(songs.clone(), songs.len() - 1);
+        assert!(s.queue.advance().is_none(), "mpv moved past the last song");
+        assert_eq!(s.queue.upcoming(), 0);
+        assert_eq!(s.dj_plan_blocker(0), None, "nothing blocks the next set");
+        // And the same when the last song ended without the queue moving on.
+        s.queue.set(songs.clone(), songs.len() - 1);
+        let _ =
+            s.update(Message::Deck(0, crate::playback::PlayerMsg::Event(listen_player::PlayerEvent::Ended)));
+        assert_eq!(s.dj_plan_blocker(0), None);
     }
 
     #[test]

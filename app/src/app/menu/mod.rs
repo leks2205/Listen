@@ -208,6 +208,7 @@ impl MenuAction {
             self,
             MenuAction::Play
                 | MenuAction::Shuffle
+                | MenuAction::PlayPlaylist(_)
                 | MenuAction::PlaySmooth
                 | MenuAction::PlayNext
                 | MenuAction::AddToQueue
@@ -291,6 +292,22 @@ pub enum MenuAction {
     ShowInFolder,
     /// "Save file": the original file(s) into the Downloads folder.
     SaveFile,
+    /// A playlist started with Play / Shuffle or from one of its rows: with a DJ on, a short block is
+    /// queued and the rest of the playlist stays the DJ's source (`listen_core::playlist_source`); with no
+    /// DJ on it is [`MenuAction::Play`] / [`MenuAction::Shuffle`] (or, from a row, the row click).
+    PlayPlaylist(PlaylistStart),
+}
+
+/// How a playlist was started ([`MenuAction::PlayPlaylist`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlaylistStart {
+    /// The playlist's name (the reason shown on its refills, the AI DJ prompt).
+    pub name: String,
+    /// Play (shuffled).
+    pub shuffle: bool,
+    /// Started from this row (an index into the songs): the songs come as the list shows them (no player
+    /// filters, no shuffle), like a row click.
+    pub row: Option<usize>,
 }
 
 impl Listen {
@@ -669,6 +686,15 @@ impl Listen {
 
     /// Runs `action` on every song of the target, fetching the songs of albums etc. first.
     pub(super) fn apply_to_target(&mut self, action: MenuAction, target: MenuTarget) -> Task<Message> {
+        // Play / Shuffle on playlists: the DJ (when one is on) gets them as its source.
+        let action = match (&action, &target) {
+            (MenuAction::Play | MenuAction::Shuffle, MenuTarget::Playlists(p)) if !p.is_empty() => {
+                let name = p.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(", ");
+                let shuffle = matches!(action, MenuAction::Shuffle);
+                MenuAction::PlayPlaylist(PlaylistStart { name, shuffle, row: None })
+            }
+            _ => action,
+        };
         let songs = self.target_songs(&action, target);
         self.apply_to_target_songs(action, songs)
     }
@@ -770,6 +796,9 @@ impl Listen {
     pub(super) fn apply_to_songs(&mut self, action: MenuAction, mut songs: Vec<Song>) -> Task<Message> {
         if songs.is_empty() {
             return Task::none();
+        }
+        if let MenuAction::PlayPlaylist(how) = action {
+            return self.play_playlist(songs, how);
         }
         // Songs the user puts into the queue pass the player filters (the DJs' do not).
         if action.queues_songs() {
