@@ -440,8 +440,10 @@ mod tests {
 
     fn drain(lock: &Lock) -> Vec<Forward> {
         let mut got = Vec::new();
-        // The connection may still be in flight.
-        for _ in 0..20 {
+        // The connection may still be in flight: on a loaded machine (the whole suite in parallel)
+        // the launching thread can take well over half a second to connect. Up to 5 s; it stops at
+        // the first forward.
+        for _ in 0..200 {
             lock.accept_all(|f| got.push(f));
             if !got.is_empty() {
                 break;
