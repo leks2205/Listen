@@ -66,6 +66,13 @@ fn shown_songs(songs: &[Song], ids: &[String]) -> Vec<Song> {
     songs.iter().filter(|s| have.contains(s.id.as_str())).cloned().collect()
 }
 
+/// The playlist order that moves `n` songs just appended to a playlist of `before` songs to position `at`
+/// (`order[i]`: the current index of the song for position `i`, as `set_playlist_order` takes it).
+pub fn insert_order(before: usize, at: usize, n: usize) -> Vec<usize> {
+    let at = at.min(before);
+    (0..at).chain(before..before + n).chain(at..before).collect()
+}
+
 /// "“Title”" or "N songs".
 fn what(songs: &[Song], n: usize) -> String {
     if n == 1 {
@@ -104,6 +111,18 @@ impl Listen {
         name: String,
         songs: Vec<Song>,
     ) -> Task<Message> {
+        self.add_songs_to_playlist_at(id, name, songs, None)
+    }
+
+    /// [`Self::add_songs_to_playlist`]; `at`: the position in the playlist the songs land at (a drop on the
+    /// playlist page), on servers that can reorder playlists (elsewhere, and for `None`, at the end).
+    pub(in crate::app) fn add_songs_to_playlist_at(
+        &mut self,
+        id: String,
+        name: String,
+        songs: Vec<Song>,
+        at: Option<usize>,
+    ) -> Task<Message> {
         let Some(first) = songs.first() else { return Task::none() };
         let (server, ytm) = (first.server_id.clone(), first.source == SourceKind::YouTubeMusic);
         let Some(source) = self.sources.get(&server).cloned() else {
@@ -131,6 +150,9 @@ impl Listen {
             self.playlist_page.recent.insert(server.clone(), id.clone());
         }
         let ids: Vec<String> = songs.iter().map(|s| s.id.clone()).collect();
+        let at = at.filter(|_| {
+            !id.is_empty() && source.capabilities().contains(listen_source::Capabilities::PLAYLIST_REORDER)
+        });
         let add = Task::perform(
             async move {
                 if id.is_empty() {
@@ -142,6 +164,17 @@ impl Listen {
                         .map_err(|e| format!("Could not add to the playlist: {e}"));
                 }
                 let mut ids = ids;
+                // A drop at a position: the length before the add, so the new songs can be moved there.
+                let before = match at {
+                    Some(_) => Some(
+                        source
+                            .playlist_songs(&id)
+                            .await
+                            .map_err(|e| format!("Could not read “{name}”: {e}"))?
+                            .len(),
+                    ),
+                    None => None,
+                };
                 if skip {
                     let have: Vec<String> = source
                         .playlist_songs(&id)
@@ -160,8 +193,14 @@ impl Listen {
                 source
                     .add_to_playlist(&id, &ids)
                     .await
-                    .map(|_| (None, format!("Added {} to “{name}”.", what(&shown, n))))
-                    .map_err(|e| format!("Could not add to the playlist: {e}"))
+                    .map_err(|e| format!("Could not add to the playlist: {e}"))?;
+                if let (Some(at), Some(before)) = (at, before) {
+                    let order = insert_order(before, at, n);
+                    if let Err(e) = source.set_playlist_order(&id, &order).await {
+                        tracing::warn!("adding to “{name}”: could not move the songs to position {at}: {e}");
+                    }
+                }
+                Ok((None, format!("Added {} to “{name}”.", what(&shown, n))))
             },
             move |r: Result<(Option<String>, String), String>| {
                 let (created, text) = match r {
@@ -261,5 +300,78 @@ mod tests {
         assert_eq!(new.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["id-0", "id-1", "id-1", "id-4"]);
         assert_eq!(what(&new, ids.len()), what(&old, ids.len()));
         assert_eq!(what(&new, 7), "7 songs");
+    }
+
+    #[test]
+    fn songs_appended_move_to_the_drop_position() {
+        assert_eq!(insert_order(5, 2, 3), [0, 1, 5, 6, 7, 2, 3, 4]);
+        assert_eq!(insert_order(5, 0, 1), [5, 0, 1, 2, 3, 4]);
+        assert_eq!(insert_order(3, 3, 2), [0, 1, 2, 3, 4], "at the end: nothing moves");
+        assert_eq!(insert_order(3, 99, 1), [0, 1, 2, 3], "past the end is the end");
+    }
+
+    /// Demo app with the queue holding an album and a drag of `rows` of `from` in progress.
+    fn dragging(from: crate::app::list::ListId, rows: &[usize]) -> Listen {
+        use crate::app::list::{Drag, DragPayload, Picked};
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        s.config.settings.queue.confirm_queue_changes = false;
+        s.queue.set(crate::demo::album_songs(0), 0);
+        let songs = crate::demo::album_songs(0);
+        let items = rows.iter().map(|&i| Picked::Song(songs[i].clone())).collect();
+        s.lists.drag = Some(Drag { payload: DragPayload { from, items }, at: iced::Point::ORIGIN });
+        s
+    }
+
+    fn toasts(s: &Listen) -> Vec<String> {
+        s.overlay.toasts.iter().map(|t| t.message.clone()).collect()
+    }
+
+    #[test]
+    fn queue_rows_dropped_on_a_sidebar_playlist_are_copied_not_moved() {
+        use crate::app::list::{DropTarget, ListId, ListMsg};
+        let mut s = dragging(ListId::Queue, &[1, 2]);
+        let before: Vec<u64> = s.queue.iter().map(|i| i.uid).collect();
+        let p = crate::demo::navidrome_playlist().playlist;
+        let target =
+            DropTarget::Playlist { server: p.server_id.clone(), id: p.id.clone(), name: p.name.clone() };
+        let _ = s.update(Message::List(ListMsg::DropOver(Some(p.id.clone()))));
+        assert_eq!(s.lists.drop_over.as_deref(), Some(p.id.as_str()), "the tab is marked while dragged over");
+        let _ = s.update(Message::List(ListMsg::Drop(target)));
+        assert_eq!(s.queue.iter().map(|i| i.uid).collect::<Vec<_>>(), before, "the queue keeps its songs");
+        assert!(s.lists.drag.is_none() && s.lists.drop_over.is_none());
+        assert!(toasts(&s).contains(&format!("Added 2 songs to “{}”.", p.name)), "{:?}", toasts(&s));
+    }
+
+    #[test]
+    fn rows_dropped_on_the_open_playlist_page_are_added_to_it() {
+        use crate::app::list::{DropTarget, ListId, ListMsg};
+        let mut s = dragging(ListId::Recent, &[0]);
+        let mut detail = crate::demo::navidrome_playlist();
+        detail.playlist.editable = true;
+        let name = detail.playlist.name.clone();
+        s.playlist_page.id = Some(detail.playlist.id.clone());
+        s.library.playlist = Some(detail);
+        s.playlist_rows_sync();
+        // The playlist's own order: before the row's song; another sort or a search: at the end.
+        assert_eq!(s.playlist_drop_position(1), s.playlist_page.pos.get(1).copied());
+        s.playlist_page.desc = true;
+        assert_eq!(s.playlist_drop_position(1), None);
+        s.playlist_page.desc = false;
+        s.playlist_page.search = "x".into();
+        assert_eq!(s.playlist_drop_position(1), None);
+        s.playlist_page.search.clear();
+        let _ = s.update(Message::List(ListMsg::Drop(DropTarget::PlaylistAt(1))));
+        assert!(toasts(&s).contains(&format!("Added 1 songs to “{name}”.")), "{:?}", toasts(&s));
+    }
+
+    #[test]
+    fn rows_of_the_playlist_page_dropped_on_itself_are_not_added_again() {
+        use crate::app::list::{DropTarget, ListId, ListMsg};
+        let detail = crate::demo::navidrome_playlist();
+        let mut s = dragging(ListId::Playlist(detail.playlist.id.clone()), &[0]);
+        s.playlist_page.id = Some(detail.playlist.id.clone());
+        s.library.playlist = Some(detail);
+        let _ = s.update(Message::List(ListMsg::Drop(DropTarget::PlaylistAt(2))));
+        assert!(toasts(&s).iter().all(|t| !t.starts_with("Added")), "{:?}", toasts(&s));
     }
 }

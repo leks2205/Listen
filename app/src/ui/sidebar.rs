@@ -940,14 +940,26 @@ fn playlist_row<'a>(state: &Listen, p: &'a Playlist, name: &str, scope: Scope) -
         menu,
     );
     if p.editable {
-        super::list::drop_target(
-            row,
-            crate::app::list::DropTarget::Playlist {
-                server: p.server_id.clone(),
-                id: p.id.clone(),
-                name: p.name.clone(),
+        // While rows are dragged, the playlist under the pointer is marked as the drop target.
+        let over = state.lists.drag.is_some() && state.lists.drop_over.as_deref() == Some(p.id.as_str());
+        let row = container(row).width(Length::Fill).style(move |_| container::Style {
+            border: iced::Border {
+                color: if over { t.primary } else { Color::TRANSPARENT },
+                width: if over { 2.0 } else { 0.0 },
+                radius: t.radius_sm.into(),
             },
-        )
+            ..Default::default()
+        });
+        let target = crate::app::list::DropTarget::Playlist {
+            server: p.server_id.clone(),
+            id: p.id.clone(),
+            name: p.name.clone(),
+        };
+        mouse_area(row)
+            .on_release(Message::List(crate::app::list::ListMsg::Drop(target)))
+            .on_enter(Message::List(crate::app::list::ListMsg::DropOver(Some(p.id.clone()))))
+            .on_exit(Message::List(crate::app::list::ListMsg::DropOver(None)))
+            .into()
     } else {
         row
     }

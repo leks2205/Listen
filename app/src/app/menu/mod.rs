@@ -296,6 +296,9 @@ pub enum MenuAction {
     /// queued and the rest of the playlist stays the DJ's source (`listen_core::playlist_source`); with no
     /// DJ on it is [`MenuAction::Play`] / [`MenuAction::Shuffle`] (or, from a row, the row click).
     PlayPlaylist(PlaylistStart),
+    /// (playlist id, name, position): the songs dropped on the open playlist page land at this position of
+    /// the playlist (the end when the server cannot reorder).
+    AddToPlaylistAt(String, String, usize),
 }
 
 /// How a playlist was started ([`MenuAction::PlayPlaylist`]).
@@ -888,6 +891,9 @@ impl Listen {
                 Task::batch(tasks)
             }
             MenuAction::AddToPlaylist(id, name) => self.add_songs_to_playlist(id, name, songs),
+            MenuAction::AddToPlaylistAt(id, name, at) => {
+                self.add_songs_to_playlist_at(id, name, songs, Some(at))
+            }
             _ => Task::none(),
         };
         Task::batch([images, task])

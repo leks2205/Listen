@@ -166,7 +166,10 @@ Move the pointer over a row and its `#` column turns into a play button that fol
 Press on a row or card and move more than 6 px to start dragging. If the row is part of a selection, the whole selection is dragged. A small label follows the pointer. Drop it on:
 
 - **the queue panel** (or the Now Playing page): the items are inserted where you drop them. Dragging rows within the queue reorders them. Dropping on an empty queue starts playing.
-- **one of your playlists in the sidebar**: the items are added to that playlist. Playlists you cannot change do not accept drops, and neither does the sidebar while **Sidebar playlist sorting** is on (dragging then reorders the playlists).
+- **one of your playlists in the sidebar**: the items are added to that playlist; the playlist under the pointer is outlined while you drag. Playlists you cannot change do not accept drops, and neither does the sidebar while **Sidebar playlist sorting** is on (dragging then reorders the playlists).
+- **the open page of one of your playlists**: the items are added to it, before the row you drop them on while the page shows the playlist's own order (no other sort, search or filter, and the server can reorder playlists), otherwise at the end. The row is marked while you drag over it.
+
+Dragging songs out of the queue or Recently played copies them; they stay where they were. A message tells you how many songs were added to which playlist.
 
 Albums, artists and playlists that you drop are expanded into their songs first.
 

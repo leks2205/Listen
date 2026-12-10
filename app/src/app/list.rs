@@ -261,6 +261,9 @@ pub enum DropTarget {
     QueueEmpty,
     /// A playlist of a server.
     Playlist { server: ServerId, id: String, name: String },
+    /// Row `n` of the playlist page that is open: the songs are added to that playlist, at that row's
+    /// position when the page shows the playlist's own order, else at the end.
+    PlaylistAt(usize),
 }
 
 /// What a drag from a list carries.
@@ -383,6 +386,8 @@ pub struct Lists {
     states: HashMap<ListId, ListState>,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
+    /// The sidebar playlist (id) a drag is over: it is highlighted as the drop target.
+    pub drop_over: Option<String>,
     pub column_drag: Option<ColumnDrag>,
     pub resize: Option<Resize>,
     pub menu: Option<ListMenu>,
@@ -537,6 +542,8 @@ pub enum ListMsg {
     /// The button went up (or the pointer left the window).
     PointerReleased,
     Drop(DropTarget),
+    /// The pointer entered (`Some`, a playlist id) or left (`None`) a sidebar playlist during a drag.
+    DropOver(Option<String>),
     /// The tracks of an album for the detail view.
     DetailLoaded((ServerId, String), Result<Vec<Song>, String>),
     /// A track of a detail block: play its album from there.
@@ -937,7 +944,17 @@ impl Listen {
             }
             ListMsg::PointerMoved(at) => self.pointer_moved(at),
             ListMsg::PointerReleased => return self.pointer_released(),
+            ListMsg::DropOver(over) => self.lists.drop_over = over,
             ListMsg::Drop(target) => {
+                self.lists.drop_over = None;
+                // Rows of the playlist page dragged onto the same page are not added to it again.
+                if matches!(target, DropTarget::PlaylistAt(_))
+                    && self.lists.drag.as_ref().is_some_and(|d| {
+                        matches!(&d.payload.from, ListId::Playlist(_) | ListId::PlaylistAlbums(_))
+                    })
+                {
+                    return Task::none();
+                }
                 if let Some(drag) = self.lists.drag.take() {
                     self.lists.press = None;
                     return self.drop_on(target, drag.payload);
@@ -1434,6 +1451,7 @@ impl Listen {
         // A drop target takes the payload in its own `Drop` message first; whatever
         // is left was dropped on nothing.
         self.lists.drag = None;
+        self.lists.drop_over = None;
         if self.lists.resize.take().is_some() {
             self.save_config();
         }
@@ -1456,7 +1474,45 @@ impl Listen {
             DropTarget::Playlist { id, name, .. } => {
                 self.apply_to_picks(MenuAction::AddToPlaylist(id, name), payload.items)
             }
+            DropTarget::PlaylistAt(row) => {
+                let Some(d) = self.open_playlist_detail().filter(|d| d.playlist.editable) else {
+                    return Task::none();
+                };
+                let (id, name) = (d.playlist.id.clone(), d.playlist.name.clone());
+                let action = match self.playlist_drop_position(row) {
+                    Some(at) => MenuAction::AddToPlaylistAt(id, name, at),
+                    None => MenuAction::AddToPlaylist(id, name),
+                };
+                self.apply_to_picks(action, payload.items)
+            }
         }
+    }
+
+    /// Where songs dropped on row `row` of the open playlist page land in the playlist: before that row's
+    /// song while the page shows the playlist's own order (ascending, no search or filter), else `None`
+    /// (the end).
+    pub fn playlist_drop_position(&self, row: usize) -> Option<usize> {
+        let page = &self.playlist_page;
+        let own_order = page.sort == super::album_page::TrackSort::Id
+            && !page.desc
+            && page.search.trim().is_empty()
+            && page.filters == super::playlists::rows::SongFilters::default();
+        if !own_order {
+            return None;
+        }
+        Some(page.pos.get(row).copied().unwrap_or(page.pos.len()))
+    }
+
+    /// Row `row` of `list` is where dragged songs from another list would land on the open playlist page.
+    pub fn playlist_drop_landing(&self, list: &ListId, row: usize) -> bool {
+        matches!(list, ListId::Playlist(_))
+            && self.lists.get(list).hover == Some(row)
+            && self
+                .lists
+                .drag
+                .as_ref()
+                .is_some_and(|d| !matches!(&d.payload.from, ListId::Playlist(_) | ListId::PlaylistAlbums(_)))
+            && self.open_playlist_detail().is_some_and(|d| d.playlist.editable)
     }
 
     /// The subscription that feeds the pointer to a drag, a column drag or resize.

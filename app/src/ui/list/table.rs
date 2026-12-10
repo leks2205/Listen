@@ -583,7 +583,9 @@ fn row_element<'a, T: ListItem>(
     let alternate = table.alternate_rows && index % 2 == 1;
     let highlight = hovered && table.row_hover_highlight;
     // Edit mode of a playlist: the row a dragged row would land on.
-    let landing = body.state.playlist_landing(&body.id, index) || body.state.queue_landing(&body.id, index);
+    let landing = body.state.playlist_landing(&body.id, index)
+        || body.state.queue_landing(&body.id, index)
+        || body.state.playlist_drop_landing(&body.id, index);
     // The corners that are the row's own: all of a whole row, the outer ones of a block.
     let r = t.radius_md;
     let radius = match part {
@@ -648,6 +650,9 @@ fn interactive_part<'a>(
     // Rows of the queue are drop targets: dragged rows land before them.
     let area = if id.is_queue() {
         area.on_release(Message::List(ListMsg::Drop(crate::app::list::DropTarget::QueueAt(index))))
+    } else if matches!(id, crate::app::list::ListId::Playlist(_)) {
+        // Rows of the open playlist page: songs dragged from other lists are added there.
+        area.on_release(Message::List(ListMsg::Drop(crate::app::list::DropTarget::PlaylistAt(index))))
     } else {
         area
     };
