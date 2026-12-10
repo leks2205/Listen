@@ -2342,5 +2342,6 @@
 "Album Play: skip singles": "앨범 전체 재생: 싱글 건너뛰기",
 "Album Play leaves out singles and EPs (3 tracks or fewer).": "앨범 전체 재생에서 싱글과 EP(3곡 이하)를 건너뜁니다.",
 "From the playlist “{}”": "“{}” 플레이리스트에서",
-"From your playlist": "내 플레이리스트에서"
+"From your playlist": "내 플레이리스트에서",
+"Last.fm signed Listen out. Connect again in Settings → General → Scrobble.": "Last.fm에서 Listen이 로그아웃되었습니다. 설정 → 일반 → 스크로블에서 다시 연결하세요."
 }
