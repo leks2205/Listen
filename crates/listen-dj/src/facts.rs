@@ -44,15 +44,35 @@ pub fn fit(from: &FlowFeatures, to: &FlowFeatures) -> String {
         s if s <= -2.0 => "energy down",
         _ => "same energy",
     });
+    // Sung to the end into sung from the start: the mix engine can't blend that.
+    if from.bpm.is_some() && to.bpm.is_some() && !from.mixable_out && !to.mixable_in {
+        out.push("vocals meet");
+    }
     out.join(", ")
 }
 
-/// A candidate's note for the prompt: its measured tempo/key/energy, then how it fits the song playing
-/// now ("124 bpm, 8A, energy 7/10; from now: keys compatible, tempo close, same energy").
+/// Which edges of an analysed song are sung (no 8 instrumental bars to blend over), for the prompt.
+fn sung_edges(song: &FlowFeatures) -> Option<&'static str> {
+    song.bpm?;
+    match (song.mixable_in, song.mixable_out) {
+        (false, false) => Some("sung intro and outro"),
+        (false, true) => Some("sung intro"),
+        (true, false) => Some("sung outro"),
+        (true, true) => None,
+    }
+}
+
+/// A candidate's note for the prompt: its measured tempo/key/energy and sung edges, then how it fits
+/// the song playing now ("124 bpm, 8A, energy 7/10, sung intro; from now: keys compatible, tempo close,
+/// same energy, vocals meet").
 pub fn candidate_note(song: &FlowFeatures, now: Option<&FlowFeatures>) -> String {
-    match now.map(|n| fit(n, song)).filter(|f| !f.is_empty()) {
-        Some(f) => format!("{}; from now: {f}", song.describe()),
+    let what = match sung_edges(song) {
+        Some(e) => format!("{}, {e}", song.describe()),
         None => song.describe(),
+    };
+    match now.map(|n| fit(n, song)).filter(|f| !f.is_empty()) {
+        Some(f) => format!("{what}; from now: {f}"),
+        None => what,
     }
 }
 
@@ -91,5 +111,27 @@ mod tests {
             "126 bpm, 9A, energy 7/10; from now: keys compatible, tempo close, same energy"
         );
         assert_eq!(candidate_note(&now, None), "124 bpm, 8A, energy 6/10");
+    }
+
+    #[test]
+    fn says_where_vocals_meet() {
+        let mut now = f(124.0, (8, true), 0.6);
+        now.mixable_out = false;
+        let mut next = f(126.0, (8, true), 0.6);
+        next.mixable_in = false;
+        assert_eq!(fit(&now, &next), "keys compatible, tempo close, same energy, vocals meet");
+        assert_eq!(
+            candidate_note(&next, Some(&now)),
+            "126 bpm, 8A, energy 6/10, sung intro; from now: keys compatible, tempo close, same energy, vocals meet"
+        );
+        // An instrumental outro before it: no clash.
+        assert_eq!(fit(&f(124.0, (8, true), 0.6), &next), "keys compatible, tempo close, same energy");
+        next.mixable_out = false;
+        assert_eq!(candidate_note(&next, None), "126 bpm, 8A, energy 6/10, sung intro and outro");
+        // Without a beat grid nothing is said about the edges.
+        let mut unknown = next.clone();
+        unknown.bpm = None;
+        assert_eq!(candidate_note(&unknown, None), "8A, energy 6/10");
+        assert_eq!(fit(&now, &unknown), "keys compatible, same energy");
     }
 }

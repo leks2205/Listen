@@ -92,6 +92,41 @@ pub struct FlowCtx {
     /// Compared case-insensitively with Unicode case folding; build it with [`recent_artist_names`],
     /// not from a joined artist line ("IU, SUGA" matches neither IU nor SUGA).
     pub recent_artists: Vec<String>,
+    /// Order for the mix engine as well as for the ear: a join the planner can't beat-match by default
+    /// (tempos more than 6 % apart at the best octave, or vocals on both edges) costs
+    /// [`UNBLENDABLE_TEMPO`] / [`VOCAL_EDGES`] on top of the flow terms, so a DJ set is ordered to blend
+    /// where its songs allow it ([`order_picks`]). Off for plain flow scores (learning, smooth order).
+    pub blend_gate: bool,
+}
+
+/// [`FlowCtx::blend_gate`]: extra cost of a join whose tempos are past the planner's default limit
+/// (`Mixing::max_tempo_pct`, 6 %; half/double time counts as the same tempo).
+pub const UNBLENDABLE_TEMPO: f32 = 1.5;
+/// [`FlowCtx::blend_gate`]: extra cost of a join that is sung to the end into sung from the start.
+pub const VOCAL_EDGES: f32 = 0.75;
+/// ln(1.06): the tempo gap [`UNBLENDABLE_TEMPO`] starts above.
+const BLEND_TEMPO_LR: f32 = TEMPO_UNIT;
+
+/// Whether the planner could beat-match `a` → `b` by tempo (both tempos known and sure, within 6 % at
+/// the best octave), `None` when a tempo is unknown.
+pub fn tempo_blends(a: &FlowFeatures, b: &FlowFeatures) -> Option<bool> {
+    match (a.bpm, b.bpm) {
+        (Some(x), Some(y)) if a.bpm_confidence.min(b.bpm_confidence) >= MIN_BPM_CONFIDENCE => {
+            Some(octave_match(x, y).1.abs() <= BLEND_TEMPO_LR + 1e-6)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `a` ends sung into `b` starting sung (both with a beat grid, neither edge instrumental for
+/// 8 bars): the planner can't blend that without a vocal clash.
+pub fn vocals_meet(a: &FlowFeatures, b: &FlowFeatures) -> bool {
+    a.bpm.is_some() && b.bpm.is_some() && !a.mixable_out && !b.mixable_in
+}
+
+fn gate_cost(a: &FlowFeatures, b: &FlowFeatures) -> f32 {
+    let tempo = if tempo_blends(a, b) == Some(false) { UNBLENDABLE_TEMPO } else { 0.0 };
+    tempo + if vocals_meet(a, b) { VOCAL_EDGES } else { 0.0 }
 }
 
 /// Below this tempo confidence a bpm is treated as unknown.
@@ -291,7 +326,9 @@ pub(crate) fn step_cost(
 ) -> f32 {
     let w = &ctx.weights;
     match (a, b) {
-        (Some(a), Some(b)) => cost_with(a, b, history, ctx, stats),
+        (Some(a), Some(b)) => {
+            cost_with(a, b, history, ctx, stats) + if ctx.blend_gate { gate_cost(a, b) } else { 0.0 }
+        }
         (None, Some(_)) => neutral_cost(w),
         (_, None) => neutral_cost(w) + w.unanalysed,
     }
@@ -333,6 +370,39 @@ pub fn rank(
 }
 
 const BEAM_WIDTH: usize = 4;
+
+/// A DJ's picks in an order that blends: a permutation of `0..picks.len()` (every pick is kept, none
+/// is added), found by [`order`] with [`FlowCtx::blend_gate`] on, so consecutive tempos stay within
+/// 6 % (or half/double time) and sung edges don't meet where the picks allow it. With `keep_first`
+/// the first pick stays first (the DJ's break introduces it) and the rest follow it.
+pub fn order_picks(
+    current: (&Song, Option<&FlowFeatures>),
+    picks: &[(Song, Option<FlowFeatures>)],
+    keep_first: bool,
+    ctx: &FlowCtx,
+) -> Vec<usize> {
+    let ctx = FlowCtx { blend_gate: true, ..ctx.clone() };
+    let mut out: Vec<usize> = if keep_first && !picks.is_empty() {
+        let rest = &picks[1..];
+        let mut recent = ctx.recent.clone();
+        recent.extend(current.1.cloned());
+        let ctx = FlowCtx { recent, ..ctx };
+        std::iter::once(0)
+            .chain(
+                order((&picks[0].0, picks[0].1.as_ref()), rest, rest.len(), &ctx).into_iter().map(|i| i + 1),
+            )
+            .collect()
+    } else {
+        order(current, picks, picks.len(), &ctx)
+    };
+    // The beam always returns a full path; never lose a pick if it didn't.
+    for i in 0..picks.len() {
+        if !out.contains(&i) {
+            out.push(i);
+        }
+    }
+    out
+}
 
 /// Picks and orders up to `n` candidates to follow `current` so the whole run flows (beam search,
 /// width 4). Deterministic: equal costs are broken by candidate index.
@@ -590,5 +660,78 @@ mod tests {
         let prev = song("prev", "Ärzte", None, None);
         let next = song("next", "ÄRZTE", None, None);
         assert!(same_artist(&prev, &next));
+    }
+
+    /// Picks `(title, bpm, sung intro, sung outro)` as songs with analysis.
+    fn picks(spec: &[(&str, f32, bool, bool)]) -> Vec<(Song, Option<FlowFeatures>)> {
+        spec.iter()
+            .map(|&(t, bpm, sung_in, sung_out)| {
+                let mut f = flow(Some(bpm), Some(key(8, true)), 0.6);
+                (f.mixable_in, f.mixable_out) = (!sung_in, !sung_out);
+                (song(t, t, None, None), Some(f))
+            })
+            .collect()
+    }
+
+    fn unblendable(cur: &FlowFeatures, cands: &[(Song, Option<FlowFeatures>)], order: &[usize]) -> usize {
+        let chain: Vec<&FlowFeatures> =
+            std::iter::once(cur).chain(order.iter().map(|&i| cands[i].1.as_ref().unwrap())).collect();
+        chain
+            .windows(2)
+            .filter(|w| tempo_blends(w[0], w[1]) == Some(false) || vocals_meet(w[0], w[1]))
+            .count()
+    }
+
+    #[test]
+    fn order_picks_keeps_every_pick_and_orders_them_to_blend() {
+        let mut cur = flow(Some(120.0), Some(key(8, true)), 0.6);
+        (cur.mixable_in, cur.mixable_out) = (true, true);
+        let now = song("now", "now", None, None);
+        // As a DJ might list them: tempos jumping back and forth.
+        let cands = picks(&[
+            ("a", 140.0, false, false),
+            ("b", 123.0, false, false),
+            ("c", 143.0, false, false),
+            ("d", 126.0, false, false),
+            ("e", 133.0, false, false),
+        ]);
+        let ctx = FlowCtx::default();
+        let given: Vec<usize> = (0..cands.len()).collect();
+        let o = order_picks((&now, Some(&cur)), &cands, false, &ctx);
+        let mut sorted = o.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, given, "every pick kept once");
+        assert_eq!(unblendable(&cur, &cands, &given), 4);
+        // 120 → 123 → 126 → 133 → 140 → 143: every step within 6 %.
+        assert_eq!(unblendable(&cur, &cands, &o), 0, "{o:?}");
+        // The DJ's first pick stays first when its break introduces it.
+        let o = order_picks((&now, Some(&cur)), &cands, true, &ctx);
+        assert_eq!(o[0], 0);
+        assert_eq!(o.len(), cands.len());
+        assert!(unblendable(&cur, &cands, &o) <= 2, "{o:?}");
+    }
+
+    #[test]
+    fn order_picks_keeps_sung_edges_apart_where_it_can() {
+        let mut cur = flow(Some(124.0), Some(key(8, true)), 0.6);
+        (cur.mixable_in, cur.mixable_out) = (true, false); // ends sung
+        let now = song("now", "now", None, None);
+        // One tempo; x and z start sung, y has an instrumental intro but ends sung, w is instrumental at both.
+        let cands = picks(&[
+            ("x", 124.0, true, false),
+            ("y", 124.0, false, true),
+            ("z", 124.0, true, false),
+            ("w", 124.0, false, false),
+        ]);
+        let o = order_picks((&now, Some(&cur)), &cands, false, &FlowCtx::default());
+        assert_eq!(unblendable(&cur, &cands, &(0..4).collect::<Vec<_>>()), 2);
+        assert_eq!(unblendable(&cur, &cands, &o), 0, "{o:?}");
+        // Unanalysed picks stay in the set.
+        let mut with_unknown = cands.clone();
+        with_unknown.push((song("u", "u", None, None), None));
+        let o = order_picks((&now, None), &with_unknown, false, &FlowCtx::default());
+        assert_eq!(o.len(), 5);
+        assert!(o.contains(&4));
+        assert!(order_picks((&now, None), &[], true, &FlowCtx::default()).is_empty());
     }
 }

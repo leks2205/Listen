@@ -43,7 +43,9 @@ pub use plan::{
     mix_eligible, mixable_source, plan,
 };
 pub use render::render;
-pub use score::{FlowCtx, TimbreStats, Weights, octave_match, order, pair_cost, rank, tempo_cost};
+pub use score::{
+    FlowCtx, TimbreStats, Weights, octave_match, order, order_picks, pair_cost, rank, tempo_cost,
+};
 pub use sequence::{QueueOrder, order_all, order_queue, path_cost};
 
 #[cfg(test)]

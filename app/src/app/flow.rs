@@ -31,7 +31,8 @@ impl Listen {
         if !self.config.settings.mixing.flow_select || here.is_none() || candidates.len() <= 1 {
             return candidates.into_iter().take(n).collect();
         }
-        let ctx = self.flow_ctx(&lookup);
+        // Picks for the mix engine too: joins it can beat-match first (listen_mix::score::FlowCtx::blend_gate).
+        let ctx = listen_mix::score::FlowCtx { blend_gate: true, ..self.flow_ctx(&lookup) };
         let annotated: Vec<(Song, Option<FlowFeatures>)> =
             candidates.into_iter().map(|s| (s.clone(), lookup(&s))).collect();
         let order = listen_mix::score::order((current, here.as_ref()), &annotated, n, &ctx);

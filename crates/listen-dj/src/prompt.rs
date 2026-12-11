@@ -313,7 +313,8 @@ pub fn system_instruction(persona: &Persona, show: &Show) -> String {
          \"mix from now\" says how it would join the song playing now (a beat blend is \
          smoothest, then a short blend or a filter-out; a fade means tempo or beat don't fit). \
          When the mood allows, open the set with a song that blends well and order the rest so \
-         neighbours mix smoothly (close tempo and key).\n\
+         neighbours mix smoothly (close tempo and key; a song with a \"sung outro\" not right \
+         before one with a \"sung intro\" — \"vocals meet\" in a \"from now:\" says that).\n\
          2. Write the spoken break that airs right after the song playing now, before your new \
          set. Speak {language} (natural, spoken, informal — in German the du-Form). Keep song titles and artist names in their \
          original language. Refer back to one or two songs that just played and tease the new set \
@@ -902,6 +903,8 @@ mod tests {
         ));
         let sys = system_instruction(&PERSONAS[0], &Show { language: "German", ..Show::default() });
         assert!(sys.contains("mix from now") && sys.contains("never talk about the mixing"));
+        // The flow rule names the tempo window and the sung edges the candidate notes carry.
+        assert!(sys.contains("within ~6 %") && sys.contains("\"sung outro\"") && sys.contains("vocals meet"));
         assert!(sys.contains("instrumental intro"));
         assert!(sys.contains("introduce one of them with one short story line") && sys.contains("from now:"));
         assert!(

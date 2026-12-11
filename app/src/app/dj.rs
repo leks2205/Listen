@@ -905,6 +905,8 @@ impl Listen {
         );
         let lookup = self.flow_lookup();
         let flow_ctx = self.flow_ctx(&lookup);
+        // The new set follows the last queued song.
+        let anchor = self.queue.iter().last().map_or_else(|| current.clone(), |i| i.song.clone());
         let mix_preview = self.dj_mix_preview(mode, voice);
         let http = self.http.clone();
         let persona = self.dj_persona();
@@ -1130,6 +1132,14 @@ impl Listen {
                     .zip(&plan.notes)
                     .map(|(song, note)| listen_dj::why::ai_dj(note, &listening.of(song), now_secs))
                     .collect();
+                // The picks in an order that blends (tempos within 6 %, sung edges apart where they allow
+                // it), every pick kept; the first stays first when the break introduces it. Not with Album
+                // Play: there the albums play in the order picked.
+                let (songs, whys) = if album_play {
+                    (songs, whys)
+                } else {
+                    flow_ordered(&anchor, songs, whys, talk, &lookup, &flow_ctx)
+                };
                 let (songs, whys) = if album_play {
                     let picks: Vec<(Song, listen_core::queue::Why)> = songs.into_iter().zip(whys).collect();
                     let albums = listen_source::album_play::expand(
@@ -1576,6 +1586,34 @@ async fn candidates(
     pool.extend(random.into_iter().filter(|s| keys.insert(song_key(s))).take(POOL - pool.len()));
     pool.shuffle(&mut rand::rng());
     (pool, seed_similar)
+}
+
+/// The AI DJ's picks (with their reasons) in [`listen_mix::order_picks`] order after `anchor`.
+fn flow_ordered(
+    anchor: &Song,
+    songs: Vec<Song>,
+    whys: Vec<listen_core::queue::Why>,
+    keep_first: bool,
+    lookup: &super::flow::FlowLookup,
+    flow_ctx: &listen_mix::score::FlowCtx,
+) -> (Vec<Song>, Vec<listen_core::queue::Why>) {
+    // Songs and reasons are queued as pairs (`dj_planned` zips them): order the pairs.
+    let pairs: Vec<(Song, listen_core::queue::Why)> = songs.into_iter().zip(whys).collect();
+    if pairs.len() < 2 {
+        return pairs.into_iter().unzip();
+    }
+    let annotated: Vec<(Song, Option<listen_core::analysis::FlowFeatures>)> =
+        pairs.iter().map(|(s, _)| (s.clone(), lookup(s))).collect();
+    let here = lookup(anchor);
+    let order = listen_mix::order_picks((anchor, here.as_ref()), &annotated, keep_first, flow_ctx);
+    if order.iter().enumerate().any(|(k, &i)| k != i) {
+        tracing::info!(
+            "AI DJ: picks ordered for flow: {}",
+            order.iter().map(|&i| pairs[i].0.title.as_str()).collect::<Vec<_>>().join(" → ")
+        );
+    }
+    let mut pairs: Vec<Option<(Song, listen_core::queue::Why)>> = pairs.into_iter().map(Some).collect();
+    order.into_iter().filter_map(|i| pairs.get_mut(i).and_then(Option::take)).unzip()
 }
 
 async fn speak(
