@@ -163,6 +163,7 @@ fn check(
             out_genres: &a.genres,
             in_genres: &b.genres,
             no_echo: false,
+            wide: false,
         };
         let direct = listen_mix::plan::plan(fa, fb, &ctx);
         let why = listen_mix::bridge::gap(fa, fb, &direct, &settings);

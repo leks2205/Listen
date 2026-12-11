@@ -44,6 +44,19 @@ pub(crate) const SHORT_BLEND_VOCALS_TOUCH: &str = "short blend, vocals touch";
 /// Score per second of the outgoing song cut off, and of the incoming intro skipped.
 const CUT_PER_S: f32 = 0.02;
 const SKIP_PER_S: f32 = 0.01;
+/// Largest tempo gap (percent) a blend may bridge on a [`PlanCtx::wide`] join, when the setting allows less.
+/// Each deck moves at most half of it (see `tempo_for`).
+pub const WIDE_MAX_TEMPO_PCT: f32 = 12.0;
+/// Base score of a vocal swap (wide joins only): above an echo-out ([`ECHO_BASE`]) or cut ([`CUT_BASE`]) with
+/// the same cut and skip costs, below every blend that keeps the vocals apart.
+const SWAP_BASE: f32 = -1.2;
+/// Where the outgoing deck's low-pass ends on a vocal swap (Hz): its voice is gone, its bass and kick stay.
+const SWAP_LOWPASS_HZ: f32 = 400.0;
+/// At most this many vocal swaps go to [`alternatives`], so the echo-out and cut stay within the options
+/// [`crate::verify`] tries.
+const MAX_SWAPS_TRIED: usize = 2;
+/// The wording of a vocal swap inside [`TransitionPlan::reason`].
+pub const SHORT_BLEND_OVER_VOCALS: &str = "short blend over vocals, outgoing low-passed";
 
 /// How the two songs are joined.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -276,6 +289,21 @@ pub struct PlanCtx<'a> {
     /// The outgoing song itself came in through an echo-out: no second one in a row (a cut, a blend or a
     /// fade instead).
     pub no_echo: bool,
+    /// A join whose order is fixed (Album Play: the albums play in album order, nothing is reordered for
+    /// flow), so the planner tries harder to blend: beat blends over tempo gaps up to
+    /// [`WIDE_MAX_TEMPO_PCT`] (ramped, each deck half), and where both edges are sung a 1–2 bar
+    /// [`Kind::ShortBlend`] with the outgoing deck low-passed out of the way ([`SHORT_BLEND_OVER_VOCALS`])
+    /// before an echo-out or cut. The check in [`crate::verify`] still applies.
+    pub wide: bool,
+}
+
+impl PlanCtx<'_> {
+    /// The largest tempo gap (percent) a beat-matched blend may bridge: the setting, at least
+    /// [`WIDE_MAX_TEMPO_PCT`] on a [`PlanCtx::wide`] join.
+    pub fn max_tempo_pct(&self) -> f32 {
+        let s = self.settings.max_tempo_pct.max(0.0);
+        if self.wide { s.max(WIDE_MAX_TEMPO_PCT) } else { s }
+    }
 }
 
 /// Earliest file time of the outgoing song where a cue anchor (sung phrase end, breakdown) may start a
@@ -469,6 +497,8 @@ enum CandKind {
     Beat,
     Short,
     Filter,
+    /// Wide joins only: a 1–2 bar blend over vocals, the outgoing low-passed from a bar before it.
+    Swap,
 }
 
 #[derive(Debug, Clone)]
@@ -523,7 +553,7 @@ fn plan_inner(out: &Features, inn: &Features, ctx: &PlanCtx, opts: Opts) -> Tran
     };
     let (k, lr) = octave_match(i.g.bpm, o.g.bpm);
     let (k, lr) = (f64::from(k), f64::from(lr));
-    let max_lr = (1.0 + f64::from(ctx.settings.max_tempo_pct.max(0.0)) / 100.0).ln();
+    let max_lr = (1.0 + f64::from(ctx.max_tempo_pct()) / 100.0).ln();
     // Echo-out or cut: no overlap, so no tempo match needed. Not on bridge legs (they exist to be
     // beat-mixed) and not under an AI DJ talk-over (it wants a blend to talk over).
     let talk = ctx.voice_break.is_some_and(|v| matches!(v.mode, VoiceMode::Outro | VoiceMode::Across));
@@ -556,9 +586,14 @@ pub fn alternatives(out: &Features, inn: &Features, ctx: &PlanCtx, max: usize) -
     let (Some(o), Some(i)) = (Side::new(out), Side::new(inn)) else { return vec![first] };
     let (k, lr) = octave_match(i.g.bpm, o.g.bpm);
     let (k, lr) = (f64::from(k), f64::from(lr));
-    let max_lr = (1.0 + f64::from(ctx.settings.max_tempo_pct.max(0.0)) / 100.0).ln();
+    let max_lr = (1.0 + f64::from(ctx.max_tempo_pct()) / 100.0).ln();
     let talk = ctx.voice_break.is_some_and(|v| matches!(v.mode, VoiceMode::Outro | VoiceMode::Across));
-    let cands = if lr.abs() <= max_lr { candidates(&o, &i, k, ctx, Opts::NORMAL) } else { Vec::new() };
+    let mut cands = if lr.abs() <= max_lr { candidates(&o, &i, k, ctx, Opts::NORMAL) } else { Vec::new() };
+    let mut swaps = 0;
+    cands.retain(|c| {
+        swaps += usize::from(c.kind == CandKind::Swap);
+        c.kind != CandKind::Swap || swaps <= MAX_SWAPS_TRIED
+    });
     let hands = if talk { Vec::new() } else { handovers(&o, &i, ctx) };
     // Merged by score; on equal scores the blend first (as in `plan`).
     enum Opt {
@@ -775,7 +810,7 @@ fn build_handover(o: &Side, i: &Side, h: Hand, why: &str) -> TransitionPlan {
 /// How a candidate deals with the tempo gap, or `None` if it can't.
 fn tempo_for(o: &Side, m: usize, lr: f64, ctx: &PlanCtx) -> Option<Tempo> {
     // Each deck may move half the allowed gap, at least ±3 %.
-    let per_deck = (1.0 + (f64::from(ctx.settings.max_tempo_pct) / 2.0).max(3.0) / 100.0).ln();
+    let per_deck = (1.0 + (f64::from(ctx.max_tempo_pct()) / 2.0).max(3.0) / 100.0).ln();
     let full = Tempo { s_out: 1.0, s_in: (-lr).exp(), out_ramp: None };
     if !ctx.settings.tempo_ramps || lr.abs() < TINY_TEMPO_LR {
         return (lr.abs() <= per_deck).then_some(full);
@@ -1056,13 +1091,16 @@ fn candidates(o: &Side, i: &Side, k: f64, ctx: &PlanCtx, opts: Opts) -> Vec<Cand
     let mut all: Vec<Cand> = Vec::new();
     let mut consider = |c: Cand| all.push(c);
 
-    let max_lr = (1.0 + f64::from(s.max_tempo_pct.max(0.0)) / 100.0).ln();
+    let max_lr = (1.0 + f64::from(ctx.max_tempo_pct()) / 100.0).ln();
     for &m in &outs {
         let phrase_pen = if o.on_phrase(m) || Some(m) == outro || o.after_phrase(m) { 0.0 } else { -0.25 };
         for &inb in &ins {
             let mut kinds: Vec<(CandKind, usize)> =
                 lengths.iter().map(|&n| (if n >= 8 { CandKind::Beat } else { CandKind::Short }, n)).collect();
             kinds.push((CandKind::Filter, 2));
+            if ctx.wide {
+                kinds.extend([(CandKind::Swap, 2), (CandKind::Swap, 1)]);
+            }
             for (kind, n) in kinds {
                 if m + n > o.bars {
                     continue;
@@ -1109,8 +1147,10 @@ fn candidates(o: &Side, i: &Side, k: f64, ctx: &PlanCtx, opts: Opts) -> Vec<Cand
                     CandKind::Beat | CandKind::Short => -3.0 * clash,
                     // Overlap hurts less when filtered, but it's the least musical option.
                     CandKind::Filter => -1.5 - clash,
+                    // The outgoing voice is filtered away before the overlap: no clash to pay for.
+                    CandKind::Swap => SWAP_BASE,
                 };
-                if kind != CandKind::Filter && Some(m) == outro && inb == first_in {
+                if matches!(kind, CandKind::Beat | CandKind::Short) && Some(m) == outro && inb == first_in {
                     score += 1.0; // Mixxx "full intro + outro"
                 }
                 if let Some(v) = voice {
@@ -1240,6 +1280,27 @@ fn build(o: &Side, i: &Side, c: Cand, ctx: &PlanCtx, opts: Opts) -> TransitionPl
             vec![(0.0, 1.0, 0.0), (blend_s, 0.0, 1.0)],
             if c.clash > 0.05 { SHORT_BLEND_VOCALS_TOUCH } else { "short blend between the vocals" },
         ),
+        CandKind::Swap => {
+            // The low-pass closes over the bar before the blend (or a beat from the mix point when the
+            // plan comes too late for that), so the outgoing voice is gone when the incoming one comes in.
+            let from = (out_mix_start_s - o.bar_s).max(ctx.out_position_s + RAMP_LEAD_S).min(out_mix_start_s);
+            let sweep_s = if from < out_mix_start_s { (out_mix_start_s - from) / s_out } else { beat_wall };
+            eq.push(EqEvent {
+                deck: Which::Out,
+                at_out_s: from,
+                target: EqTarget::Lowpass { hz: 20000.0, mix: 1.0 },
+                ramp_s: 0.0,
+            });
+            eq.push(EqEvent {
+                deck: Which::Out,
+                at_out_s: from,
+                target: EqTarget::Lowpass { hz: SWAP_LOWPASS_HZ, mix: 1.0 },
+                ramp_s: sweep_s,
+            });
+            // The incoming drops in at full level on the downbeat (its voice has the room to itself), the
+            // muffled outgoing fades out under it.
+            (Kind::ShortBlend { bars }, vec![(0.0, 1.0, 1.0), (blend_s, 0.0, 1.0)], SHORT_BLEND_OVER_VOCALS)
+        }
         CandKind::Filter => {
             eq.push(EqEvent {
                 deck: Which::Out,
@@ -1395,6 +1456,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         }
     }
 
@@ -1730,6 +1792,94 @@ mod tests {
         assert_eq!(p.in_speed_at(f64::NAN), 0.98);
     }
 
+    fn wide(s: &Mixing, now: f64) -> PlanCtx<'_> {
+        PlanCtx { wide: true, ..ctx(s, now) }
+    }
+
+    #[test]
+    fn wide_joins_blend_tempo_gaps_up_to_twelve_percent() {
+        let s = settings();
+        let out = FeatBuilder::new(120.0, 96).intro(8).outro(16).build();
+        for (bpm, pct) in [(130.8f32, 9.0), (134.0, 11.7)] {
+            let inn = FeatBuilder::new(bpm, 96).intro(16).outro(8).build();
+            // A normal join hands over at both tempos…
+            let p = plan(&out, &inn, &ctx(&s, 30.0));
+            assert!(matches!(p.kind, Kind::EchoOut { .. } | Kind::Cut), "{pct} %: {}", p.reason);
+            // …an Album Play join blends, both decks meeting halfway.
+            let p = plan(&out, &inn, &wide(&s, 30.0));
+            assert!(matches!(p.kind, Kind::BeatBlend { .. }), "{pct} %: {:?} {}", p.kind, p.reason);
+            let ramp = p.out_ramp.expect("the outgoing ramps to the mid tempo");
+            let half = (f64::from(WIDE_MAX_TEMPO_PCT) / 200.0) + 1e-9;
+            assert!(ramp.to > 1.0 && ramp.to - 1.0 <= half, "{pct} %: out {}", ramp.to);
+            assert!(p.in_speed < 1.0 && 1.0 / p.in_speed - 1.0 <= half + 1e-3, "{pct} %: in {}", p.in_speed);
+            assert!(ramp.start_out_s < p.out_mix_start_s);
+            assert_eq!(p.in_settle.map(|r| r.to), Some(1.0));
+            // The verify contract: the first alternative is the plan itself.
+            assert_eq!(alternatives(&out, &inn, &wide(&s, 30.0), 4)[0], p);
+        }
+        // Past the wide limit it still hands over.
+        let inn = FeatBuilder::new(140.0, 96).intro(16).outro(8).build(); // +16.7 %
+        let p = plan(&out, &inn, &wide(&s, 30.0));
+        assert!(matches!(p.kind, Kind::EchoOut { .. } | Kind::Cut), "{}", p.reason);
+        assert!(p.reason.contains("tempo gap"), "{}", p.reason);
+        // A setting above the wide limit is kept.
+        let big = Mixing { max_tempo_pct: 20.0, ..settings() };
+        assert_eq!(wide(&big, 0.0).max_tempo_pct(), 20.0);
+        assert_eq!(ctx(&s, 0.0).max_tempo_pct(), s.max_tempo_pct);
+        assert_eq!(wide(&s, 0.0).max_tempo_pct(), WIDE_MAX_TEMPO_PCT);
+    }
+
+    #[test]
+    fn wide_joins_swap_over_vocals_with_the_outgoing_low_passed() {
+        let s = settings();
+        // Sung to the last bar and from the first: a normal join echoes out.
+        let out = FeatBuilder::new(124.0, 64).intro(0).outro(0).build();
+        let inn = FeatBuilder::new(124.0, 64).intro(0).outro(0).build();
+        assert!(matches!(plan(&out, &inn, &ctx(&s, 30.0)).kind, Kind::EchoOut { .. }));
+        let p = plan(&out, &inn, &wide(&s, 30.0));
+        let Kind::ShortBlend { bars } = p.kind else { panic!("{:?}: {}", p.kind, p.reason) };
+        assert!((1..=2).contains(&bars), "{bars}");
+        assert!(p.reason.contains(SHORT_BLEND_OVER_VOCALS), "{}", p.reason);
+        assert_in_downbeats(&out, p.out_mix_start_s);
+        // The outgoing low-pass opens a bar before the blend and is closed when the incoming comes in.
+        let lp: Vec<_> = p.eq.iter().filter(|e| matches!(e.target, EqTarget::Lowpass { .. })).collect();
+        assert_eq!(lp.len(), 2);
+        assert!(lp.iter().all(|e| e.deck == Which::Out));
+        assert_eq!(lp[0].target, EqTarget::Lowpass { hz: 20000.0, mix: 1.0 });
+        assert_eq!(lp[1].target, EqTarget::Lowpass { hz: SWAP_LOWPASS_HZ, mix: 1.0 });
+        let bar = 240.0 / 124.0;
+        assert!((lp[1].at_out_s - (p.out_mix_start_s - bar)).abs() < 1e-3, "{}", lp[1].at_out_s);
+        assert!((lp[1].at_out_s + lp[1].ramp_s - p.out_mix_start_s).abs() < 1e-3);
+        assert_eq!(p.gain.gains_at(0.0), (1.0, 1.0));
+        assert_eq!(p.gain.gains_at(p.blend_s), (0.0, 1.0));
+        // The check passes it: the outgoing voice is filtered out before the overlap.
+        let v = crate::verify::plan_verified(&out, &inn, &wide(&s, 30.0), (0.0, 0.0));
+        assert_eq!(v.plan.kind, p.kind, "{:?}", v.rejected);
+        assert!(v.check.clash_s <= crate::verify::MAX_CLASH_S, "{:?}", v.check);
+        // When it fails, the echo-out and cut are next in line.
+        let alts = alternatives(&out, &inn, &wide(&s, 30.0), crate::verify::MAX_TRIED + 1);
+        assert!(
+            alts.iter().filter(|a| a.reason.contains(SHORT_BLEND_OVER_VOCALS)).count() <= MAX_SWAPS_TRIED
+        );
+        assert!(alts.iter().skip(1).any(|a| matches!(a.kind, Kind::EchoOut { .. } | Kind::Cut)));
+        // Too late for the bar before: the low-pass closes over the first beat of the blend.
+        let late = p.out_mix_start_s - MIN_LEAD_S - 0.5;
+        let q = plan(&out, &inn, &wide(&s, late));
+        if q.reason.contains(SHORT_BLEND_OVER_VOCALS) && q.out_mix_start_s == p.out_mix_start_s {
+            let lp = q.eq.iter().rfind(|e| matches!(e.target, EqTarget::Lowpass { .. })).unwrap();
+            assert!(lp.at_out_s >= late + RAMP_LEAD_S - 1e-9);
+        }
+    }
+
+    #[test]
+    fn wide_joins_keep_blends_that_need_no_widening() {
+        // Instrumental edges at one tempo: the same plan with or without the wide rules.
+        let s = settings();
+        let out = FeatBuilder::new(124.0, 96).intro(8).outro(16).build();
+        let inn = FeatBuilder::new(124.0, 96).intro(16).outro(8).build();
+        assert_eq!(plan(&out, &inn, &ctx(&s, 30.0)), plan(&out, &inn, &wide(&s, 30.0)));
+    }
+
     #[test]
     fn large_tempo_gap_cuts_and_no_grid_fades() {
         let s = settings();
@@ -1817,6 +1967,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         };
         let p = plan(&out, &inn, &c);
         assert!(matches!(p.kind, Kind::BeatBlend { bars: 32, .. }), "lengthened: {}", p.reason);

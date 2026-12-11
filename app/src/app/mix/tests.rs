@@ -1344,6 +1344,7 @@ fn a_song_that_came_in_by_echo_out_does_not_echo_out_again() {
         out_genres: &[],
         in_genres: &[],
         no_echo: false,
+        wide: false,
     };
     let alone = listen_mix::plan::plan(fc, fd, &ctx);
     assert!(matches!(alone.kind, Kind::EchoOut { .. }), "{:?}: {}", alone.kind, alone.reason);

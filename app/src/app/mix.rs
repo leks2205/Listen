@@ -457,6 +457,8 @@ impl Listen {
             out_genres: &cur_song.genres,
             in_genres: &next_song.genres,
             no_echo: self.came_in_by_echo(cur.uid),
+            // Album Play keeps the albums in order: blend harder instead (listen_mix::plan::PlanCtx::wide).
+            wide: self.album_play_on(),
         };
         let plan = if next.bridge.is_some() {
             listen_mix::bridge::plan_into(fa, fb, &ctx)

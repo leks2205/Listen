@@ -43,6 +43,7 @@ With the AI DJ on, clicking a single song in a list plays that song alone and ma
 Details:
 
 - Inside an album the tracks play gapless as always; DJ transitions, bridges and the AI DJ's talk only happen between albums.
+- Between albums the order is never changed for a smoother mix; instead the DJ transition tries harder: beat-matched blends over tempo gaps up to 12 %, and where both songs are sung at the join, a short blend with the outgoing song filtered away. An echo-out or cut is used only when even that does not fit (see [DJ transitions](../dj/transitions.md)).
 - An album that already played or was queued in this session is not queued again (the next pick is used). A list you start yourself plays even an album you heard earlier.
 - A pick whose album can't be found plays on its own. A YouTube Music video is first mapped to its song (with its album).
 - The album plays exactly as the source lists it, with every track (also songs you snoozed or marked "Not interested"), including clean and explicit versions or bonus tracks on YouTube Music.

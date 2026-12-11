@@ -83,6 +83,8 @@ impl Listen {
             out_genres: &cur_song.genres,
             in_genres: &next_song.genres,
             no_echo: self.came_in_by_echo(cur.uid),
+            // Album Play keeps the albums in order: blend harder instead (listen_mix::plan::PlanCtx::wide).
+            wide: self.album_play_on(),
         };
         let direct = listen_mix::plan::plan(fa, fb, &ctx);
         let Some(why) = listen_mix::bridge::gap(fa, fb, &direct, &settings) else { return false };

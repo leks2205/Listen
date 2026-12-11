@@ -472,6 +472,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         }
     }
 

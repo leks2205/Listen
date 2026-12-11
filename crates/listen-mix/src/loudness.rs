@@ -716,6 +716,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         };
         let mut p = crate::plan::plan(&a, &b, &ctx);
         p.eq.clear();
@@ -787,6 +788,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         };
         let p = plan(&a, &b, &ctx);
         assert!(!matches!(p.kind, Kind::EchoOut { .. } | Kind::Cut | Kind::Gapless), "{}", p.reason);

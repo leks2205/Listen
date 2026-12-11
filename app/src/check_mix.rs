@@ -85,6 +85,7 @@ async fn check(
         out_genres: &[],
         in_genres: &[],
         no_echo: false,
+        wide: false,
     };
     // As the player plans: render-and-verify on the analysis curves, with the levelling gains.
     let p = &config.settings.playback;

@@ -348,13 +348,14 @@ pub fn clip(f: &Features, cut: &BridgeCut) -> Features {
 
 /// Plans the first leg: the current song into the bridge's stretch (`bridge` from [`clip`]).
 pub fn plan_into(out: &Features, bridge: &Features, ctx: &PlanCtx) -> TransitionPlan {
-    let ctx = PlanCtx { voice_break: None, in_genres: &[], ..ctx.clone() };
+    // A bridge leg is beat-mixed over the stretch's instrumental parts: never by the wide rules.
+    let ctx = PlanCtx { voice_break: None, in_genres: &[], wide: false, ..ctx.clone() };
     plan_with(out, bridge, &ctx, if clip_bars(bridge) < BRIDGE_BARS { INTO_SHORT } else { INTO })
 }
 
 /// Plans the second leg: out of the bridge's stretch (`bridge` from [`clip`]) into the next song.
 pub fn plan_out_of(bridge: &Features, inn: &Features, ctx: &PlanCtx) -> TransitionPlan {
-    let ctx = PlanCtx { voice_break: None, ..ctx.clone() };
+    let ctx = PlanCtx { voice_break: None, wide: false, ..ctx.clone() };
     plan_with(bridge, inn, &ctx, OUT_OF)
 }
 
@@ -377,6 +378,7 @@ mod tests {
             out_genres: &[],
             in_genres: &[],
             no_echo: false,
+            wide: false,
         }
     }
 
