@@ -276,6 +276,20 @@ fn pausing_or_stopping_while_the_device_loads_holds() {
 }
 
 #[test]
+fn next_on_the_last_song_while_the_device_loads_ends_the_queue() {
+    let (mut s, fake) = connected(plain());
+    let last = s.queue.iter().last().map(|i| i.uid).unwrap();
+    let load = s.update(Message::PlayQueueItem(last));
+    let _ = s.update(Message::Next);
+    assert!(s.queue.current().is_none());
+    for m in run(load) {
+        common::settle(&mut s, m, 4, run);
+    }
+    assert!(!s.playback.playing);
+    assert_eq!(fake.state().state, "STOPPED");
+}
+
+#[test]
 fn https_and_headers_go_through_the_proxy_without_cookies() {
     let src = Src {
         kind: SourceKind::Subsonic,

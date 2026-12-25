@@ -3040,6 +3040,7 @@ impl Listen {
         self.waiting = None;
         self.dj_not_stalled();
         if let Some(task) = self.dlna_stop_task() {
+            self.held = self.is_loading(); // stopped again once the device has the song
             return task;
         }
         if self.is_loading() {
