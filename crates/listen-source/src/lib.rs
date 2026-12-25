@@ -548,17 +548,21 @@ pub fn reorder_moves(order: &[usize]) -> Vec<(usize, usize)> {
 /// A playlist as the user sees it, for an edit of it ([`MusicSource::remove_playlist_entries`]): the view may
 /// be older than the playlist, and only all of its songs tell which entry was meant when a song is in it
 /// more than once.
+///
+/// The app doesn't start a second edit of a row while its removal is under way: until the row is gone from the
+/// view, the same row could stand for the next copy of the song.
 #[derive(Debug, Clone, Copy)]
 pub struct PlaylistView<'a> {
     /// The ids of all its songs, in the playlist's order (not a sorted or filtered one).
     pub songs: &'a [String],
-    /// `None` when these are all; while the playlist still loads, the cursor of its next page
-    /// ([`MusicSource::playlist_page`]).
+    /// `None` only when these are all of them. While the playlist still loads, and after a page that failed
+    /// to load, the cursor of the next page ([`MusicSource::playlist_page`]).
     pub more: Option<&'a str>,
 }
 
 impl<'a> PlaylistView<'a> {
-    /// The view of a playlist that is loaded to its end.
+    /// The view of a playlist that is loaded to its end, and of no other: a missing row could be the copy that
+    /// tells which entry is meant.
     pub fn whole(songs: &'a [String]) -> Self {
         Self { songs, more: None }
     }
@@ -608,9 +612,18 @@ pub fn locate_order(now: &[&str], seen: PlaylistView<'_>, order: &[usize]) -> Op
     locate_entries(now, seen, order).filter(|_| fits)
 }
 
-/// The error for a playlist edit that no longer fits the playlist (another device changed it).
+/// The text of [`playlist_changed`], a key for the apps' translations.
+pub const PLAYLIST_CHANGED: &str = "the playlist changed on the server; open it again";
+
+/// The error for a playlist edit that no longer fits the playlist (another device changed it), or whose
+/// view still loads and can't be compared with it. The app reads the playlist again.
 pub fn playlist_changed() -> SourceError {
-    SourceError::Other("the playlist changed on the server; open it again".into())
+    SourceError::Other(PLAYLIST_CHANGED.into())
+}
+
+/// Whether `e` is [`playlist_changed`].
+pub fn is_playlist_changed(e: &SourceError) -> bool {
+    matches!(e, SourceError::Other(text) if text == PLAYLIST_CHANGED)
 }
 
 /// A Navidrome smart playlist as the editor saves and loads it.
@@ -1559,8 +1572,9 @@ mod tests {
         assert_eq!(f.remove_playlist_entries("p", seen, &[2]).await.unwrap(), [1]);
         assert_eq!(*f.calls.lock().unwrap(), vec!["remove p [1]"]);
         // A song that is gone: an error, and nothing else is removed in its place.
-        let gone = f.remove_playlist_entries("p", seen, &[0, 1]).await;
-        assert!(matches!(gone, Err(SourceError::Other(_))));
+        let gone = f.remove_playlist_entries("p", seen, &[0, 1]).await.unwrap_err();
+        assert!(is_playlist_changed(&gone) && gone.to_string() == PLAYLIST_CHANGED);
+        assert!(!is_playlist_changed(&SourceError::Other("something else".into())));
         assert_eq!(f.calls.lock().unwrap().len(), 1);
     }
 

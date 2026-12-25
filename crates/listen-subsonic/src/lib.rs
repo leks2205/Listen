@@ -1646,6 +1646,13 @@ mod tests {
     }
 
     #[test]
+    fn the_client_does_not_follow_every_redirect() {
+        // `redirect_policy` is in use (reqwest names a policy other than its own "Custom").
+        let client = format!("{:?}", client_builder(false));
+        assert!(client.contains("Custom"), "{client}");
+    }
+
+    #[test]
     fn ssl_option_sets_the_certificate_check_of_that_client_only() {
         assert!(format!("{:?}", client_builder(true)).contains("danger_accept_invalid_certs: true"));
         assert!(!format!("{:?}", client_builder(false)).contains("danger_accept_invalid_certs"));
