@@ -56,6 +56,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `Listen::listen_server`, `ListenServer` | `app/src/app/history_sync.rs` | every listen-server feature: address, token, URLs; requests go through `self.http` with a per-request `.timeout` (`listen_server_features_use_the_shared_client` checks) |
 | `bind`, `serve`, `read_head`, `respond` | `app/src/remote/mod.rs` | every local HTTP server (remote control, MCP) |
 | `tray_menu::menu`, `TrayCmd` | `app/src/tray_menu.rs` | tray entries, on Linux and Windows |
+| `MusicSource::remove_playlist_entries`, `locate_entries` | `crates/listen-source/src/lib.rs` | removing songs from a playlist the user looks at: names them by position and song, so an old view never removes another song |
 | `Continuation`, `next_token`, `song_page` | `crates/listen-ytmusic/src/home.rs` | parsing YouTube Music pages and their next-page tokens |
 | `YtDlp::stream_url` | `crates/listen-ytmusic/src/ytdlp.rs` | every yt-dlp stream lookup, audio or video |
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |

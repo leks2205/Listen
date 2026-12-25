@@ -1370,31 +1370,32 @@ impl MusicSource for YouTubeMusic {
         }
         let Some(need) = indices.iter().max().map(|m| m + 1) else { return Ok(()) };
         let entries = self.entries_of(id, need).await?;
-        let mut chosen: Vec<(&str, &str)> = Vec::new();
-        for &i in indices {
-            let e = &entries[i];
-            let set = e
-                .set_video_id
-                .as_deref()
-                .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
-            chosen.push((e.video_id.as_str(), set));
+        self.remove_entries(id, &entries, indices).await
+    }
+
+    async fn remove_playlist_entries(&self, id: &str, entries: &[(usize, String)]) -> Result<Vec<usize>> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
         }
+        let Some(need) = entries.iter().map(|(i, _)| i + 1).max() else { return Ok(vec![]) };
+        let locate = |list: &[PlaylistEntry]| {
+            let now: Vec<&str> = list.iter().map(|e| e.video_id.as_str()).collect();
+            listen_source::locate_entries(&now, entries)
+        };
+        // Entries are removed by their own ids, so the list on hand will do as long as it reaches as far
+        // as the user's view and has the songs: an old one can't name another song.
         let browse_id = playlist_browse_id(id);
-        self.forget_cache(&browse_id).await;
-        self.edit_playlist(id, library::remove_actions(&chosen)).await?;
-        // The entries that are left keep their ids.
-        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = all.get_mut(&browse_id).map(|k| &mut k.list) {
-            let mut drop: Vec<usize> = indices.to_vec();
-            drop.sort_unstable_by(|a, b| b.cmp(a));
-            drop.dedup();
-            for i in drop {
-                if i < list.len() {
-                    list.remove(i);
-                }
+        let mut list = self.known_entries(&browse_id);
+        let at = match locate(&list).filter(|_| list.len() >= need) {
+            Some(at) => at,
+            None => {
+                self.browse_songs(&browse_id).await?;
+                list = self.known_entries(&browse_id);
+                locate(&list).ok_or_else(listen_source::playlist_changed)?
             }
-        }
-        Ok(())
+        };
+        self.remove_entries(id, &list, &at).await?;
+        Ok(at)
     }
 
     async fn move_in_playlist(&self, id: &str, from: usize, to: usize) -> Result<()> {
@@ -1965,6 +1966,28 @@ impl YouTubeMusic {
         Ok(list)
     }
 
+    /// Removes the entries at `indices` of `entries`, which are the playlist's as far as Listen knows.
+    async fn remove_entries(&self, id: &str, entries: &[PlaylistEntry], indices: &[usize]) -> Result<()> {
+        let mut chosen: Vec<(&str, &str)> = Vec::new();
+        for &i in indices {
+            let e = &entries[i];
+            let set = e
+                .set_video_id
+                .as_deref()
+                .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
+            chosen.push((e.video_id.as_str(), set));
+        }
+        let browse_id = playlist_browse_id(id);
+        self.forget_cache(&browse_id).await;
+        self.edit_playlist(id, library::remove_actions(&chosen)).await?;
+        // The entries that are left keep their ids. The list may have been read again meanwhile.
+        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = all.get_mut(&browse_id) {
+            known.list.retain(|e| chosen.iter().all(|(_, set)| e.set_video_id.as_deref() != Some(set)));
+        }
+        Ok(())
+    }
+
     /// Sends `actions` to `browse/edit_playlist`.
     async fn edit_playlist(&self, id: &str, actions: Vec<serde_json::Value>) -> Result<()> {
         let q = library::RawPost::new("browse/edit_playlist", library::edit_body(id, actions));
@@ -2211,6 +2234,27 @@ mod tests {
         yt.playlist_page("PL1", next.as_deref()).await.unwrap();
         assert_eq!(entries(&yt), all);
         assert_eq!(yt.cached_playlist("VLPL1").await.unwrap().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn removing_a_song_from_a_changed_playlist_takes_that_song() {
+        let row = |i: usize, song: &str| (i, song.to_string());
+        let done = r#"{"status":"STATUS_SUCCEEDED"}"#.to_string();
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "c", "d"], None), done.clone(), done.clone()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        // Two removals with the positions of the view that has all four, the second after the first.
+        assert_eq!(yt.remove_playlist_entries("PL1", &[row(0, "a")]).await.unwrap(), [0]);
+        assert_eq!(yt.remove_playlist_entries("PL1", &[row(2, "c")]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (vec!["b".to_string(), "d".to_string()], 0));
+        // Another device added "x" and "y" at the top; the user sees them, this list does not have them.
+        answers(&yt, &[page(true, &["x", "y", "b", "d"], None), done.clone()]);
+        assert_eq!(yt.remove_playlist_entries("PL1", &[row(1, "y")]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (vec!["x".into(), "b".into(), "d".to_string()], 0));
+        // A song that is gone: nothing is removed in its place.
+        answers(&yt, &[page(true, &["b", "d"], None), done]);
+        assert!(yt.remove_playlist_entries("PL1", &[row(0, "x"), row(9, "q")]).await.is_err());
+        assert_eq!((entries(&yt).len(), left(&yt)), (2, 1));
     }
 
     #[tokio::test]
