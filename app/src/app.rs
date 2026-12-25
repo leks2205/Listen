@@ -99,6 +99,9 @@ pub const ART_SIZE: u32 = 300;
 const PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// Waits between the start-up connect attempts (three in total).
 const STARTUP_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
+/// How long the song before may play on while the next one's stream is looked up (YouTube Music takes
+/// seconds): not heard for the usual instant lookup, but it must not go on under the new title.
+const OLD_SONG_GRACE: Duration = Duration::from_millis(300);
 const ALBUM_PAGE: usize = 200;
 const SONG_PAGE: usize = 200;
 
@@ -2830,6 +2833,8 @@ impl Listen {
         let subs = self.substitutes.clone();
         let token = self.play_token;
         let stop = std::mem::take(&mut self.stop_first).then(|| self.decks.active_player()).flatten();
+        let old = self.decks.active_player();
+        let live = self.live_token.clone();
         let backup = std::mem::take(&mut self.use_backup);
         tracing::info!("playing “{}” [{}]", current.title, current.id);
         // Only the current track is resolved before playback starts; the next
@@ -2839,7 +2844,19 @@ impl Listen {
                 if let Some(player) = stop {
                     let _ = player.stop().await;
                 }
-                let mut track = substitute::stream_for(&sources, &subs, &current).await?;
+                let lookup = substitute::stream_for(&sources, &subs, &current);
+                tokio::pin!(lookup);
+                let mut track = match tokio::time::timeout(OLD_SONG_GRACE, &mut lookup).await {
+                    Ok(track) => track?,
+                    Err(_) => {
+                        if live.load(std::sync::atomic::Ordering::SeqCst) == token
+                            && let Some(player) = old
+                        {
+                            let _ = player.stop().await;
+                        }
+                        lookup.await?
+                    }
+                };
                 if backup {
                     let from = subs.used(&current).map_or(current.server_id.clone(), |own| own.server_id);
                     match sources.get(&from).and_then(|s| s.alternate_url(&track.url)) {
