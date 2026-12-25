@@ -2696,10 +2696,15 @@ impl Listen {
             && at.elapsed() > LIMIT
         {
             tracing::warn!("Auto-DJ: a fill did not come back in time; asking again");
-            self.autodj_busy = false;
-            self.autodj_since = None;
-            self.autodj_gen += 1;
+            self.autodj_outdated();
         }
+    }
+
+    /// A fill still being fetched is not wanted any more, and does not hold back the next one.
+    fn autodj_outdated(&mut self) {
+        self.autodj_busy = false;
+        self.autodj_since = None;
+        self.autodj_gen += 1;
     }
 
     // ---- playback ---------------------------------------------------------------
@@ -5366,6 +5371,28 @@ mod autodj_generation_tests {
         let _ = s.update(Message::AutoDjFilled(stale, Ok(fill)));
         assert_eq!(s.queue.len(), before, "the stale fill queues nothing");
         assert!(s.autodj_busy, "and does not clear the running fetch's flag");
+    }
+
+    #[test]
+    fn a_fill_for_the_old_queue_stays_out_of_a_new_or_cleared_one() {
+        type Action = fn(&mut Listen);
+        let actions: [Action; 2] = [
+            |s| drop(s.update(Message::Queue(queue_ui::QueueMsg::ClearConfirmed))),
+            |s| drop(s.play_songs(crate::demo::album_songs(1), 0)),
+        ];
+        for action in actions {
+            let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+            s.autodj_gen += 1;
+            s.autodj_busy = true;
+            let generation = s.autodj_generation();
+            action(&mut s);
+            assert!(!s.autodj_busy, "the new queue can ask for its own songs");
+            let before = s.queue.len();
+            let songs = crate::demo::album_songs(2);
+            let fill = AutoDjFill { songs, similar: Default::default(), seed: "x".into() };
+            let _ = s.update(Message::AutoDjFilled(generation, Ok(fill)));
+            assert_eq!(s.queue.len(), before);
+        }
     }
 }
 
