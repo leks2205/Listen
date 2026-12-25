@@ -11,6 +11,7 @@ What the desktop sees:
 - Title, artists, album, album artist, track number, length and the cover.
 - Genre, disc number, BPM, comment, year, last played, play count and rating when the song has them.
 - The current lyrics (synchronised lyrics as LRC text) in the `xesam:asText` field.
+- For an internet radio station the title the stream sends (or the station's name) and the station's name as the artist.
 - Playback state, position, volume, shuffle and repeat (none, track, playlist).
 
 What the desktop can do: play, pause, play/pause, stop, next, previous, seek (relative and absolute), set the volume, switch shuffle and repeat, and raise the Listen window. Listen cannot be quit over MPRIS, and it does not expose a track list.

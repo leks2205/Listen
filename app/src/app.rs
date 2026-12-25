@@ -474,9 +474,11 @@ struct Published {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct MprisKey {
     uid: Option<u64>,
+    /// The station playing and its stream title.
+    station: Option<(String, Option<String>)>,
     playing: bool,
     audible: bool,
     duration: Duration,
@@ -3480,9 +3482,10 @@ impl Listen {
         let art = self.mpris_art();
         let key = MprisKey {
             uid: self.queue.current().map(|i| i.uid),
+            station: self.radio.active.as_ref().map(|a| (a.station.id.clone(), a.title.clone())),
             playing: self.playback.playing,
             duration: self.duration(),
-            audible: self.playback.duration.is_some() || self.mock_playback(),
+            audible: self.audible(),
             volume: (self.playback.volume, self.playback.muted),
             shuffle: self.play_mode() == play_mode::PlayMode::Shuffle,
             repeat: self.queue.repeat,
@@ -3491,7 +3494,7 @@ impl Listen {
             lyrics_rev: self.lyrics_ui.rev,
             speed: (self.effective_speed() * 100.0).round() as u32,
         };
-        if self.published.mpris == Some(key) {
+        if self.published.mpris.as_ref() == Some(&key) {
             return Task::none();
         }
         self.published.mpris = Some(key);
@@ -3505,6 +3508,16 @@ impl Listen {
         }
         self.mpris_published = state.clone();
         Task::future(handle.publish(state)).discard()
+    }
+
+    /// "Playing" only once mpv has opened the file: clients like Music Presence treat "playing at 0:00" as a
+    /// broken player. It reports the length then; a station has none, and a DJ clip's is not the song's.
+    #[cfg(any(target_os = "linux", windows))]
+    fn audible(&self) -> bool {
+        let no_length = self.radio_active() || self.dj_airing();
+        self.playback.duration.is_some()
+            || self.mock_playback()
+            || (no_length && self.playback.position > Duration::ZERO)
     }
 
     /// The playing song's cover file as a `file://` URL, looked up once per
@@ -3531,7 +3544,20 @@ impl Listen {
     #[cfg(any(target_os = "linux", windows))]
     fn mpris_state(&self, art_url: Option<String>) -> MprisState {
         use listen_core::queue::Repeat;
-        let track = self.queue.current().map(|item| {
+        // A station: the stream's title and the station's name, not the song that rests under it.
+        let station = self.radio.active.as_ref().map(|a| mpris::Track {
+            uid: u64::MAX,
+            title: a.title.clone().unwrap_or_else(|| a.station.name.clone()),
+            artists: vec![a.station.name.clone()],
+            album: Some(a.station.name.clone()),
+            album_artists: vec![],
+            length_secs: 0.0,
+            art_url: None,
+            track_number: None,
+            extra: Default::default(),
+        });
+        let on_air = station.is_some();
+        let song = self.queue.current().filter(|_| !on_air).map(|item| {
             let s = &item.song;
             mpris::Track {
                 uid: item.uid,
@@ -3564,11 +3590,9 @@ impl Listen {
                 },
             }
         });
-        // "Playing" only once mpv has opened the file (it reports a duration): clients like
-        // Music Presence treat "playing at 0:00" as a broken player.
-        let audible = self.playback.duration.is_some() || self.mock_playback();
+        let track = station.or(song);
         MprisState {
-            status: match (&track, self.playback.playing && audible) {
+            status: match (&track, self.playback.playing && self.audible()) {
                 (None, _) => mpris::Status::Stopped,
                 (Some(_), true) => mpris::Status::Playing,
                 (Some(_), false) => mpris::Status::Paused,
@@ -3583,8 +3607,8 @@ impl Listen {
                 Repeat::One => mpris::RepeatMode::Track,
                 Repeat::All => mpris::RepeatMode::Playlist,
             },
-            has_next: self.queue.peek_next().is_some() || self.queue.repeat != Repeat::Off,
-            has_previous: self.queue.current().is_some(),
+            has_next: !on_air && (self.queue.peek_next().is_some() || self.queue.repeat != Repeat::Off),
+            has_previous: !on_air && self.queue.current().is_some(),
         }
     }
 

@@ -500,6 +500,25 @@ mod tests {
         assert!(!s.fade_active(), "nothing fades");
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_desktop_shows_the_station_that_plays_and_a_break_as_playing() {
+        use crate::media_types::Status;
+        let mut s = live();
+        s.playback.duration = Some(Duration::from_secs(200));
+        play_station(&mut s);
+        assert_eq!(s.mpris_state(None).status, Status::Paused, "not before it is heard");
+        station_at(&mut s, Duration::from_secs(1));
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::StreamTitle(Some("A - B".into())))));
+        let state = s.mpris_state(None);
+        assert_eq!(state.status, Status::Playing);
+        assert_eq!(state.track.map(|t| t.title).as_deref(), Some("A - B"));
+
+        let mut s = live();
+        s.dj.brk = super::super::dj::Break::Airing { clip: "clip.wav".into() };
+        assert_eq!(s.mpris_state(None).status, Status::Playing);
+    }
+
     #[test]
     fn a_station_started_while_a_song_is_paused_is_heard() {
         let mut s = live();
