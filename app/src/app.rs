@@ -617,6 +617,9 @@ pub struct Listen {
     /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
     /// the server is back.
     waiting: Option<transport::ServerWait>,
+    /// Servers that did not answer (or refused the sign-in) when one of their songs was due, until one of
+    /// their songs plays again: each is reported once, and the music goes on without them.
+    away: std::collections::HashSet<ServerId>,
     /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
@@ -1264,6 +1267,7 @@ impl Listen {
             held: false,
             opening: false,
             waiting: None,
+            away: Default::default(),
             queue_saved: None,
             queue_write: Default::default(),
             stop_first: false,
@@ -2929,8 +2933,9 @@ impl Listen {
             Some((u, n, at)) if u == uid => (n, at.max(self.playback.position)),
             _ => (0, self.playback.position),
         };
-        // Retry ladder: backup server → fresh URL → its backup server → skip.
-        if attempts < 3 {
+        // Retry ladder: backup server → fresh URL → its backup server → skip. Not on a server known to be
+        // away: each step can take seconds of silence.
+        if attempts < 3 && !self.known_away(&song) {
             self.retried = Some((uid, attempts + 1, resume));
             match attempts {
                 0 | 2 => self.use_backup = true,
@@ -3139,6 +3144,7 @@ impl Listen {
                 }
                 if pos > Duration::from_secs(10) {
                     self.failed_from = None;
+                    self.server_heard();
                 }
                 if let Some(task) = self.lyrics_tick(pos) {
                     return task;
@@ -4195,17 +4201,25 @@ impl Listen {
                     // No server chosen yet (a fresh profile): the first answer is browsed.
                     None => self.source.is_none(),
                 };
-                if browse {
+                let task = if browse {
                     self.connecting = false;
-                    return self.on_connected(id, handle.0);
-                }
-                // A background connection: available for switching and playback.
-                self.sources.insert(id.clone(), handle.0);
-                return self.queue_covers(&id);
+                    self.on_connected(id.clone(), handle.0)
+                } else {
+                    // A background connection: available for switching and playback.
+                    self.sources.insert(id.clone(), handle.0);
+                    self.queue_covers(&id)
+                };
+                return Task::batch([task, self.server_connected(&id)]);
             }
             Message::Connected(id, Err(e)) => {
                 self.connecting_behind.remove(&id);
-                let go_on = self.connecting_failed(&id, &e);
+                let active = self.config.active_server.as_ref();
+                let behind =
+                    active != Some(&id) && (self.source.is_some() || (active.is_some() && self.connecting));
+                if !behind {
+                    self.connecting = false;
+                }
+                let go_on = self.connecting_failed(&id, &e, !behind);
                 // A YouTube Music sign-in that no longer works: its offline copies go.
                 if e.starts_with("authentication failed")
                     && self.config.servers.iter().any(|s| s.id == id && s.kind == SourceKind::YouTubeMusic)
@@ -4215,11 +4229,10 @@ impl Listen {
                     store.remove_server(&id);
                     self.offline_refresh();
                 }
-                if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
+                if behind {
                     tracing::warn!("background connection to {} failed: {e}", id.0);
                     return go_on;
                 }
-                self.connecting = false;
                 let name = self
                     .config
                     .servers

@@ -1,13 +1,15 @@
 //! Player-bar transport extras: seek-on-release, Alt+click album jumps and
 //! the shuffle-all button; and `keep_going`, the safety net that
 //! starts the next queued song when mpv went idle with songs still queued,
-//! and the current one when the server it waits for is back
+//! and the current one when the server it waits for is back;
+//! and what happens to a song whose server is gone
 //! (extend it rather than adding another "music stopped" special case).
 
 use super::menu::{MenuAction, MenuMsg};
 use super::{Listen, Message, PING_TIMEOUT};
 use iced::Task;
 use listen_core::model::{ServerId, Song, SourceKind};
+use listen_core::queue::{Queue, Repeat};
 use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,6 +24,16 @@ pub(super) struct ServerWait {
     uid: u64,
     /// The server is being asked.
     asking: bool,
+}
+
+/// The song that plays next in `queue` when only songs that `plays` picks can play: in play order after the
+/// current one, with repeat all also from the start again. Repeat one keeps the current song. A DJ bridge
+/// belongs to its neighbours and is passed over.
+fn next_that(queue: &Queue, plays: impl Fn(&Song) -> bool) -> Option<u64> {
+    let at = queue.current_position().filter(|_| queue.repeat != Repeat::One)?;
+    let again = if queue.repeat == Repeat::All { at } else { 0 };
+    let mut order = queue.iter().skip(at + 1).chain(queue.iter().take(again));
+    order.find(|i| i.bridge.is_none() && plays(&i.song)).map(|i| i.uid)
 }
 
 /// How long the song before may play on while the next one's stream is looked up (YouTube Music takes
@@ -55,8 +67,11 @@ pub enum Answer {
     Gone,
 }
 
-async fn ask(source: Arc<dyn MusicSource>) -> Answer {
-    match tokio::time::timeout(PING_TIMEOUT, source.ping()).await {
+/// How long a server that did not answer the last time may take now, while the music waits.
+const AWAY_PING_TIMEOUT: Duration = Duration::from_secs(5);
+
+async fn ask(source: Arc<dyn MusicSource>, patience: Duration) -> Answer {
+    match tokio::time::timeout(patience, source.ping()).await {
         Ok(result) => answer(source.kind(), &result),
         Err(_) => {
             tracing::info!("the server does not answer in time");
@@ -125,9 +140,11 @@ impl Listen {
     /// A song that waits for its server is started when the server answers again.
     pub(super) fn keep_going(&mut self) -> Option<Task<Message>> {
         if let Some(wait) = &mut self.waiting {
-            let current = self.queue.current().filter(|i| i.uid == wait.uid)?;
-            let source = self.sources.get(&current.song.server_id).filter(|_| !wait.asking)?.clone();
-            wait.asking = true;
+            let id = self.queue.current().filter(|i| i.uid == wait.uid)?.song.server_id.clone();
+            let Some(source) = self.sources.get(&id).cloned() else { return self.connect_again(id) };
+            if std::mem::replace(&mut wait.asking, true) {
+                return None;
+            }
             return Some(self.ask_server(source, None));
         }
         if !self.playback.idle
@@ -148,18 +165,17 @@ impl Listen {
     }
 
     /// `song`, the current one, failed on every retry. If its server works, the song is what is broken: it
-    /// is skipped. If the server is gone or refuses, the next songs would fail like it and the whole queue would run
-    /// through in moments: the song stays, paused where it was, until the server is back or Play is pressed.
+    /// is skipped. If the server is gone or refuses, its other songs would fail like it and the whole queue would run
+    /// through in moments ([`Self::server_away`]).
     pub(super) fn song_given_up(&mut self, song: Song, reason: String) -> Task<Message> {
         // A downloaded copy needs no server.
         if super::offline::local_track(&song).is_some() {
             return self.skip_failed(reason);
         }
         let Some(source) = self.sources.get(&song.server_id).cloned() else {
-            // Its server is still being connected, or nothing is connected: no other song would play either.
-            let known = self.config.servers.iter().any(|s| s.id == song.server_id);
-            if known && (self.sources.is_empty() || self.still_connecting(&song.server_id)) {
-                return self.wait_for_server(&song);
+            // Not connected, or not yet. The songs of a server that was removed never play again.
+            if self.config.servers.iter().any(|s| s.id == song.server_id) {
+                return self.server_away(&song, false);
             }
             return self.skip_failed(reason);
         };
@@ -175,7 +191,9 @@ impl Listen {
 
     fn ask_server(&self, source: Arc<dyn MusicSource>, failed: Option<String>) -> Task<Message> {
         let token = self.play_token;
-        Task::perform(ask(source), move |answer| Message::ServerAnswered { token, answer, failed })
+        let away = failed.is_some() && self.queue.current().is_some_and(|i| self.known_away(&i.song));
+        let patience = if away { AWAY_PING_TIMEOUT } else { PING_TIMEOUT };
+        Task::perform(ask(source, patience), move |answer| Message::ServerAnswered { token, answer, failed })
     }
 
     pub(super) fn server_answered(
@@ -190,11 +208,16 @@ impl Listen {
         let Some(reason) = failed else {
             let Some(wait) = &mut self.waiting else { return Task::none() };
             wait.asking = false;
+            let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
             return match answer {
                 Answer::Gone => Task::none(),
-                Answer::SignIn => self.sign_in_needed(),
+                Answer::SignIn => {
+                    self.away.remove(&song.server_id); // there again: something new to say
+                    self.server_away(&song, true)
+                }
                 Answer::Works => {
                     tracing::info!("the server answers again; playing on");
+                    self.away.remove(&song.server_id);
                     let at = self.restored.unwrap_or(self.playback.position);
                     self.start_current_at(at)
                 }
@@ -205,10 +228,14 @@ impl Listen {
             return Task::none();
         }
         match (answer, self.queue.current().map(|i| i.song.clone())) {
+            // There again: the song gets its retries.
+            (Answer::Works, Some(song)) if self.away.remove(&song.server_id) => {
+                self.stop_first = true;
+                self.start_current_at(self.playback.position)
+            }
             (Answer::Works, _) => self.skip_failed(reason),
-            (Answer::SignIn, _) => self.sign_in_needed(),
-            (Answer::Gone, Some(song)) => self.wait_for_server(&song),
-            (Answer::Gone, None) => Task::none(),
+            (_, Some(song)) => self.server_away(&song, answer == Answer::SignIn),
+            (_, None) => Task::none(),
         }
     }
 
@@ -217,43 +244,114 @@ impl Listen {
             || (self.connecting && self.config.active_server.as_ref() == Some(id))
     }
 
-    /// A server could not be connected: its song that waited for that is skipped, unless nothing else is
-    /// connected either.
-    pub(super) fn connecting_failed(&mut self, id: &ServerId, reason: &str) -> Task<Message> {
-        let uid = self.queue.current().filter(|i| i.song.server_id == *id).map(|i| i.uid);
-        let waited = uid.is_some() && self.waiting.as_ref().map(|w| w.uid) == uid;
-        if waited && !self.sources.is_empty() && !self.sources.contains_key(id) {
-            return self.skip_failed(reason.to_string());
-        }
-        Task::none()
+    /// `song` needs a server that did not answer when it was last asked.
+    pub(super) fn known_away(&self, song: &Song) -> bool {
+        self.away.contains(&song.server_id) && super::offline::local_track(song).is_none()
     }
 
-    /// The server of the current song refuses the sign-in, so no other of its songs would play: the song
-    /// stays, paused, and Play tries again. The server is not asked again before that.
-    fn sign_in_needed(&mut self) -> Task<Message> {
+    /// The current song waits for its server, which is neither connected nor being connected.
+    fn waits_in_vain(&self) -> bool {
+        self.waiting.as_ref().zip(self.queue.current()).is_some_and(|(wait, item)| {
+            let id = &item.song.server_id;
+            wait.uid == item.uid
+                && !self.still_connecting(id)
+                && (self.away.contains(id) || !self.sources.contains_key(id))
+        })
+    }
+
+    /// A server was connected: a song that waits for another one, in vain, gives way to its songs.
+    pub(super) fn server_connected(&mut self, id: &ServerId) -> Task<Message> {
+        self.away.remove(id);
+        if self.waits_in_vain() { self.go_on_without().unwrap_or_else(Task::none) } else { Task::none() }
+    }
+
+    /// A server could not be connected (`told`: the user sees that already): the music goes on without it
+    /// if the current song waited for that.
+    pub(super) fn connecting_failed(&mut self, id: &ServerId, reason: &str, told: bool) -> Task<Message> {
+        if !self.waits_in_vain() || self.queue.current().is_none_or(|i| i.song.server_id != *id) {
+            return Task::none();
+        }
+        let refused =
+            reason.starts_with("Wrong username or password") || reason.starts_with("authentication failed");
+        if self.away.insert(id.clone()) && !told {
+            self.tell_away(id, refused);
+        }
+        if refused {
+            self.waiting = None; // asking again would not help
+        }
+        self.go_on_without().unwrap_or_else(Task::none)
+    }
+
+    /// `id` is not connected, and a song waits for it: tries again. YouTube Music is left alone.
+    fn connect_again(&mut self, id: ServerId) -> Option<Task<Message>> {
+        let server = self.config.servers.iter().find(|s| s.id == id)?;
+        // While another server is browsed, a failure of the one chosen is reported each time.
+        let reported = self.config.active_server.as_ref() == Some(&id) && self.source.is_some();
+        if server.kind == SourceKind::YouTubeMusic || reported || self.still_connecting(&id) {
+            return None;
+        }
+        self.secret_of(server)?;
+        Some(self.connect_background(id))
+    }
+
+    /// The server of `song`, the current one, is gone (or `refused` the sign-in). The music goes on with the
+    /// next song that plays without it; the ones passed over stay in the queue. When there is none, the song
+    /// stays, paused where it was, until the server is back or Play is pressed. A server that refuses is
+    /// not asked again before that.
+    fn server_away(&mut self, song: &Song, refused: bool) -> Task<Message> {
+        let id = &song.server_id;
         self.retried = None;
+        // While the app still connects to it there is nothing to report yet.
+        let connecting = !refused && self.still_connecting(id);
+        if !connecting {
+            let news = self.away.insert(id.clone());
+            let go_on = self.go_on_without();
+            if news || go_on.is_none() {
+                self.tell_away(id, refused);
+            }
+            if let Some(task) = go_on {
+                return task;
+            }
+        }
+        tracing::warn!("“{}” waits for its server", song.title);
         self.stop_first = false;
         let stop = self.stop_player();
-        let id = self.queue.current().map(|i| &i.song.server_id);
-        let server = self.config.servers.iter().find(|s| Some(&s.id) == id);
-        let name = server.map(|s| s.name.clone()).unwrap_or_default();
-        self.toast_warning(crate::i18n::trf("Please sign in to {} again.", &[&name]));
+        if !refused {
+            self.waiting = self.queue.current().map(|i| ServerWait { uid: i.uid, asking: false });
+        }
         stop
     }
 
-    fn wait_for_server(&mut self, song: &Song) -> Task<Message> {
-        self.retried = None;
-        self.stop_first = false;
-        let stop = self.stop_player();
-        self.waiting = self.queue.current().map(|i| ServerWait { uid: i.uid, asking: false });
-        let server = self.config.servers.iter().find(|s| s.id == song.server_id);
-        let name = server.map(|s| s.name.clone()).unwrap_or_default();
-        tracing::warn!("{name} does not answer; “{}” waits for it", song.title);
-        // While the app still connects to it there is nothing to report yet.
-        if !self.still_connecting(&song.server_id) {
+    fn tell_away(&mut self, id: &ServerId, refused: bool) {
+        let name =
+            self.config.servers.iter().find(|s| s.id == *id).map(|s| s.name.clone()).unwrap_or_default();
+        if refused {
+            self.toast_warning(crate::i18n::trf("Please sign in to {} again.", &[&name]));
+        } else {
             self.toast_error(crate::i18n::trf("Could not reach {}", &[&name]));
         }
-        stop
+    }
+
+    /// Goes on with the next song that has its server or a downloaded copy.
+    fn go_on_without(&mut self) -> Option<Task<Message>> {
+        let uid = next_that(&self.queue, |song| {
+            let id = &song.server_id;
+            super::offline::local_track(song).is_some()
+                || (self.sources.contains_key(id) && !self.away.contains(id))
+        })?;
+        self.queue.jump_to(uid);
+        self.stop_first = true;
+        Some(self.start_current())
+    }
+
+    /// The current song plays: its server is there, unless it is a downloaded copy.
+    pub(super) fn server_heard(&mut self) {
+        if !self.away.is_empty()
+            && let Some(song) = self.queue.current().map(|i| &i.song)
+            && super::offline::local_track(song).is_none()
+        {
+            self.away.remove(&song.server_id);
+        }
     }
 
     /// Feishin's "shuffle all": random songs from the playing song's server (or
@@ -972,13 +1070,159 @@ mod tests {
         let _ = s.update(Message::Connected(id, Ok(crate::app::SourceHandle(source))));
         assert!(s.keep_going().is_some(), "the server is asked and the song starts");
         assert_eq!(s.queue.current_position(), Some(1));
-        // It could not be connected: its songs are skipped, the other server's go on.
+        // It could not be connected, and the queue has only its songs: the song goes on waiting.
         let (mut s, id, _) = start();
-        let _ = s.update(Message::Connected(id, Err("refused".into())));
-        assert_eq!(s.queue.current_position(), Some(2));
+        let failed = |id: &ServerId| Message::Connected(id.clone(), Err("refused".into()));
+        s.source = s.sources.values().next().cloned();
+        let _ = s.update(failed(&id));
+        assert_eq!(s.queue.current_position(), Some(1));
+        assert!(s.waiting.is_some() && !s.playback.playing);
+        assert_eq!(messages(&s), ["Could not reach NAS"]);
+        let _ = s.update(failed(&id));
+        assert_eq!(messages(&s).len(), 1, "said once, however often it is tried");
+        // With songs of the other server in it, those go on.
+        let (mut s, id, _) = start();
+        s.source = s.sources.values().next().cloned();
+        let theirs = of_server(&mut s, "other", &[4]);
+        let _ = s.update(failed(&id));
+        assert_eq!(s.queue.current().map(|i| i.uid), Some(theirs[0]));
         assert!(s.waiting.is_none() && s.playback.playing);
+        assert_eq!(messages(&s), ["Could not reach NAS"]);
+    }
+
+    fn messages(s: &Listen) -> Vec<String> {
+        s.overlay.toasts.iter().map(|t| t.message.clone()).collect()
+    }
+
+    /// Gives the songs at these places in the play order to another server; their ids in the queue.
+    fn of_server(s: &mut Listen, server: &str, places: &[usize]) -> Vec<u64> {
+        let theirs: Vec<_> = places.iter().map(|&p| s.queue.iter().nth(p).expect("a song").clone()).collect();
+        s.queue.for_each_song_mut(|song| {
+            if theirs.iter().any(|t| t.song.id == song.id) {
+                song.server_id = ServerId(server.into());
+            }
+        });
+        theirs.iter().map(|t| t.uid).collect()
+    }
+
+    /// The queue of [`live_on_a_dead_server`] (song 2 plays) with songs 4 and 6 of a server that works.
+    fn live_on_two_servers() -> (Listen, Vec<u64>) {
+        let mut s = live_on_a_dead_server();
+        let source = s.sources.values().next().unwrap().clone();
+        s.sources.insert(ServerId("other".into()), source);
+        let theirs = of_server(&mut s, "other", &[3, 5]);
+        (s, theirs)
+    }
+
+    /// The current song was started and has played for a while.
+    fn heard(s: &mut Listen) {
+        resolved(s);
+        stream_event(s, PlayerEvent::Restarted);
+        stream_event(s, PlayerEvent::Position(Duration::from_secs(30)));
+    }
+
+    /// The current song cannot be played, and its server does not answer.
+    fn server_gone(s: &mut Listen) {
+        fail_ladder(s);
+        answered(s, false, Some("mpv: loading failed"));
+    }
+
+    #[test]
+    fn without_its_server_the_music_goes_on_with_the_songs_of_another() {
+        let (mut s, theirs) = live_on_two_servers();
+        let length = s.queue.len();
+        let current = |s: &Listen| s.queue.current().map(|i| i.uid);
+        server_gone(&mut s);
+        assert_eq!(current(&s), Some(theirs[0]), "the next song that plays");
+        assert!(s.playback.playing && s.waiting.is_none());
+        assert_eq!((messages(&s).len(), s.queue.len()), (1, length), "one message, nothing left the queue");
+        // It ends; the next song is one of the server that is away: on to the other's again, silently.
+        heard(&mut s);
+        s.queue.advance();
+        fail(&mut s); // no retries: each may take many seconds
+        answered(&mut s, false, Some("mpv: loading failed"));
+        assert_eq!(current(&s), Some(theirs[1]));
+        assert_eq!(messages(&s).len(), 1);
+        // When it turns out to be back, a song that failed gets its retries.
+        let first = s.queue.iter().next().unwrap().uid;
+        s.queue.jump_to(first);
+        fail(&mut s);
+        answered(&mut s, true, Some("mpv: loading failed"));
+        assert_eq!(current(&s), Some(first));
+        fail(&mut s);
+        assert!(s.playback.playing && current(&s) == Some(first) && messages(&s).len() == 1);
+        // The server is back, one of its songs plays; the next outage is reported again.
+        let first = s.queue.iter().next().unwrap().uid;
+        s.queue.jump_to(first);
+        let _ = s.start_current();
+        heard(&mut s);
+        s.overlay.toasts.clear();
+        server_gone(&mut s);
+        assert_eq!((current(&s), messages(&s).len()), (Some(theirs[0]), 1));
+    }
+
+    #[test]
+    fn going_on_without_the_server_keeps_to_repeat_and_shuffle() {
+        use listen_core::queue::Repeat;
+        let songs = demo::album_songs(0);
+        let last = songs.len() - 1;
+        let mut q = listen_core::queue::Queue::new();
+        q.set(songs.clone(), 3);
+        let uid = |q: &listen_core::queue::Queue, p: usize| q.iter().nth(p).map(|i| i.uid);
+        let first = |s: &Song| s.id == songs[0].id;
+        assert_eq!(next_that(&q, |_| true), uid(&q, 4));
+        assert_eq!(next_that(&q, first), None, "the queue does not start over");
+        q.repeat = Repeat::All;
+        assert_eq!(next_that(&q, first), uid(&q, 0), "it does with repeat all");
+        assert_eq!(next_that(&q, |s| s.id == songs[3].id), None, "but not to the same song");
+        q.repeat = Repeat::One;
+        assert_eq!(next_that(&q, |_| true), None, "repeat one keeps its song");
+        q.repeat = Repeat::Off;
+        q.toggle_shuffle();
+        let order: Vec<String> = q.iter().map(|i| i.song.id.clone()).collect();
+        assert_eq!(
+            next_that(&q, |s| order[2..].contains(&s.id)),
+            uid(&q, 2),
+            "the order heard, not the list's"
+        );
+        assert_eq!(next_that(&q, |s| s.id == order[last]), uid(&q, last));
+    }
+
+    #[test]
+    fn a_song_that_waits_gives_way_when_another_server_connects() {
+        let (mut s, theirs) = live_on_two_servers();
+        let id = s.queue.current().unwrap().song.server_id.clone();
+        s.config.servers.push(listen_core::config::ServerConfig {
+            id: id.clone(),
+            name: "NAS".into(),
+            kind: SourceKind::Subsonic,
+            url: "http://127.0.0.1:1".into(),
+            username: "me".into(),
+        });
+        // Play before anything is connected; this server refuses at once, the other one takes longer.
+        let other = s.sources.remove(&ServerId("other".into())).unwrap();
+        s.sources.clear();
+        s.config.active_server = Some(ServerId("other".into()));
+        s.connecting = true;
+        s.connecting_behind.insert(id.clone());
         fail_ladder(&mut s);
-        assert_eq!(s.queue.current_position(), Some(3), "not waited for any more");
+        let _ = s.update(Message::Connected(id, Err("refused".into())));
+        assert!(s.waiting.is_some() && s.connecting && s.servers.failure.is_none(), "the other one may work");
+        assert_eq!(messages(&s), ["Could not reach NAS"]);
+        let connected = Message::Connected(ServerId("other".into()), Ok(crate::app::SourceHandle(other)));
+        let _ = s.update(connected);
+        assert_eq!(s.queue.current().map(|i| i.uid), Some(theirs[0]));
+        assert!(s.waiting.is_none() && s.playback.playing);
+    }
+
+    #[test]
+    fn a_refused_sign_in_goes_on_with_the_songs_of_another_server() {
+        let (mut s, theirs) = live_on_two_servers();
+        fail_ladder(&mut s);
+        let failed = Some("mpv: loading failed".into());
+        let _ = s.update(Message::ServerAnswered { token: s.play_token, answer: Answer::SignIn, failed });
+        assert_eq!(s.queue.current().map(|i| i.uid), Some(theirs[0]));
+        assert!(messages(&s)[0].starts_with("Please sign in to") && s.overlay.toasts.len() == 1);
     }
 
     #[test]
