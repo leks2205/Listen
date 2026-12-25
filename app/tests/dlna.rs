@@ -246,6 +246,36 @@ fn the_end_of_the_queue_stops_the_device() {
 }
 
 #[test]
+fn pausing_or_stopping_while_the_device_loads_holds() {
+    for (message, at) in [(Message::TogglePlay, 40), (Message::Stop, 0)] {
+        let (mut s, fake) = connected(plain());
+        // Play again from 0:40; the device answers only after the button was pressed.
+        let _ = s.update(Message::Dlna(DlnaMsg::Disconnect));
+        s.playback.playing = true;
+        s.playback.position = Duration::from_secs(40);
+        let connecting = run(s.update(Message::Dlna(DlnaMsg::Connect(0))));
+        let mut loads = Vec::new();
+        for m in connecting {
+            loads.push(s.update(m));
+        }
+        assert!(s.playback.playing, "loading counts as playing");
+        let _ = s.update(message);
+        assert!(!s.playback.playing);
+        for task in loads {
+            for m in run(task) {
+                common::settle(&mut s, m, 4, run);
+            }
+        }
+        assert!(!s.playback.playing, "still paused once the device has the song");
+        assert_eq!(fake.state().state, "STOPPED");
+        common::settle(&mut s, Message::TogglePlay, 4, run);
+        assert!(s.playback.playing);
+        assert_eq!(fake.state().state, "PLAYING");
+        assert_eq!(fake.state().position, at, "it goes on where it was");
+    }
+}
+
+#[test]
 fn https_and_headers_go_through_the_proxy_without_cookies() {
     let src = Src {
         kind: SourceKind::Subsonic,

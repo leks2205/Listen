@@ -410,6 +410,41 @@ mod tests {
 
     // ---- pressed while the stream is still being looked up --------------------------------
 
+    #[test]
+    fn pausing_or_stopping_while_a_song_loads_holds() {
+        for message in [Message::TogglePlay, Message::Stop] {
+            let mut s = live();
+            let _ = s.update(Message::Next);
+            let token = s.play_token;
+            assert!(s.playback.playing, "the song counts as playing while it loads");
+            let _ = s.update(message);
+            assert!(!s.playback.playing);
+            let current = Ok(listen_player::Track::url("/music/song.flac"));
+            let _ = s.update(Message::StreamsResolved { token, current, next: None });
+            assert!(!s.playback.playing, "its stream arriving does not start it");
+            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        }
+    }
+
+    #[test]
+    fn next_on_the_last_song_while_it_loads_ends_the_queue() {
+        let mut s = live_on_the_last_song();
+        let _ = s.start_current();
+        let token = s.play_token;
+        let _ = s.update(Message::Next);
+        let current = Ok(listen_player::Track::url("/music/song.flac"));
+        let _ = s.update(Message::StreamsResolved { token, current, next: None });
+        assert!(s.queue.current().is_none() && !s.playback.playing);
+    }
+
+    #[test]
+    fn a_seek_while_a_song_loads_starts_it_there() {
+        let mut s = live();
+        let _ = s.update(Message::Next);
+        let _ = s.update(Message::Seek(40.0));
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(40))));
+    }
+
     // ---- a queue that ran past its end ----------------------------------------------------
 
     // ---- the server is gone -----------------------------------------------------------------

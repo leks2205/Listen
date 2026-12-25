@@ -361,9 +361,15 @@ impl Listen {
                 if token != self.play_token {
                     return Task::none(); // another song was started meanwhile
                 }
+                let held = self.load_ended();
                 let Some(cast) = self.dlna.cast.as_mut() else { return Task::none() };
                 cast.loading = false;
                 match result {
+                    // Paused or stopped meanwhile: the device stops again, Play hands the song over anew.
+                    Ok(()) if held => {
+                        self.dlna.resume = Some(self.playback.position).filter(|a| *a >= MIN_RESUME);
+                        return self.dlna_stop_task().unwrap_or_else(Task::none);
+                    }
                     Ok(()) => {
                         cast.loaded = true;
                         cast.loaded_at = Some(Instant::now());
@@ -507,9 +513,9 @@ impl Listen {
         if start_at > Duration::ZERO {
             self.playback.position = start_at;
         }
-        self.playback.playing = true;
         let token = self.play_token;
         let (sources, proxy, renderer) = (self.sources.clone(), cast.proxy.clone(), cast.renderer.clone());
+        self.load_begins();
         Task::perform(load(sources, proxy, renderer, song, start_at), move |result| {
             Message::Dlna(DlnaMsg::Loaded { token, result })
         })
@@ -521,6 +527,7 @@ impl Listen {
         self.playback.volume = cast.local_volume.0;
         self.playback.muted = cast.local_volume.1;
         self.dlna.resume = None;
+        self.load_ended();
         let renderer = cast.renderer;
         Task::perform(async move { renderer.stop().await }, Self::dlna_done)
     }
@@ -631,6 +638,8 @@ impl Listen {
         match message {
             Message::TogglePlay if self.queue.current().is_some() => {
                 if loading {
+                    self.held = !self.held;
+                    self.playback.playing = !self.held;
                     return Some(Task::none());
                 }
                 if !loaded {
@@ -650,6 +659,7 @@ impl Listen {
             Message::Stop => {
                 self.playback.playing = false;
                 self.playback.position = Duration::ZERO;
+                self.held = loading;
                 if let Some(c) = self.dlna.cast.as_mut() {
                     c.seen_playing = false;
                 }
