@@ -147,7 +147,7 @@ impl Coverage {
     /// Known words as a share of the counted ones (`None`: no Korean words).
     pub fn share(&self) -> Option<f32> {
         let counted = self.words.saturating_sub(self.ignored);
-        (counted > 0).then(|| self.known as f32 / counted as f32)
+        (counted > 0).then_some(self.known as f32 / counted as f32)
     }
 
     /// The share in whole percent, rounded down (95.9 % shows as 95 %, never as a too-good 96 %).

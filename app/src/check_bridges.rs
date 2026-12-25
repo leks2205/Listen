@@ -78,20 +78,6 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-#[cfg(test)]
-mod replay_input_tests {
-    #[test]
-    fn a_folder_without_v1_is_refused_and_left_alone() {
-        let d = std::env::temp_dir().join(format!("listen-replay-inputs-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let p = std::path::Path::new("/nonexistent");
-        let Err(err) = super::replay_inputs(&d, p, p, "test") else { panic!("refused") };
-        assert!(err.contains("no v1/ inside"), "{err}");
-        assert!(!d.join("v1").exists(), "nothing created in the wrong folder");
-        std::fs::remove_dir_all(d).ok();
-    }
-}
-
 /// What the summary counts over the chosen bridges.
 #[derive(Default)]
 struct Counts {
@@ -267,4 +253,18 @@ fn check(
         q(0.75)
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod replay_input_tests {
+    #[test]
+    fn a_folder_without_v1_is_refused_and_left_alone() {
+        let d = std::env::temp_dir().join(format!("listen-replay-inputs-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = std::path::Path::new("/nonexistent");
+        let Err(err) = super::replay_inputs(&d, p, p, "test") else { panic!("refused") };
+        assert!(err.contains("no v1/ inside"), "{err}");
+        assert!(!d.join("v1").exists(), "nothing created in the wrong folder");
+        std::fs::remove_dir_all(d).ok();
+    }
 }

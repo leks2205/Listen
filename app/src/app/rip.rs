@@ -340,7 +340,7 @@ impl RipJob {
     pub fn read_speed(&self) -> Option<f32> {
         let read = self.audio_read_ms();
         let ms = self.clock.reading.as_millis() as u64;
-        (ms >= 3000 && read > 0).then(|| read as f32 / ms as f32)
+        (ms >= 3000 && read > 0).then_some(read as f32 / ms as f32)
     }
 
     /// The rest of the disc at the speed measured so far.

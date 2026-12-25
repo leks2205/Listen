@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "win/**"]
   pull_request:
 
 permissions:
@@ -13,6 +13,7 @@ env:
 
 jobs:
   linux:
+    if: ${{ !startsWith(github.ref, 'refs/heads/win/') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -31,3 +32,42 @@ jobs:
         run: cargo test --workspace --exclude listen --lib --tests
       - name: App unit tests
         run: cargo test -p listen --lib
+
+  # The Windows build on real Windows (releases are cross-built on Linux for the same target).
+  windows:
+    runs-on: windows-2025
+    env:
+      CARGO_BUILD_TARGET: x86_64-pc-windows-gnu
+      AR_x86_64_pc_windows_gnu: ar
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Crate unit tests
+        run: cargo test --workspace --exclude listen --lib --no-fail-fast
+      - name: App unit tests
+        if: always()
+        run: cargo test -p listen --lib --no-fail-fast
+      - name: Start the app and take screenshots
+        if: always()
+        shell: pwsh
+        run: |
+          cargo build -p listen
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $exe = "target/x86_64-pc-windows-gnu/debug/listen.exe"
+          foreach ($page in "home", "albums", "settings") {
+            $p = Start-Process $exe -ArgumentList "--demo", "--ephemeral", "--route", $page, "--size", "1280x800", "--screenshot", "shots/$page.png", "--screenshot-delay", "6000" -PassThru -NoNewWindow
+            if (-not $p.WaitForExit(90000)) { $p.Kill(); Write-Error "listen.exe did not finish on $page" }
+            if (-not (Test-Path "shots/$page.png")) { Write-Error "no screenshot of $page" }
+          }
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-screenshots
+          path: shots
+          retention-days: 7
+          if-no-files-found: ignore
