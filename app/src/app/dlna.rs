@@ -114,7 +114,11 @@ pub enum Delivery {
 /// cannot send headers, so only a bare `http://` URL goes out directly.
 pub fn delivery(url: &str, headers: &[(String, String)]) -> Delivery {
     if !url.starts_with("http://") && !url.starts_with("https://") {
-        return Delivery::File(std::path::PathBuf::from(url.strip_prefix("file://").unwrap_or(url)));
+        // Local folders hand out `file://` addresses, in which characters are encoded; offline copies come as
+        // plain paths.
+        let path =
+            url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
+        return Delivery::File(path.unwrap_or_else(|| url.into()));
     }
     if url.starts_with("http://") && headers.is_empty() {
         return Delivery::Direct(url.to_string());
@@ -731,7 +735,20 @@ mod tests {
         let h = vec![("User-Agent".to_string(), "x".to_string())];
         assert!(matches!(delivery("http://x/a", &h), Delivery::Remote { .. }));
         assert_eq!(delivery("/home/me/a.flac", &[]), Delivery::File("/home/me/a.flac".into()));
-        assert_eq!(delivery("file:///home/me/a.flac", &[]), Delivery::File("/home/me/a.flac".into()));
+    }
+
+    /// Local folders hand out `file://` addresses with encoded characters; offline copies come as plain
+    /// paths, in which a `%20` really belongs to the name.
+    #[test]
+    fn local_files_are_served_under_their_real_name() {
+        #[cfg(not(windows))]
+        let (path, plain) = ("/music/My Album, 1/01 J\u{fc}rgen #1 100%.flac", "/music/a%20b.flac");
+        #[cfg(windows)]
+        let (path, plain) = ("C:\\music\\My Album, 1\\01 J\u{fc}rgen #1 100%.flac", r"C:\music\a%20b.flac");
+        let url = url::Url::from_file_path(path).unwrap();
+        assert!(url.as_str().contains("%20"), "{url}");
+        assert_eq!(delivery(url.as_str(), &[]), Delivery::File(path.into()));
+        assert_eq!(delivery(plain, &[]), Delivery::File(plain.into()));
     }
 
     #[test]
