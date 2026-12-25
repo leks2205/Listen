@@ -87,9 +87,10 @@ pub struct Restored {
 const GRAB: f32 = 80.0;
 
 impl WindowState {
-    /// Whether this is the size Windows gives a minimised window (a strip of 160x28, or nothing at all).
+    /// Whether this is the size Windows gives a minimised window: a strip of 160x28 (a little more or less when
+    /// the display is scaled), or nothing at all.
     pub fn is_iconic(width: f32, height: f32) -> bool {
-        width <= 160.0 && height <= 28.0
+        width < 200.0 && height < 48.0
     }
 
     /// The saved state made safe to open: size at least `min` and within the display it lands on (the one
@@ -320,7 +321,7 @@ mod tests {
     /// Older versions saved a window closed while minimised like this (Windows).
     #[test]
     fn restore_repairs_a_state_saved_while_minimised() {
-        for (width, height) in [(160.0, 28.0), (0.0, 0.0)] {
+        for (width, height) in [(160.0, 28.0), (164.0, 29.3), (0.0, 0.0)] {
             let s = WindowState { width, height, x: Some(-32000.0), y: Some(-32000.0), ..Default::default() };
             let r = s.restore(&screen(), MIN, true);
             assert_eq!((r.size, r.position), ((1600.0, 950.0), None));
