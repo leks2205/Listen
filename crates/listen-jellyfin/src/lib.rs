@@ -683,7 +683,7 @@ pub fn song_request(q: &SongQuery) -> Request {
     req
 }
 
-/// Parameters of `Artists/AlbumArtists` for an [`ArtistQuery`].
+/// Parameters of `Artists` and `Artists/AlbumArtists` for an [`ArtistQuery`].
 pub fn artist_request(q: &ArtistQuery) -> Request {
     let mut req: Request = vec![("SortBy", artist_sort(q.sort).to_string()), ("SortOrder", order(q.order))];
     req.extend(page_params(q.start, q.limit));
@@ -810,7 +810,8 @@ impl MusicSource for Jellyfin {
     async fn artists_query(&self, q: &ArtistQuery) -> Result<Page<Artist>> {
         let mut query = vec![("userId", self.user_id.clone()), ("Fields", "Overview,ChildCount".to_string())];
         query.extend(artist_request(q));
-        let items: Items = self.get("Artists/AlbumArtists", &query).await?;
+        let path = if q.album_artists { "Artists/AlbumArtists" } else { "Artists" };
+        let items: Items = self.get(path, &query).await?;
         Ok(Page {
             items: items.items.iter().map(|i| self.artist(i)).collect(),
             start_index: q.start,
