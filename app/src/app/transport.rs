@@ -855,6 +855,20 @@ mod tests {
     }
 
     #[test]
+    fn waiting_for_the_server_is_no_playing_for_the_system() {
+        let mut s = live();
+        s.config.settings.window.prevent_system_sleep = true;
+        s.sync_inhibit();
+        assert_eq!(s.inhibitor.level(), crate::inhibit::Level::System);
+        let mut s = waiting_for_the_server();
+        s.config.settings.window.prevent_system_sleep = true;
+        s.sync_inhibit();
+        assert_eq!(s.inhibitor.level(), crate::inhibit::Level::None, "the computer may sleep");
+        #[cfg(any(target_os = "linux", windows))]
+        assert_eq!(s.mpris_state(None).status, crate::media_types::Status::Paused);
+    }
+
+    #[test]
     fn the_song_goes_on_by_itself_once_the_server_answers() {
         let mut s = waiting_for_the_server();
         let song = title(&s);
