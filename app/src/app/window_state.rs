@@ -80,10 +80,10 @@ fn displays() -> Vec<Rect> {
 }
 
 /// Feishin's window title: "Paused (3 / 40) Song — Artist — Listen", plus
-/// "(Private mode)". With track info off it is just the app name.
+/// "(Private mode)". With track info off it is just the app name. No `position`: a station.
 pub fn format_title(
     track: Option<(&str, &str)>,
-    position: (usize, usize),
+    position: Option<(usize, usize)>,
     playing: bool,
     info: bool,
     private: bool,
@@ -92,7 +92,8 @@ pub fn format_title(
     let Some((title, artist)) = track.filter(|_| info) else { return format!("Listen{suffix}") };
     let paused = if playing { String::new() } else { format!("{} ", crate::i18n::tr("Paused")) };
     let artist = if artist.is_empty() { String::new() } else { format!(" — {artist}") };
-    format!("{paused}({} / {}) {title}{artist} — Listen{suffix}", position.0, position.1)
+    let position = position.map(|(n, of)| format!("({n} / {of}) ")).unwrap_or_default();
+    format!("{paused}{position}{title}{artist} — Listen{suffix}")
 }
 
 /// What a new main window is asked once it is open. On Windows it is also put exactly where it belongs: it
@@ -315,18 +316,20 @@ impl Listen {
     /// Keeps the sleep inhibitor in step with playback and settings.
     pub(super) fn sync_inhibit(&mut self) {
         let w = &self.config.settings.window;
-        let playing = self.playback.playing && self.queue.current().is_some();
+        let playing = self.playback.playing && (self.radio_active() || self.queue.current().is_some());
         let level = crate::inhibit::Level::wanted(playing, w.prevent_display_sleep, w.prevent_system_sleep);
         self.inhibitor.set(level);
     }
 
     /// The window title (also the custom bar's text).
     pub fn title(&self) -> String {
-        let item = self.queue.current();
-        let artist = item.map(|i| i.song.artist_line());
+        let station = self.station_line();
+        let position = self.queue.current_position().filter(|_| station.is_none());
+        let line =
+            station.or_else(|| self.queue.current().map(|i| (i.song.title.clone(), i.song.artist_line())));
         format_title(
-            item.map(|i| i.song.title.as_str()).zip(artist.as_deref()),
-            (self.queue.current_position().unwrap_or(0) + 1, self.queue.len()),
+            line.as_ref().map(|(title, artist)| (title.as_str(), artist.as_str())),
+            position.map(|p| (p + 1, self.queue.len())),
             self.playback.playing,
             self.config.settings.window.title_bar_track_info,
             self.history_view.private,
@@ -353,7 +356,7 @@ mod tests {
 
     #[test]
     fn title_formats_like_feishin() {
-        let t = |track, playing, info, private| format_title(track, (3, 40), playing, info, private);
+        let t = |track, playing, info, private| format_title(track, Some((3, 40)), playing, info, private);
         assert_eq!(t(Some(("Song", "Artist")), true, true, false), "(3 / 40) Song — Artist — Listen");
         assert_eq!(t(Some(("Song", "Artist")), false, true, false), "Paused (3 / 40) Song — Artist — Listen");
         assert_eq!(t(Some(("Song", "")), true, true, false), "(3 / 40) Song — Listen");
@@ -364,6 +367,39 @@ mod tests {
             "(3 / 40) Song — Artist — Listen (Private mode)"
         );
         assert_eq!(t(None, false, true, true), "Listen (Private mode)");
+    }
+
+    #[test]
+    fn during_a_station_the_title_names_the_station() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        s.queue.set(crate::demo::album_songs(0), 0);
+        s.playback.playing = true;
+        let song = s.title();
+        assert!(song.starts_with("(1 / "), "{song}");
+        s.radio.active = Some(crate::app::radio::ActiveStation {
+            station: listen_source::InternetRadio {
+                id: "r".into(),
+                name: "Radio".into(),
+                stream_url: "http://radio.example/live".into(),
+                home_page_url: None,
+                image_id: None,
+            },
+            title: None,
+        });
+        assert_eq!(s.title(), "Radio — Listen");
+        s.radio.active.as_mut().unwrap().title = Some("Artist - Song".into());
+        assert_eq!(s.title(), "Artist - Song — Radio — Listen");
+        s.playback.playing = false;
+        assert_eq!(s.title(), "Paused Artist - Song — Radio — Listen");
+        // It keeps the computer awake like a song does, also with an empty queue.
+        s.queue.clear();
+        s.playback.playing = true;
+        s.config.settings.window.prevent_system_sleep = true;
+        s.sync_inhibit();
+        assert_eq!(s.inhibitor.level(), crate::inhibit::Level::System);
+        s.radio.active = None;
+        s.playback.playing = false;
+        assert_eq!(s.title(), "Listen");
     }
 
     /// Windows reports a minimised window as a 160x28 strip at -32000 and no longer maximised.

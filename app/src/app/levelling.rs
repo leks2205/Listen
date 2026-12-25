@@ -110,8 +110,11 @@ impl LevelState {
 
 impl Listen {
     /// The song on `deck` right now: the queue's current one on the active deck, the mix's
-    /// songs during a blend.
+    /// songs during a blend. A station is played as it comes, whatever song rests under it.
     fn levelling_song(&self, deck: usize) -> Option<(u64, Song)> {
+        if self.radio_active() {
+            return None;
+        }
         let uid = self
             .mix
             .deck_uid(deck)
@@ -154,7 +157,7 @@ impl Listen {
             uid != d.uid
                 || d.computed_with != Some(setting)
                 || d.generation != self.level.generation
-                || d.target.is_some_and(|t| (t.db - d.applied_db).abs() > 1e-3)
+                || (d.target.map_or(0.0, |t| t.db) - d.applied_db).abs() > 1e-3
                 || d.sent_db.is_none_or(|s| (s - d.applied_db).abs() > SEND_EPS_DB)
         })
     }

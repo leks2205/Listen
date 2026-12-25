@@ -466,15 +466,18 @@ pub struct ScrollState {
 /// changes. `None` = build next time.
 #[derive(Debug, Default)]
 struct Published {
-    /// (playing, current entry).
     #[cfg(any(target_os = "linux", windows))]
-    tray: Option<(bool, Option<u64>)>,
+    tray: Option<TrayKey>,
     #[cfg(any(target_os = "linux", windows))]
     mpris: Option<MprisKey>,
     /// The cover file of the entry it was looked up for (MPRIS).
     #[cfg(any(target_os = "linux", windows))]
     art: Option<(u64, Option<String>)>,
 }
+
+/// (playing, current entry, the station that plays).
+#[cfg(any(target_os = "linux", windows))]
+type TrayKey = (bool, Option<u64>, Option<(String, String)>);
 
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, PartialEq)]
@@ -1590,8 +1593,11 @@ impl Listen {
         !self.demo && ((self.source.is_none() && !self.connecting && !offline_page) || self.adding_server)
     }
 
-    /// Current track duration: mpv's value if known, else the tag.
+    /// Current track duration: mpv's value if known, else the tag. A station has none.
     pub fn duration(&self) -> Duration {
+        if self.radio_active() {
+            return Duration::ZERO;
+        }
         self.playback.duration.or_else(|| self.queue.current().map(|i| i.song.duration)).unwrap_or_default()
     }
 
@@ -3410,16 +3416,18 @@ impl Listen {
             self.tray = None;
         }
         let Some(handle) = self.tray.clone() else { return Task::none() };
-        let key = (self.playback.playing, self.queue.current().map(|i| i.uid));
-        if self.published.tray == Some(key) {
+        let station = self.station_line();
+        let key = (self.playback.playing, self.queue.current().map(|i| i.uid), station.clone());
+        if self.published.tray.as_ref() == Some(&key) {
             return Task::none();
         }
         self.published.tray = Some(key);
-        let title = self
-            .queue
-            .current()
-            .map(|i| format!("{} — {}", i.song.title, i.song.artist_line()))
-            .unwrap_or_default();
+        let title = match (station, self.queue.current()) {
+            (Some((title, station)), _) if station.is_empty() => title,
+            (Some((title, station)), _) => format!("{title} — {station}"),
+            (None, Some(i)) => format!("{} — {}", i.song.title, i.song.artist_line()),
+            (None, None) => String::new(),
+        };
         let state = (self.playback.playing, title);
         if state == self.tray_published {
             return Task::none();

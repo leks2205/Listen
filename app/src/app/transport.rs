@@ -794,6 +794,26 @@ mod tests {
         assert!(!s.fade_active(), "nothing fades");
     }
 
+    #[test]
+    fn a_station_has_no_length_and_no_levelling_from_the_song_under_it() {
+        let mut s = live();
+        s.config.settings.playback.levelling = listen_core::settings::Levelling::Normal;
+        s.queue.for_each_song_mut(|song| song.gain.track_gain = Some(-9.0));
+        let level = |s: &mut Listen| {
+            let begun = std::time::Instant::now();
+            while s.levelling_active() && begun.elapsed() < Duration::from_secs(5) {
+                let _ = s.levelling_tick();
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            s.level.decks[0].applied_db
+        };
+        assert!(level(&mut s) < -1.0 && !s.duration().is_zero(), "the song has both");
+        play_station(&mut s);
+        assert_eq!((level(&mut s), s.duration()), (0.0, Duration::ZERO));
+        let _ = s.update(Message::Stop);
+        assert!(level(&mut s) < -1.0 && !s.duration().is_zero(), "and has them back after it");
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     #[test]
     fn the_desktop_shows_the_station_that_plays_and_a_break_as_playing() {

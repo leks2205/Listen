@@ -16,7 +16,7 @@ The stations are kept on the server, not in Listen, so they follow you to every 
 
 While a station plays:
 
-- The player bar shows the station and the stream title. Only **Stop** and **Play / Pause** are available. There is no next, previous or seek, because a stream has no tracks.
+- The player bar, the window title and the tray icon show the station and the stream title. Only **Stop** and **Play / Pause** are available. There is no next, previous or seek, because a stream has no tracks.
 - Your queue is left untouched and waits. Press Play on a song or start something else to go back to music.
 - Starting a station ends [casting](casting.md) to a device; the station plays on this computer.
 - If the stream fails, Listen shows a message with the station name and the reason.

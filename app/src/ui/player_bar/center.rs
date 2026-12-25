@@ -292,10 +292,8 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
         ));
     }
 
-    let (position, duration) = match state.queue.current() {
-        Some(_) => (state.playback.position, state.duration()),
-        None => Default::default(),
-    };
+    let (position, duration) =
+        if has_track { (state.playback.position, state.duration()) } else { Default::default() };
     let time = |d| label_w(format_duration(d), metrics::font_xs(), t.muted, Weight::Semibold);
     // While dragging, the slider and the time label show the target; the seek is sent on release.
     let shown = state.seek_preview.map_or(position, Duration::from_secs_f32);
