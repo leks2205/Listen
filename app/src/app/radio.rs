@@ -500,6 +500,7 @@ impl Listen {
         let cancel = Task::batch([uncast, self.mix_cancel("a radio station started")]);
         self.dj_interrupt();
         self.restored = None;
+        self.waiting = None;
         self.bump_token();
         self.playback.position = Duration::ZERO;
         self.playback.duration = None;

@@ -551,6 +551,9 @@ impl Listen {
                 }
                 // Read before the toggle: `TogglePlay` flips `playback.playing` at once.
                 let was = self.playback.playing;
+                if want == Some(false) {
+                    self.waiting = None;
+                }
                 let task =
                     if want.is_none_or(|w| w != was) { msg(self, Message::TogglePlay) } else { Task::none() };
                 done(&reply, task, json!({ "playing": want.unwrap_or(!was) }))

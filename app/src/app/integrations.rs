@@ -653,6 +653,7 @@ impl Listen {
                 if self.playback.playing {
                     return self.handle(Message::TogglePlay);
                 }
+                self.waiting = None;
             }
             C::Next => return self.handle(Message::Next),
             C::Previous => return self.handle(Message::Previous),

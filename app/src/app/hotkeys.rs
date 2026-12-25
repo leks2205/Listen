@@ -202,6 +202,7 @@ impl Listen {
                 if self.playback.playing {
                     return self.handle(Message::TogglePlay);
                 }
+                self.waiting = None;
             }
             HotkeysMsg::Rate(stars) => return self.rate_current(stars),
             HotkeysMsg::Favorite(which, mode) => {

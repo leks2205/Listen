@@ -1,15 +1,43 @@
 //! Player-bar transport extras: seek-on-release, Alt+click album jumps and
 //! the shuffle-all button; and `keep_going`, the safety net that
-//! starts the next queued song when mpv went idle with songs still queued
+//! starts the next queued song when mpv went idle with songs still queued,
+//! and the current one when the server it waits for is back
 //! (extend it rather than adding another "music stopped" special case).
 
 use super::menu::{MenuAction, MenuMsg};
-use super::{Listen, Message};
+use super::{Listen, Message, PING_TIMEOUT};
 use iced::Task;
+use listen_core::model::{Song, SourceKind};
+use listen_source::MusicSource;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Songs fetched for the shuffle-all button.
 const SHUFFLE_ALL_COUNT: usize = 100;
+
+/// A song that waits for its server (see [`Listen::song_given_up`]).
+#[derive(Debug)]
+pub(super) struct ServerWait {
+    /// The queue item.
+    uid: u64,
+    /// The server is being asked.
+    asking: bool,
+}
+
+/// Whether the server answers at all.
+async fn answers(source: Arc<dyn MusicSource>) -> bool {
+    match tokio::time::timeout(PING_TIMEOUT, source.ping()).await {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            tracing::info!("the server does not answer: {e}");
+            false
+        }
+        Err(_) => {
+            tracing::info!("the server does not answer in time");
+            false
+        }
+    }
+}
 
 impl Listen {
     pub(super) fn handle_transport(&mut self, message: Message) -> Task<Message> {
@@ -55,7 +83,15 @@ impl Listen {
     /// fills only on a track change — so playback would stand still until someone
     /// presses play. This holds with every play mode: a finished queue stays finished
     /// because nothing is left to peek at, not because of the mode.
+    ///
+    /// A song that waits for its server is started when the server answers again.
     pub(super) fn keep_going(&mut self) -> Option<Task<Message>> {
+        if let Some(wait) = &mut self.waiting {
+            let current = self.queue.current().filter(|i| i.uid == wait.uid)?;
+            let source = self.sources.get(&current.song.server_id).filter(|_| !wait.asking)?.clone();
+            wait.asking = true;
+            return Some(self.ask_server(source, None));
+        }
         if !self.playback.idle
             || self.playback.playing
             || self.dj_airing()
@@ -71,6 +107,82 @@ impl Listen {
         self.playback.idle = false;
         self.queue.advance();
         Some(self.start_current())
+    }
+
+    /// `song`, the current one, failed on every retry. If its server answers, the song is what is broken: it
+    /// is skipped. If the server is gone, the next songs would fail like it and the whole queue would run
+    /// through in moments: the song stays, paused where it was, until the server is back or Play is pressed.
+    pub(super) fn song_given_up(&mut self, song: Song, reason: String) -> Task<Message> {
+        // A downloaded copy needs no server.
+        if super::offline::local_track(&song).is_some() {
+            return self.skip_failed(reason);
+        }
+        let Some(source) = self.sources.get(&song.server_id).cloned() else {
+            // Nothing is connected (yet): no other song would play either.
+            let known = self.config.servers.iter().any(|s| s.id == song.server_id);
+            if known && self.sources.is_empty() {
+                self.wait_for_server(&song);
+                return Task::none();
+            }
+            return self.skip_failed(reason);
+        };
+        // YouTube Music says itself whether the network failed; a broken song costs no extra request.
+        if source.kind() == SourceKind::YouTubeMusic && !reason.starts_with("network error") {
+            return self.skip_failed(reason);
+        }
+        self.load_begins();
+        self.ask_server(source, Some(reason))
+    }
+
+    fn ask_server(&self, source: Arc<dyn MusicSource>, failed: Option<String>) -> Task<Message> {
+        let token = self.play_token;
+        Task::perform(answers(source), move |answers| Message::ServerAnswered { token, answers, failed })
+    }
+
+    pub(super) fn server_answered(
+        &mut self,
+        token: u64,
+        answers: bool,
+        failed: Option<String>,
+    ) -> Task<Message> {
+        if token != self.play_token {
+            return Task::none(); // the user already moved on
+        }
+        let Some(reason) = failed else {
+            let Some(wait) = &mut self.waiting else { return Task::none() };
+            wait.asking = false;
+            if !answers {
+                return Task::none();
+            }
+            tracing::info!("the server answers again; playing on");
+            let at = self.restored.unwrap_or(self.playback.position);
+            return self.start_current_at(at);
+        };
+        if self.load_ended() {
+            self.wait_at(self.playback.position); // paused meanwhile
+            return Task::none();
+        }
+        if answers {
+            return self.skip_failed(reason);
+        }
+        if let Some(song) = self.queue.current().map(|i| i.song.clone()) {
+            self.wait_for_server(&song);
+        }
+        Task::none()
+    }
+
+    fn wait_for_server(&mut self, song: &Song) {
+        self.retried = None;
+        self.stop_first = false;
+        self.wait_at(self.playback.position);
+        self.waiting = self.queue.current().map(|i| ServerWait { uid: i.uid, asking: false });
+        let server = self.config.servers.iter().find(|s| s.id == song.server_id);
+        let name = server.map(|s| s.name.clone()).unwrap_or_default();
+        tracing::warn!("{name} does not answer; “{}” waits for it", song.title);
+        // While the app still connects to it there is nothing to report yet.
+        if !(self.connecting && self.config.active_server.as_ref() == Some(&song.server_id)) {
+            self.toast_error(crate::i18n::trf("Could not reach {}", &[&name]));
+        }
     }
 
     /// Feishin's "shuffle all": random songs from the playing song's server (or
@@ -448,4 +560,143 @@ mod tests {
     // ---- a queue that ran past its end ----------------------------------------------------
 
     // ---- the server is gone -----------------------------------------------------------------
+
+    /// [`live`] with songs of a connected server where nothing listens.
+    fn live_on_a_dead_server() -> Listen {
+        let mut s = live();
+        let id = listen_core::model::ServerId("nd".into());
+        let source =
+            listen_subsonic::Subsonic::new(id.clone(), "http://127.0.0.1:1", "me", "pw").expect("client");
+        s.sources.insert(id.clone(), std::sync::Arc::new(source));
+        let songs = demo::album_songs(0).into_iter().map(|mut song| {
+            song.server_id = id.clone();
+            song
+        });
+        s.queue.set(songs.collect(), 1);
+        s
+    }
+
+    /// Runs `task` and feeds what it answers back into the app.
+    fn settle(s: &mut Listen, task: Task<Message>) {
+        use iced::futures::StreamExt;
+        let Some(mut stream) = iced_runtime::task::into_stream(task) else { return };
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let out = rt.block_on(async move {
+            let mut out = Vec::new();
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Output(m) = action {
+                    out.push(m);
+                }
+            }
+            out
+        });
+        for m in out {
+            let _ = s.update(m);
+        }
+    }
+
+    #[test]
+    fn a_server_that_went_away_does_not_use_up_the_queue() {
+        let mut s = live_on_a_dead_server();
+        let song = title(&s);
+        for _ in 0..3 {
+            fail(&mut s);
+        }
+        let task = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error("loading failed".into()))));
+        settle(&mut s, task);
+        assert_eq!(title(&s), song, "the song stays");
+        assert!(!s.playback.playing);
+        assert_eq!(s.overlay.toasts.len(), 1);
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)), "Play goes on where it stopped");
+    }
+
+    /// [`live_on_a_dead_server`] after the current song was given up on.
+    fn waiting_for_the_server() -> Listen {
+        let mut s = live_on_a_dead_server();
+        fail_ladder(&mut s);
+        assert!(s.playback.playing, "still trying while the server is asked");
+        answered(&mut s, false, Some("mpv: loading failed"));
+        assert!(!s.playback.playing);
+        s
+    }
+
+    fn answered(s: &mut Listen, answers: bool, failed: Option<&str>) {
+        let failed = failed.map(String::from);
+        let _ = s.update(Message::ServerAnswered { token: s.play_token, answers, failed });
+    }
+
+    #[test]
+    fn the_song_goes_on_by_itself_once_the_server_answers() {
+        let mut s = waiting_for_the_server();
+        let song = title(&s);
+        let token = s.play_token;
+        assert!(s.keep_going().is_some(), "the server is asked again");
+        assert!(s.keep_going().is_none(), "one question at a time");
+        answered(&mut s, false, None);
+        assert_eq!(s.play_token, token, "still gone: nothing is tried");
+        assert_eq!(s.overlay.toasts.len(), 1, "and nothing is said again");
+        assert!(s.keep_going().is_some());
+        answered(&mut s, true, None);
+        assert_eq!(title(&s), song);
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(50))));
+        resolved(&mut s);
+        assert!(s.playback.playing && s.waiting.is_none());
+    }
+
+    #[test]
+    fn pause_stop_or_another_start_ends_the_waiting() {
+        type Action = fn(&mut Listen);
+        let actions: [Action; 4] = [
+            |s| drop(s.update(Message::Stop)),
+            |s| drop(s.update(Message::Hotkeys(super::super::hotkeys::HotkeysMsg::Pause))),
+            |s| drop(s.update(Message::Next)),
+            |s| drop(s.update(Message::TogglePlay)),
+        ];
+        for action in actions {
+            let mut s = waiting_for_the_server();
+            action(&mut s);
+            assert!(s.waiting.is_none());
+        }
+    }
+
+    #[test]
+    fn a_broken_song_on_a_server_that_answers_is_skipped() {
+        let mut s = live_on_a_dead_server();
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).expect("more songs");
+        fail_ladder(&mut s);
+        answered(&mut s, true, Some("mpv: loading failed"));
+        assert_eq!(title(&s), next);
+        assert!(s.playback.playing);
+        assert!(s.overlay.toasts[0].message.contains("skipped it"));
+    }
+
+    #[test]
+    fn pausing_while_the_server_is_asked_holds() {
+        let mut s = live_on_a_dead_server();
+        let song = title(&s);
+        fail_ladder(&mut s);
+        let _ = s.update(Message::TogglePlay);
+        answered(&mut s, true, Some("mpv: loading failed"));
+        assert_eq!(title(&s), song);
+        assert!(!s.playback.playing && s.waiting.is_none());
+    }
+
+    #[test]
+    fn nothing_is_used_up_before_the_server_is_connected() {
+        let mut s = live_on_a_dead_server();
+        s.sources.clear();
+        s.config.servers = vec![listen_core::config::ServerConfig {
+            id: listen_core::model::ServerId("nd".into()),
+            name: "Home".into(),
+            kind: SourceKind::Subsonic,
+            url: "http://127.0.0.1:1".into(),
+            username: "me".into(),
+        }];
+        let song = title(&s);
+        fail_ladder(&mut s);
+        assert_eq!(title(&s), song);
+        assert!(!s.playback.playing && s.waiting.is_some());
+        assert!(s.keep_going().is_none(), "nobody to ask yet");
+        assert!(s.overlay.toasts[0].message.contains("Home"));
+    }
 }
