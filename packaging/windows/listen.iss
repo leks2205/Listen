@@ -148,8 +148,8 @@ begin
     EndProcesses(AppProcesses(ListenRunning));
 end;
 
-// Silent update: the Restart Manager cannot close a Listen that hangs on exit, so wait for it,
-// then end whatever still runs from the install folder (including orphaned mpv players).
+// Ends what runs from the install folder before its files are replaced (including orphaned mpv players): the
+// Restart Manager can neither close a Listen that hangs on exit nor one that stays in the tray when it is closed.
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Pids: TArrayOfString;
@@ -158,12 +158,11 @@ var
   Start: DWORD;
 begin
   Result := '';
-  if not ShouldRelaunch then
-    Exit;
   Start := GetTickCount;
   Pids := AppProcesses(ListenRunning);
   Waited := 0;
-  while ListenRunning and (Waited < 15000) do
+  // Listen started this update itself and is leaving.
+  while ShouldRelaunch and ListenRunning and (Waited < 15000) do
   begin
     Sleep(500);
     Pids := AppProcesses(ListenRunning);
