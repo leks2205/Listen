@@ -24,6 +24,27 @@ pub(super) struct ServerWait {
     asking: bool,
 }
 
+/// How long the song before may play on while the next one's stream is looked up (YouTube Music takes
+/// seconds): not heard for the usual instant lookup, but it must not go on under the new title.
+const OLD_SONG_GRACE: Duration = Duration::from_millis(300);
+
+/// Waits for `lookup`, the next song's stream, and stops `old` when that takes long and the song is still
+/// `wanted`.
+pub(super) async fn end_old_song_if_slow<T>(
+    lookup: impl Future<Output = T>,
+    old: Option<listen_player::Player>,
+    wanted: impl Fn() -> bool,
+) -> T {
+    tokio::pin!(lookup);
+    if let Ok(found) = tokio::time::timeout(OLD_SONG_GRACE, &mut lookup).await {
+        return found;
+    }
+    if let Some(player) = old.filter(|_| wanted()) {
+        let _ = player.stop().await;
+    }
+    lookup.await
+}
+
 /// Whether the server answers at all.
 async fn answers(source: Arc<dyn MusicSource>) -> bool {
     match tokio::time::timeout(PING_TIMEOUT, source.ping()).await {
@@ -690,6 +711,16 @@ mod tests {
             let _ = s.update(Message::Deck(0, PlayerMsg::Event(event)));
         }
         assert_eq!(s.playback.position, Duration::from_secs(9));
+    }
+
+    #[tokio::test]
+    async fn the_song_before_stops_when_the_next_one_takes_long() {
+        for (secs, wanted, stops) in [(0.0, true, 0), (0.5, true, 1), (0.5, false, 0)] {
+            let (player, told) = listen_player::Player::recording();
+            let lookup = tokio::time::sleep(Duration::from_secs_f32(secs));
+            end_old_song_if_slow(lookup, Some(player), || wanted).await;
+            assert_eq!(told.lock().unwrap().len(), stops, "{secs} s, wanted: {wanted}");
+        }
     }
 
     #[test]
