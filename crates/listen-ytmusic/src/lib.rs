@@ -2009,8 +2009,9 @@ impl YouTubeMusic {
     async fn cached_playlist(&self, browse_id: &str) -> Option<Vec<Song>> {
         let cache = self.playlist_cache.lock().await;
         let mut songs = cache.get(browse_id).filter(|c| c.at.elapsed() < LIBRARY_TTL)?.items.clone();
-        let mut known = self.known();
-        songs.iter_mut().for_each(|s| s.favorite = known.state(ItemKind::Song, &s.id, None));
+        // Liked Music may leave a liked video out: a song nothing is known of stays as its page showed it.
+        let known = self.known();
+        songs.iter_mut().for_each(|s| s.favorite = known.get(ItemKind::Song, &s.id).unwrap_or(s.favorite));
         Some(songs)
     }
 
@@ -2345,6 +2346,20 @@ mod tests {
         yt.fake.lock().unwrap().push_front(Ok(SIGNED_OUT.into()));
         yt.set_favorite(&["a".into()], true).await.unwrap();
         assert_eq!(reads.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_like_the_page_showed_stays_when_liked_music_does_not_list_it() {
+        let (yt, _) = account(&[]);
+        let mut list: serde_json::Value = serde_json::from_str(&page(true, &["a", "b"], None)).unwrap();
+        list["contents"]["musicPlaylistShelfRenderer"]["contents"][0]["musicResponsiveListItemRenderer"]["menu"] = serde_json::json!({"menuRenderer": {"topLevelButtons": [{"likeButtonRenderer": {"likeStatus": "LIKE"}}]}});
+        answers(&yt, &[list.to_string(), page(true, &["c"], None)]);
+        let favorites = async || -> Vec<bool> {
+            yt.playlist_songs("PL1").await.unwrap().into_iter().map(|s| s.favorite).collect()
+        };
+        assert_eq!(favorites().await, [true, false]);
+        yt.playlist_songs("LM").await.unwrap();
+        assert_eq!((favorites().await, left(&yt)), (vec![true, false], 0));
     }
 
     #[tokio::test]

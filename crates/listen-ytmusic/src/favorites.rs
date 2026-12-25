@@ -50,6 +50,11 @@ impl Known {
         }
     }
 
+    /// Whether it is on, if that is known.
+    pub fn get(&self, kind: ItemKind, id: &str) -> Option<bool> {
+        Some(self.0.get(&kind)?.get(id)?.on)
+    }
+
     /// Listen changed it, and YouTube Music confirmed.
     pub fn changed(&mut self, kind: ItemKind, id: &str, on: bool) {
         let state = State { on, changed: Some(Instant::now()) };
