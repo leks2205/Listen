@@ -8,9 +8,64 @@
 //!
 //! Request builders are separate from sending, so tests can check them without an account.
 
+use listen_source::ItemKind;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 use ytmapi_rs::common::{ArtistChannelID, LikeStatus, PlaylistID, YoutubeID};
 use ytmapi_rs::query::{RatePlaylistQuery, SubscribeArtistQuery, UnsubscribeArtistsQuery};
+
+/// What is liked, saved or followed, as far as Listen has seen it. Search hits, radios and album or
+/// artist cards don't say it, and a page read minutes ago may be out of date, so every item built takes
+/// its state from here.
+#[derive(Default)]
+pub(crate) struct Known(HashMap<ItemKind, HashMap<String, State>>);
+
+struct State {
+    on: bool,
+    /// When Listen changed it.
+    changed: Option<Instant>,
+}
+
+impl State {
+    /// Listen just changed it: YouTube Music shows that with a delay, its pages may still say the opposite.
+    fn settling(&self) -> bool {
+        self.changed.is_some_and(|at| at.elapsed() < crate::EDIT_SETTLE)
+    }
+}
+
+impl Known {
+    /// The state of an item on a page that says `seen` (`None`: nothing). An unknown item counts as not
+    /// liked.
+    pub fn state(&mut self, kind: ItemKind, id: &str, seen: Option<bool>) -> bool {
+        let items = self.0.entry(kind).or_default();
+        match (items.get(id), seen) {
+            (Some(state), None) => state.on,
+            (Some(state), Some(_)) if state.settling() => state.on,
+            (_, Some(on)) => {
+                items.insert(id.to_string(), State { on, changed: None });
+                on
+            }
+            (None, None) => false,
+        }
+    }
+
+    /// Listen changed it, and YouTube Music confirmed.
+    pub fn changed(&mut self, kind: ItemKind, id: &str, on: bool) {
+        let state = State { on, changed: Some(Instant::now()) };
+        self.0.entry(kind).or_default().insert(id.to_string(), state);
+    }
+
+    /// `listed` is everything of `kind` that is on: what isn't in it was taken out elsewhere. An empty
+    /// list says nothing (YouTube Music sometimes answers with an unreadable page).
+    pub fn all_on<'a>(&mut self, kind: ItemKind, listed: impl Iterator<Item = &'a str>) {
+        let listed: HashSet<&str> = listed.collect();
+        if !listed.is_empty() {
+            let items = self.0.entry(kind).or_default();
+            items.retain(|id, state| !state.on || state.settling() || listed.contains(id.as_str()));
+        }
+    }
+}
 
 /// Saves (`true`) or removes (`false`) the album behind `audio_playlist_id`.
 pub fn album_library(audio_playlist_id: &str, saved: bool) -> RatePlaylistQuery<'static> {
@@ -55,6 +110,31 @@ mod tests {
     use super::*;
     use serde_json::json;
     use ytmapi_rs::query::PostQuery;
+
+    #[test]
+    fn what_was_just_changed_wins_over_a_late_page() {
+        let mut known = Known::default();
+        assert!(!known.state(ItemKind::Song, "a", None));
+        assert!(known.state(ItemKind::Song, "a", Some(true)));
+        assert!(known.state(ItemKind::Song, "a", None));
+        assert!(!known.state(ItemKind::Album, "a", None), "a song's state is not an album's");
+        // Unliked in Listen: pages and lists that still show the like don't bring it back.
+        known.changed(ItemKind::Song, "a", false);
+        assert!(!known.state(ItemKind::Song, "a", Some(true)));
+        known.changed(ItemKind::Song, "b", true);
+        known.all_on(ItemKind::Song, ["c"].into_iter());
+        assert!(known.state(ItemKind::Song, "b", Some(false)));
+        // Later the pages count again, and what a complete list no longer has is not liked.
+        for state in known.0.get_mut(&ItemKind::Song).unwrap().values_mut() {
+            state.changed = None;
+        }
+        assert!(known.state(ItemKind::Song, "a", Some(true)));
+        known.all_on(ItemKind::Song, [].into_iter());
+        assert!(known.state(ItemKind::Song, "a", None));
+        known.all_on(ItemKind::Song, ["b"].into_iter());
+        assert!(!known.state(ItemKind::Song, "a", None));
+        assert!(known.state(ItemKind::Song, "b", None));
+    }
 
     #[test]
     fn saving_an_album_likes_its_audio_playlist() {

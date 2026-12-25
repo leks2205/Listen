@@ -112,6 +112,8 @@ pub struct YouTubeMusic {
     /// related artists all come from the same response. It also holds `subscribed` (the
     /// user's state), so subscribing and unsubscribing forget it.
     artist_page: std::sync::Mutex<Option<(String, std::time::Instant, std::sync::Arc<artist::ArtistData>)>>,
+    /// What is liked, saved and followed (see [`favorites::Known`]).
+    known: std::sync::Mutex<favorites::Known>,
     /// The answers of a unit test, which never reaches YouTube.
     #[cfg(test)]
     fake: std::sync::Mutex<std::collections::VecDeque<Result<String>>>,
@@ -359,6 +361,7 @@ impl YouTubeMusic {
             playlist_items: std::sync::Mutex::default(),
             loads: std::sync::atomic::AtomicU64::new(0),
             artist_page: std::sync::Mutex::default(),
+            known: std::sync::Mutex::default(),
             #[cfg(test)]
             fake: std::sync::Mutex::default(),
             guest,
@@ -442,6 +445,10 @@ impl YouTubeMusic {
         Err(format!("could not fetch the audio: {last_err}"))
     }
 
+    fn known(&self) -> std::sync::MutexGuard<'_, favorites::Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     // One argument per field that ytmapi-rs's various song structs share.
     #[allow(clippy::too_many_arguments)]
     fn song(
@@ -477,7 +484,11 @@ impl YouTubeMusic {
             sample_rate: None,
             bit_depth: None,
             bpm: None,
-            favorite: matches!(like, Some(LikeStatus::Liked)),
+            favorite: self.known().state(
+                ItemKind::Song,
+                video_id.get_raw(),
+                like.map(|l| matches!(l, LikeStatus::Liked)),
+            ),
             rating: None,
             play_count: None,
             gain: GainInfo::default(),
@@ -549,6 +560,7 @@ impl YouTubeMusic {
     fn radio_song(&self, e: library::RadioEntry) -> Song {
         let artists: Vec<ArtistRef> =
             e.artists.into_iter().map(|(name, id)| ArtistRef { id, name }).collect();
+        let favorite = self.known().state(ItemKind::Song, &e.video_id, None);
         Song {
             mbz: Default::default(),
             extra: Default::default(),
@@ -571,7 +583,7 @@ impl YouTubeMusic {
             sample_rate: None,
             bit_depth: None,
             bpm: None,
-            favorite: false,
+            favorite,
             rating: None,
             play_count: None,
             gain: GainInfo::default(),
@@ -634,10 +646,11 @@ impl YouTubeMusic {
             if let home::Item::Album { id, title, artists, year, thumbs } = item {
                 let artists = artists.into_iter().map(|n| ArtistRef { id: n.id, name: n.name }).collect();
                 let mut album = self.album_stub(&id, &title, artists, &year, &thumbs);
-                album.favorite = true;
+                album.favorite = self.known().state(ItemKind::Album, &id, Some(true));
                 items.push(album);
             }
         }
+        self.known().all_on(ItemKind::Album, items.iter().map(|a| a.id.as_str()));
         drop(cache);
         *self.albums.lock().await = Some(Cached { at: Instant::now(), items: items.clone() });
         Ok(items)
@@ -716,7 +729,7 @@ impl YouTubeMusic {
             genres: vec![],
             song_count: None,
             duration: Duration::ZERO,
-            favorite: false,
+            favorite: self.known().state(ItemKind::Album, id, None),
             rating: None,
             play_count: None,
             songs: vec![],
@@ -874,7 +887,7 @@ impl MusicSource for YouTubeMusic {
             })
             .collect();
         let mut album = self.album_stub(id, &a.title, artists, &a.year, &a.thumbnails);
-        album.favorite = saved;
+        album.favorite = self.known().state(ItemKind::Album, id, Some(saved));
         album.duration = songs.iter().map(|s| s.duration).sum();
         album.song_count = Some(songs.len() as u32);
         album.release_type = Some(format!("{:?}", a.category));
@@ -905,6 +918,7 @@ impl MusicSource for YouTubeMusic {
                 _ => break,
             }
         }
+        self.known().all_on(ItemKind::Artist, found.iter().map(|a| a.id.as_str()));
         // Without page types (a layout change) keep everything rather than nothing.
         if found.iter().any(|a| a.artist) {
             found.retain(|a| a.artist);
@@ -912,6 +926,7 @@ impl MusicSource for YouTubeMusic {
         let mut all: Vec<Artist> = found
             .into_iter()
             .map(|a| Artist {
+                favorite: self.known().state(ItemKind::Artist, &a.id, Some(true)),
                 id: a.id,
                 server_id: self.server_id.clone(),
                 source: SourceKind::YouTubeMusic,
@@ -919,7 +934,6 @@ impl MusicSource for YouTubeMusic {
                 image: thumb(&a.thumbs),
                 album_count: None,
                 song_count: None,
-                favorite: true,
                 rating: None,
                 biography: None,
                 similar: vec![],
@@ -959,7 +973,7 @@ impl MusicSource for YouTubeMusic {
             image: thumb(&a.thumbnails),
             album_count: Some(a.albums.len() as u32).filter(|n| *n > 0),
             song_count: None,
-            favorite: a.subscribed,
+            favorite: self.known().state(ItemKind::Artist, id, Some(a.subscribed)),
             rating: None,
             biography: a.description.clone(),
             similar: a.related.iter().map(|s| ArtistRef { id: s.id.clone(), name: s.name.clone() }).collect(),
@@ -983,6 +997,7 @@ impl MusicSource for YouTubeMusic {
             similar_artists: related
                 .into_iter()
                 .map(|(r, id)| Artist {
+                    favorite: self.known().state(ItemKind::Artist, &id, None),
                     id,
                     server_id: self.server_id.clone(),
                     source: SourceKind::YouTubeMusic,
@@ -990,7 +1005,6 @@ impl MusicSource for YouTubeMusic {
                     image: None,
                     album_count: None,
                     song_count: None,
-                    favorite: false,
                     biography: None,
                     similar: vec![],
                     rating: None,
@@ -1174,7 +1188,7 @@ impl MusicSource for YouTubeMusic {
                     image: thumb(&a.thumbnails),
                     album_count: None,
                     song_count: None,
-                    favorite: false,
+                    favorite: self.known().state(ItemKind::Artist, a.browse_id.get_raw(), None),
                     rating: None,
                     biography: None,
                     similar: vec![],
@@ -1233,6 +1247,7 @@ impl MusicSource for YouTubeMusic {
             return Ok(songs);
         }
         let songs = self.browse_songs(&browse_id).await?;
+        self.note_liked_music(&browse_id, &songs);
         if self.cacheable(&browse_id) {
             self.playlist_cache
                 .lock()
@@ -1268,6 +1283,7 @@ impl MusicSource for YouTubeMusic {
         if next.is_none() && partial.get(&browse_id).is_some_and(|(of, _)| *of == load) {
             // Complete: later opens (and Tracks/Favorites for Liked Music) use the cache.
             let (_, all) = partial.remove(&browse_id).unwrap_or_default();
+            self.note_liked_music(&browse_id, &all);
             if self.cacheable(&browse_id) {
                 self.playlist_cache.lock().await.insert(browse_id, Cached { at: Instant::now(), items: all });
             }
@@ -1514,6 +1530,7 @@ impl MusicSource for YouTubeMusic {
         *self.songs.lock().await = None;
         for id in song_ids {
             self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
+            self.known().changed(ItemKind::Song, id, favorite);
         }
         Ok(())
     }
@@ -1528,6 +1545,7 @@ impl MusicSource for YouTubeMusic {
         *self.songs.lock().await = None;
         for id in song_ids {
             self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
+            self.known().changed(ItemKind::Song, id, false);
         }
         Ok(())
     }
@@ -1548,8 +1566,9 @@ impl MusicSource for YouTubeMusic {
                         .as_ref()
                         .ok_or_else(|| SourceError::Other("this album has no library playlist".into()))?;
                     self.query(&favorites::album_library(playlist.get_raw(), favorite)).await?;
+                    self.known().changed(ItemKind::Album, id, favorite);
+                    *self.albums.lock().await = None;
                 }
-                *self.albums.lock().await = None;
                 Ok(())
             }
             ItemKind::Artist => {
@@ -1557,9 +1576,11 @@ impl MusicSource for YouTubeMusic {
                     if favorite {
                         for id in ids {
                             self.query(&favorites::subscribe(id)).await?;
+                            self.known().changed(ItemKind::Artist, id, true);
                         }
                     } else {
                         self.query(&favorites::unsubscribe(ids)).await?;
+                        ids.iter().for_each(|id| self.known().changed(ItemKind::Artist, id, false));
                     }
                     Ok(())
                 }
@@ -1701,7 +1722,7 @@ impl MusicSource for YouTubeMusic {
 
 impl YouTubeMusic {
     /// A song row as a [`Song`]. `favorite` comes from the row's like button; rows without one
-    /// (tiles) leave it false, and [`mark_liked_music`] marks every song of Liked Music.
+    /// (tiles) take what is known, and [`mark_liked_music`] marks every song of Liked Music.
     fn item_song(&self, item: home::Item) -> Option<Song> {
         let home::Item::Song { video_id, title, artists, album, thumbs, duration, liked, .. } = item else {
             return None;
@@ -1897,6 +1918,11 @@ impl YouTubeMusic {
         }
         let mut songs: Vec<Song> = page.into_iter().filter_map(|i| self.item_song(i)).collect();
         mark_liked_music(browse_id, &mut songs);
+        if browse_id == LIKED_PLAYLIST {
+            // A song unliked in Listen can still be listed for a while.
+            let mut known = self.known();
+            songs.iter_mut().for_each(|s| s.favorite = known.state(ItemKind::Song, &s.id, Some(true)));
+        }
         Ok((songs, next))
     }
 
@@ -1909,9 +1935,20 @@ impl YouTubeMusic {
             .is_none_or(|at| at.elapsed() > EDIT_SETTLE)
     }
 
+    /// A playlist read before, with the likes as they are now.
     async fn cached_playlist(&self, browse_id: &str) -> Option<Vec<Song>> {
         let cache = self.playlist_cache.lock().await;
-        cache.get(browse_id).filter(|c| c.at.elapsed() < LIBRARY_TTL).map(|c| c.items.clone())
+        let mut songs = cache.get(browse_id).filter(|c| c.at.elapsed() < LIBRARY_TTL)?.items.clone();
+        let mut known = self.known();
+        songs.iter_mut().for_each(|s| s.favorite = known.state(ItemKind::Song, &s.id, None));
+        Some(songs)
+    }
+
+    /// `songs` is the whole list `browse_id`: for Liked Music that is every liked song.
+    fn note_liked_music(&self, browse_id: &str, songs: &[Song]) {
+        if browse_id == LIKED_PLAYLIST {
+            self.known().all_on(ItemKind::Song, songs.iter().map(|s| s.id.as_str()));
+        }
     }
 
     async fn forget_playlist(&self, browse_id: &str) {
@@ -2132,7 +2169,8 @@ mod tests {
 
     /// The answer to a change of what is followed or saved.
     const DONE: &str = r#"{"actions":[{"addToToastAction":{"item":{"notificationTextRenderer":
-        {"successResponseText":{"runs":[{"text":"Done"}]}}}}}]}"#;
+        {"successResponseText":{"runs":[{"text":"Done"}]}}}}},
+        {"updateSubscribeButtonAction":{"subscribed":false}}]}"#;
 
     fn left(yt: &YouTubeMusic) -> usize {
         yt.fake.lock().unwrap().len()
@@ -2255,6 +2293,75 @@ mod tests {
         answers(&yt, &[page(true, &["b", "d"], None), done]);
         assert!(yt.remove_playlist_entries("PL1", &[row(0, "x"), row(9, "q")]).await.is_err());
         assert_eq!((entries(&yt).len(), left(&yt)), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn a_like_shows_in_a_playlist_read_before() {
+        let (yt, _) = account(&[]);
+        let favorites = async || -> Vec<bool> {
+            yt.playlist_songs("PL1").await.unwrap().into_iter().map(|s| s.favorite).collect()
+        };
+        answers(&yt, &[page(true, &["a", "b"], None), "{}".into()]);
+        assert_eq!(favorites().await, [false, false]);
+        yt.set_favorite(&["b".into()], true).await.unwrap();
+        assert_eq!(favorites().await, [false, true]);
+        // Refused: the playlist keeps showing what YouTube has.
+        answers(&yt, &[r#"{"error":{"code":400,"message":"no"}}"#.into(), "{}".into()]);
+        assert!(yt.set_favorite(&["a".into()], true).await.is_err());
+        assert_eq!(favorites().await, [false, true]);
+        yt.set_disliked(&["b".into()], true).await.unwrap();
+        assert_eq!((favorites().await, left(&yt)), (vec![false, false], 0));
+    }
+
+    #[tokio::test]
+    async fn songs_and_albums_on_the_home_page_show_what_is_known_of_them() {
+        // Neither the song tile "vid1" nor the album "MPREb_y" of the home feed says whether it is liked.
+        let home = include_str!("../tests/fixtures/home.json").to_string();
+        let (yt, _) = account(&[]);
+        let shown = async || {
+            answers(&yt, &[home.clone(), "{}".into()]);
+            let shelves = yt.home().await.unwrap();
+            let songs = shelves.iter().flat_map(|s| &s.songs).find(|s| s.id == "vid1").unwrap().favorite;
+            (songs, shelves.iter().flat_map(|s| &s.albums).find(|a| a.id == "MPREb_y").unwrap().favorite)
+        };
+        assert_eq!(shown().await, (false, false));
+        let album = |id: &str| {
+            serde_json::json!({"musicTwoRowItemRenderer": {
+                "title": {"runs": [{"text": "Album"}]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": id, "browseEndpointContextSupportedConfigs":
+                    {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}},
+            }})
+        };
+        let grid = |ids: &[&str]| {
+            let items: Vec<_> = ids.iter().map(|id| album(id)).collect();
+            serde_json::json!({"gridRenderer": {"items": items}}).to_string()
+        };
+        answers(&yt, &[page(true, &["vid1", "vid2"], None), grid(&["MPREb_y", "MPREb_z"])]);
+        yt.playlist_songs("LM").await.unwrap();
+        yt.library_albums().await.unwrap();
+        assert_eq!(shown().await, (true, true));
+        // Taken out on another device: Refresh reads the lists again.
+        yt.refresh().await;
+        answers(&yt, &[page(true, &["vid2"], None), grid(&["MPREb_z"])]);
+        yt.playlist_page("LM", None).await.unwrap();
+        yt.library_albums().await.unwrap();
+        assert_eq!((shown().await, left(&yt)), ((false, false), 0));
+    }
+
+    #[tokio::test]
+    async fn a_followed_artist_is_followed_everywhere() {
+        let (yt, _) = account(&[DONE, DONE]);
+        let page = std::sync::Arc::new(artist::ArtistData {
+            related: vec![home::Named { id: Some("UC2".into()), name: "B".into() }],
+            ..Default::default()
+        });
+        *yt.artist_page.lock().unwrap() = Some(("UC1".into(), std::time::Instant::now(), page.clone()));
+        assert!(!yt.artist_info("UC1").await.unwrap().similar_artists[0].favorite);
+        yt.set_favorite_items(ItemKind::Artist, &["UC2".into()], true).await.unwrap();
+        *yt.artist_page.lock().unwrap() = Some(("UC1".into(), std::time::Instant::now(), page));
+        assert!(yt.artist_info("UC1").await.unwrap().similar_artists[0].favorite);
+        yt.set_favorite_items(ItemKind::Artist, &["UC2".into()], false).await.unwrap();
+        assert!(!yt.known().state(ItemKind::Artist, "UC2", None));
     }
 
     #[tokio::test]
