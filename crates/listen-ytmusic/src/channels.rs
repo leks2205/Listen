@@ -102,7 +102,10 @@ async fn raw(token: CookieToken, path: &'static str, body: Map<String, Value>) -
         .with_auth_token(token)
         .build()
         .map_err(|e| e.to_string())?;
-    let text = yt.raw_json_query::<RawQuery>(&RawQuery { path, body }).await.map_err(|e| e.to_string())?;
+    let text = yt
+        .raw_json_query::<RawQuery>(&RawQuery { path, body })
+        .await
+        .map_err(|e| crate::without_url(&e.to_string()))?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 

@@ -27,6 +27,12 @@ impl RawPost {
         };
         RawPost { path, body, continuation: None }
     }
+
+    /// Whether the request only reads: only such a request may be repeated when no answer came back. A
+    /// change may have been made all the same, and a second one would make it twice.
+    pub fn only_reads(&self) -> bool {
+        matches!(self.path, "browse" | "next" | "playlist/get_add_to_playlist")
+    }
 }
 
 impl ParseFrom<RawPost> for Unparsed {

@@ -97,6 +97,35 @@ pub enum SourceError {
     Other(String),
 }
 
+/// The text of a failed request for [`SourceError::Network`]: what failed, and why ("error sending request:
+/// Connection refused"). HTTP clients say the reason only in the innermost cause. Never an address: the
+/// caller removes it from `e` itself (reqwest's `without_url`), a cause that names one is left out.
+pub fn error_text(e: &dyn std::error::Error) -> String {
+    let text = e.to_string();
+    let Some(cause) = std::iter::successors(e.source(), |e| e.source()).last() else { return text };
+    let cause = match cause.downcast_ref::<std::io::Error>() {
+        // The same words on every system and in every language of it.
+        Some(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => "Connection refused".to_string(),
+        _ => cause.to_string(),
+    };
+    // A certificate for another address is told with both addresses.
+    let cause = cause.split(" for name ").next().unwrap_or_default();
+    let cause = cause.split(" (os error ").next().unwrap_or_default();
+    if cause.is_empty() || cause.contains("://") || text.contains(cause) {
+        return text;
+    }
+    format!("{text}: {cause}")
+}
+
+/// Whether a redirect from `from` to `to` (URLs) leaves the encryption: the password or token of a request
+/// would go on readable, so the clients of the servers don't follow it ([`LEAVES_HTTPS`]).
+pub fn leaves_https(from: &str, to: &str) -> bool {
+    from.starts_with("https:") && !to.starts_with("https:")
+}
+
+/// Why a redirect is not followed ([`leaves_https`]).
+pub const LEAVES_HTTPS: &str = "the server sends on from https to http";
+
 pub type Result<T> = std::result::Result<T, SourceError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -516,6 +545,87 @@ pub fn reorder_moves(order: &[usize]) -> Vec<(usize, usize)> {
     moves
 }
 
+/// A playlist as the user sees it, for an edit of it ([`MusicSource::remove_playlist_entries`]): the view may
+/// be older than the playlist, and only all of its songs tell which entry was meant when a song is in it
+/// more than once.
+///
+/// The app doesn't start a second edit of a row while its removal is under way: until the row is gone from the
+/// view, the same row could stand for the next copy of the song.
+#[derive(Debug, Clone, Copy)]
+pub struct PlaylistView<'a> {
+    /// The ids of all its songs, in the playlist's order (not a sorted or filtered one).
+    pub songs: &'a [String],
+    /// `None` only when these are all of them. While the playlist still loads, and after a page that failed
+    /// to load, the cursor of the next page ([`MusicSource::playlist_page`]).
+    pub more: Option<&'a str>,
+}
+
+impl<'a> PlaylistView<'a> {
+    /// The view of a playlist that is loaded to its end, and of no other: a missing row could be the copy that
+    /// tells which entry is meant.
+    pub fn whole(songs: &'a [String]) -> Self {
+        Self { songs, more: None }
+    }
+}
+
+/// Where the entries at `indices` of the view `seen` are in the playlist as it is now (`now`: its song ids),
+/// in the order of `indices`. While the playlist starts like the view they are where they were. Else each is
+/// the same copy of its song, counted from the start, as long as there are as many copies as in the view.
+/// `None` when that can't be told: a copy was removed or added, or the view isn't loaded to its end (rows the
+/// user doesn't see yet could be further copies). Nothing is guessed.
+pub fn locate_entries(now: &[&str], seen: PlaylistView<'_>, indices: &[usize]) -> Option<Vec<usize>> {
+    fn copies(list: &[&str], song: &str) -> Vec<usize> {
+        list.iter().enumerate().filter(|(_, s)| **s == song).map(|(i, _)| i).collect()
+    }
+    let songs: Vec<&str> = seen.songs.iter().map(String::as_str).collect();
+    if seen.more.is_some() || indices.iter().any(|i| *i >= songs.len()) {
+        return None;
+    }
+    if now.starts_with(&songs) {
+        return Some(indices.to_vec());
+    }
+    let locate = |i: &usize| {
+        let (then, now) = (copies(&songs, songs[*i]), copies(now, songs[*i]));
+        let copy = then.iter().position(|at| at == i)?;
+        (then.len() == now.len()).then(|| now[copy])
+    };
+    indices.iter().map(locate).collect()
+}
+
+/// The place of an entry at `from` that is put beside the one at `other`: before it, or `after` it.
+pub fn place_beside(from: usize, other: usize, after: bool) -> usize {
+    other - usize::from(from < other) + usize::from(after)
+}
+
+/// The move of the entry at `from` of the view `seen` to its row `to`, in the playlist as it is now, as
+/// (from, to): it goes before (moving up) or after (moving down) the entry the user saw at `to`. `None` when
+/// one of the two can't be told ([`locate_entries`]).
+pub fn locate_move(now: &[&str], seen: PlaylistView<'_>, from: usize, to: usize) -> Option<(usize, usize)> {
+    let at = locate_entries(now, seen, &[from, to])?;
+    Some((at[0], place_beside(at[0], at[1], to > from)))
+}
+
+/// `order` (`order[i]`: the row of the view `seen` that goes to position `i`) for the playlist as it is now, as
+/// [`MusicSource::set_playlist_order`] takes it. `None` when the playlist has other songs than the view.
+pub fn locate_order(now: &[&str], seen: PlaylistView<'_>, order: &[usize]) -> Option<Vec<usize>> {
+    let fits = now.len() == seen.songs.len() && order.len() == now.len() && is_permutation(order);
+    locate_entries(now, seen, order).filter(|_| fits)
+}
+
+/// The text of [`playlist_changed`], a key for the apps' translations.
+pub const PLAYLIST_CHANGED: &str = "the playlist changed on the server; open it again";
+
+/// The error for a playlist edit that no longer fits the playlist (another device changed it), or whose
+/// view still loads and can't be compared with it. The app reads the playlist again.
+pub fn playlist_changed() -> SourceError {
+    SourceError::Other(PLAYLIST_CHANGED.into())
+}
+
+/// Whether `e` is [`playlist_changed`].
+pub fn is_playlist_changed(e: &SourceError) -> bool {
+    matches!(e, SourceError::Other(text) if text == PLAYLIST_CHANGED)
+}
+
 /// A Navidrome smart playlist as the editor saves and loads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SmartPlaylistDef {
@@ -693,6 +803,22 @@ pub trait MusicSource: Send + Sync {
         let _ = (id, indices);
         Err(SourceError::Unsupported)
     }
+    /// Removes the entries at `indices` (each at most once) of the view the user chose them in. That view may
+    /// be old, so the playlist is looked at again and [`locate_entries`] says where the entries are now; when
+    /// that can't be told nothing is removed ([`playlist_changed`]). Answers the positions that were removed,
+    /// in the order of `indices`: when they differ from these, the caller's view is out of date.
+    async fn remove_playlist_entries(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        indices: &[usize],
+    ) -> Result<Vec<usize>> {
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let at = locate_entries(&now, seen, indices).ok_or_else(playlist_changed)?;
+        self.remove_from_playlist(id, &at).await?;
+        Ok(at)
+    }
     /// The rules of a smart playlist (`Ok(None)`: a plain playlist). Navidrome only.
     async fn smart_playlist(&self, id: &str) -> Result<Option<SmartPlaylistDef>> {
         let _ = id;
@@ -833,6 +959,38 @@ pub trait MusicSource: Send + Sync {
     async fn move_in_playlist(&self, id: &str, from: usize, to: usize) -> Result<()> {
         let _ = (id, from, to);
         Err(SourceError::Unsupported)
+    }
+
+    /// Moves the entry at `from` of the view the user looks at to its row `to`. The view may be old: see
+    /// [`locate_move`]; when the place can't be told nothing moves ([`playlist_changed`]). Answers (from, to)
+    /// as it was done: when they differ from the given ones, the caller's view is out of date.
+    async fn move_playlist_entry(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize)> {
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let (from, to) = locate_move(&now, seen, from, to).ok_or_else(playlist_changed)?;
+        if from != to {
+            self.move_in_playlist(id, from, to).await?;
+        }
+        Ok((from, to))
+    }
+    /// Saves a new order of the view the user sorted (`order[i]`: the row of the view that goes to position
+    /// `i`). A playlist that has other songs by now is left alone ([`playlist_changed`]).
+    async fn set_playlist_entries_order(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        order: &[usize],
+    ) -> Result<()> {
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let order = locate_order(&now, seen, order).ok_or_else(playlist_changed)?;
+        self.set_playlist_order(id, &order).await
     }
 
     // User data
@@ -1075,6 +1233,7 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<String>>,
         similar: Option<SimilarFn>,
+        playlist: Vec<Song>,
     }
 
     type SimilarFn = fn(&Song) -> Result<Vec<Song>>;
@@ -1138,7 +1297,11 @@ mod tests {
             Ok(vec![])
         }
         async fn playlist_songs(&self, _: &str) -> Result<Vec<Song>> {
-            Ok(vec![])
+            Ok(self.playlist.clone())
+        }
+        async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("remove {id} {indices:?}"));
+            Ok(())
         }
         async fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<()> {
             self.calls.lock().unwrap().push(format!("favorite {ids:?} {favorite}"));
@@ -1255,6 +1418,221 @@ mod tests {
         assert!(f.calls.lock().unwrap().is_empty(), "nothing moved");
         f.set_playlist_order("p", &[1, 0]).await.unwrap();
         assert_eq!(*f.calls.lock().unwrap(), vec!["move p 1 0"]);
+    }
+
+    fn ids(songs: &[&str]) -> Vec<String> {
+        songs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An error with a cause.
+    #[derive(Debug, thiserror::Error)]
+    #[error("{0}")]
+    struct Outer(&'static str, #[source] Box<dyn std::error::Error + Send + Sync>);
+
+    #[test]
+    fn a_network_error_says_why_and_never_where() {
+        let text = |cause: Box<dyn std::error::Error + Send + Sync>| {
+            error_text(&Outer("error sending request", Box::new(Outer("client error (Connect)", cause))))
+        };
+        let io = |kind, text: &str| Box::new(std::io::Error::new(kind, text.to_string()));
+        use std::io::ErrorKind::{ConnectionRefused, InvalidData};
+        // Windows says it in its own words and language.
+        assert_eq!(
+            text(io(ConnectionRefused, "No connection could be made")),
+            "error sending request: Connection refused"
+        );
+        assert_eq!(
+            text("Network is unreachable (os error 101)".into()),
+            "error sending request: Network is unreachable"
+        );
+        assert_eq!(
+            text(io(InvalidData, "invalid peer certificate: UnknownIssuer")),
+            "error sending request: invalid peer certificate: UnknownIssuer"
+        );
+        let other_name = "invalid peer certificate: certificate not valid for name \"music.example.com\"; \
+                          certificate is only valid for DnsName(\"nas.example.com\")";
+        assert_eq!(
+            text(io(InvalidData, other_name)),
+            "error sending request: invalid peer certificate: certificate not valid"
+        );
+        // A cause with an address, one that says the same again, and none.
+        assert_eq!(text("no route to http://music.example.com/x?p=1".into()), "error sending request");
+        assert_eq!(text("error sending request".into()), "error sending request");
+        assert_eq!(error_text(&std::fmt::Error), std::fmt::Error.to_string());
+    }
+
+    #[test]
+    fn only_a_redirect_that_leaves_https_is_refused() {
+        let (http, https) = ("http://music.example.com/a", "https://music.example.com/b");
+        assert!(leaves_https(https, http));
+        assert!(!leaves_https(http, https) && !leaves_https(http, http) && !leaves_https(https, https));
+    }
+
+    #[test]
+    fn a_playlist_entry_is_found_where_it_is_now() {
+        let at = |now: &[&str], seen: &[&str], i: &[usize]| {
+            locate_entries(now, PlaylistView::whole(&ids(seen)), i)
+        };
+        assert_eq!(at(&["a", "b", "c"], &["a", "b", "c"], &[2, 1]), Some(vec![2, 1]));
+        // Another device removed "a", or added "x" on top: the songs the user chose moved.
+        assert_eq!(at(&["b", "c", "d"], &["a", "b", "c", "d"], &[1, 3]), Some(vec![0, 2]));
+        assert_eq!(at(&["x", "a", "b"], &["a", "b"], &[1]), Some(vec![2]));
+        // The song is gone, or the row was never there.
+        assert_eq!(at(&["b", "c"], &["a", "b", "c"], &[0]), None);
+        assert_eq!(at(&["a"], &["a"], &[1]), None);
+        assert_eq!(at(&[], &["a"], &[0]), None);
+        assert_eq!(at(&["a"], &["b"], &[]), Some(vec![]));
+    }
+
+    #[test]
+    fn a_copy_of_a_song_is_never_taken_for_another() {
+        let at = |now: &[&str], seen: &[&str], i: &[usize]| {
+            locate_entries(now, PlaylistView::whole(&ids(seen)), i)
+        };
+        // One copy is gone already (another device, or an own removal whose answer was lost).
+        assert_eq!(at(&["b", "a"], &["a", "b", "a"], &[0]), None);
+        assert_eq!(at(&["b", "a"], &["a", "b", "a"], &[0, 2]), None);
+        // Songs before it are gone: the first copy, although the second is now where the first was.
+        assert_eq!(at(&["a", "b", "a"], &["x", "y", "a", "b", "a"], &[2]), Some(vec![0]));
+        assert_eq!(at(&["a", "b", "a"], &["x", "y", "a", "b", "a"], &[4, 2]), Some(vec![2, 0]));
+        // A song on top: the second copy stays the second.
+        assert_eq!(at(&["z", "a", "b", "a"], &["a", "b", "a"], &[2]), Some(vec![3]));
+        // Another copy on top: it can't be told which one is meant. At the end it can.
+        assert_eq!(at(&["a", "a", "b"], &["a", "b"], &[0]), None);
+        assert_eq!(at(&["a", "b", "a"], &["a", "b"], &[0]), Some(vec![0]));
+        // A view that still loads: "a" could be a copy the user doesn't see yet.
+        let seen = ids(&["a", "b"]);
+        let part = PlaylistView { songs: &seen, more: Some("next") };
+        assert_eq!(locate_entries(&["b", "a"], part, &[0]), None);
+    }
+
+    /// Small random playlists with many copies, changed at random elsewhere: what is found is the entry the
+    /// user chose, never another copy.
+    #[test]
+    fn a_chosen_entry_is_found_or_refused_for_any_change() {
+        let mut seed = 1u64;
+        let mut dice = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let (mut found, mut refused) = (0, 0);
+        for _ in 0..50_000 {
+            // (song, which entry it is).
+            let then: Vec<(&str, usize)> = (0..1 + dice(6)).map(|i| (["a", "b", "c"][dice(3)], i)).collect();
+            let mut chosen: Vec<usize> = (0..then.len()).filter(|_| dice(3) == 0).collect();
+            if dice(2) == 0 {
+                chosen.reverse();
+            }
+            let (mut now, mut copied) = (then.clone(), false);
+            for _ in 0..dice(4) {
+                match dice(3) {
+                    0 if !now.is_empty() => drop(now.remove(dice(now.len()))),
+                    1 => now.insert(dice(now.len() + 1), ("x", 99)),
+                    2 if dice(3) == 0 => {
+                        copied = true;
+                        now.insert(dice(now.len() + 1), (["a", "b", "c"][dice(3)], 99));
+                    }
+                    _ => {}
+                }
+            }
+            let seen: Vec<String> = then.iter().map(|(song, _)| song.to_string()).collect();
+            let songs: Vec<&str> = now.iter().map(|(song, _)| *song).collect();
+            let count = |list: &[(&str, usize)], song: &str| list.iter().filter(|e| e.0 == song).count();
+            match locate_entries(&songs, PlaylistView::whole(&seen), &chosen) {
+                Some(at) => {
+                    found += 1;
+                    let hit: Vec<(&str, usize)> = at.iter().map(|i| now[*i]).collect();
+                    let wanted: Vec<(&str, usize)> = chosen.iter().map(|i| then[*i]).collect();
+                    if copied {
+                        // A copy put in where one was taken out can't be told from it; no copy is lost.
+                        let song = |list: &[(&str, usize)]| list.iter().map(|e| e.0.to_string()).collect();
+                        let (hit, wanted): (Vec<String>, Vec<String>) = (song(&hit), song(&wanted));
+                        assert_eq!(hit, wanted, "{then:?} {now:?}");
+                        assert!(chosen.iter().all(|i| count(&now, then[*i].0) >= count(&then, then[*i].0)));
+                    } else {
+                        assert_eq!(hit, wanted, "{then:?} {now:?}");
+                    }
+                }
+                None => {
+                    refused += 1;
+                    let changed = |i: &usize| count(&now, then[*i].0) != count(&then, then[*i].0);
+                    assert!(chosen.iter().any(changed), "refused without a reason: {then:?} {now:?}");
+                }
+            }
+        }
+        assert!(found > 10_000 && refused > 1_000, "{found} {refused}");
+    }
+
+    #[tokio::test]
+    async fn removing_entries_from_a_changed_playlist_never_takes_another_song() {
+        // The user saw a, b, c, d; another device removed "a" since.
+        let f = Fake { playlist: songs(&["b", "c", "d"]), ..Fake::default() };
+        let seen = ids(&["a", "b", "c", "d"]);
+        let seen = PlaylistView::whole(&seen);
+        assert_eq!(f.remove_playlist_entries("p", seen, &[2]).await.unwrap(), [1]);
+        assert_eq!(*f.calls.lock().unwrap(), vec!["remove p [1]"]);
+        // A song that is gone: an error, and nothing else is removed in its place.
+        let gone = f.remove_playlist_entries("p", seen, &[0, 1]).await.unwrap_err();
+        assert!(is_playlist_changed(&gone) && gone.to_string() == PLAYLIST_CHANGED);
+        assert!(!is_playlist_changed(&SourceError::Other("something else".into())));
+        assert_eq!(f.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_move_goes_beside_the_row_the_user_saw() {
+        let to = |now: &[&str], seen: &[&str], from, to| {
+            locate_move(now, PlaylistView::whole(&ids(seen)), from, to)
+        };
+        let seen = ["a", "b", "c", "d"];
+        for (from, row) in [(0, 2), (3, 1), (1, 2), (2, 1), (0, 3), (3, 0), (2, 2)] {
+            assert_eq!(to(&seen, &seen, from, row), Some((from, row)));
+        }
+        // "a" is gone: "d" goes before "c", "b" after "d".
+        assert_eq!(to(&["b", "c", "d"], &seen, 3, 2), Some((2, 1)));
+        assert_eq!(to(&["b", "c", "d"], &seen, 1, 3), Some((0, 2)));
+        // The move was done already (its answer was lost): the same again.
+        assert_eq!(to(&["a", "b", "d", "c"], &seen, 3, 2), Some((2, 2)));
+        // The other copy of "a", and one that can't be told.
+        assert_eq!(to(&["x", "a", "b", "a"], &["a", "b", "a"], 2, 1), Some((3, 2)));
+        assert_eq!(to(&["b", "a"], &["a", "b", "a"], 2, 1), None);
+        // The row it should go to is gone.
+        assert_eq!(to(&["b", "c", "d"], &seen, 1, 0), None);
+    }
+
+    #[tokio::test]
+    async fn moving_in_a_changed_playlist_moves_the_chosen_song() {
+        // The user saw a, b, c, d; another device removed "a" since.
+        let f = Fake { playlist: songs(&["b", "c", "d"]), ..Fake::default() };
+        let seen = ids(&["a", "b", "c", "d"]);
+        let seen = PlaylistView::whole(&seen);
+        assert_eq!(f.move_playlist_entry("p", seen, 3, 2).await.unwrap(), (2, 1));
+        assert_eq!(f.move_playlist_entry("p", seen, 1, 3).await.unwrap(), (0, 2));
+        assert_eq!(*f.calls.lock().unwrap(), vec!["move p 2 1", "move p 0 2"]);
+        // The song is gone, or it stays where it is: nothing moves.
+        assert!(f.move_playlist_entry("p", seen, 0, 2).await.is_err());
+        assert_eq!(f.move_playlist_entry("p", seen, 1, 1).await.unwrap(), (0, 0));
+        assert_eq!(f.calls.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn sorting_a_changed_playlist_keeps_the_chosen_order_or_changes_nothing() {
+        // The user saw a, b, c and wants c, a, b; another device swapped "a" and "b" since.
+        let seen = ids(&["a", "b", "c"]);
+        let seen = PlaylistView::whole(&seen);
+        let f = Fake { playlist: songs(&["b", "a", "c"]), ..Fake::default() };
+        f.set_playlist_entries_order("p", seen, &[2, 0, 1]).await.unwrap();
+        assert_eq!(*f.calls.lock().unwrap(), vec!["move p 2 0", "move p 2 1"]);
+        // Another device added or removed a song, or the order is none: nothing changes.
+        for (now, order) in [
+            (&["a", "b", "c", "d"][..], &[2, 0, 1][..]),
+            (&["a", "b"], &[2, 0, 1]),
+            (&["a", "b", "c"], &[2, 0, 0]),
+            (&["a", "b", "c"], &[1, 0]),
+        ] {
+            let f = Fake { playlist: songs(now), ..Fake::default() };
+            assert!(f.set_playlist_entries_order("p", seen, order).await.is_err());
+            assert!(f.calls.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]

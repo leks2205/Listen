@@ -1,7 +1,7 @@
 //! Playlist writes: request parameters (pure) and Navidrome's native cover upload
 //! (`POST /api/playlist/{id}/image`, Navidrome 0.61+).
 
-use super::{Subsonic, Value};
+use super::{ServerKind, Subsonic, Value, net};
 use listen_source::{PlaylistUpdate, Result, SourceError};
 
 /// Parameters of `updatePlaylist` for a metadata change: only the set fields (an empty comment clears it).
@@ -62,6 +62,17 @@ pub fn multipart_image(boundary: &str, image: &[u8], mime: &str) -> Vec<u8> {
     body
 }
 
+/// Whether something in front of Navidrome (a proxy) keeps its own API away: a refusal, or a page that is
+/// not JSON. Anything else (no answer, 5xx, too many logins, an answer that broke off) can be better the
+/// next time.
+fn blocked(e: &SourceError) -> bool {
+    match e {
+        SourceError::Auth(_) | SourceError::Parse(_) => true,
+        SourceError::Server { code, .. } => (400..500).contains(code) && ![408, 429].contains(code),
+        _ => false,
+    }
+}
+
 impl Subsonic {
     /// `POST` (with `image`) or `DELETE` on `/api/playlist/{id}/image`.
     async fn native_image(&self, id: &str, image: Option<(&[u8], &str)>) -> Result<()> {
@@ -88,11 +99,8 @@ impl Subsonic {
                 }
                 None => self.http.delete(url),
             };
-            let resp = req
-                .header("x-nd-authorization", format!("Bearer {token}"))
-                .send()
-                .await
-                .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let resp =
+                req.header("x-nd-authorization", format!("Bearer {token}")).send().await.map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;
@@ -115,6 +123,53 @@ impl Subsonic {
 
     pub(super) async fn delete_image(&self, id: &str) -> Result<()> {
         self.native_image(id, None).await
+    }
+
+    /// `updatePlaylist` removing the entries at `indices`; the caller holds `edit_playlist`.
+    pub(super) async fn remove_songs(&self, id: &str, indices: &[usize]) -> Result<()> {
+        self.call::<Value>("updatePlaylist", "", &remove_params(id, indices)).await.map(|_| ())
+    }
+
+    /// `createPlaylist` with all songs of the playlist `id` in a new order; the caller holds `edit_playlist`.
+    /// Nothing is written while it isn't known which songs are missing.
+    pub(super) async fn replace_songs(&self, id: &str, songs: &[String]) -> Result<()> {
+        let mut songs = songs.to_vec();
+        for (at, song) in self.missing_songs(id, &songs).await? {
+            songs.insert(at.min(songs.len()), song);
+        }
+        self.call::<Value>("createPlaylist", "", &replace_params(id, &songs)).await.map(|_| ())
+    }
+
+    /// The songs of a playlist whose files are missing (a drive that is not mounted), with their places:
+    /// Navidrome leaves them out of `getPlaylist` until they are back, so a list written without them would
+    /// lose them for good. `songs` are those it showed, in any order; an error when these are others by now.
+    async fn missing_songs(&self, id: &str, songs: &[String]) -> Result<Vec<(usize, String)>> {
+        if self.native.server() == ServerKind::Unknown {
+            self.note_ping(&self.ping_info().await?);
+        }
+        // Not `navidrome()` or `usable()`: an earlier list that failed says nothing about this request.
+        if self.native.server() != ServerKind::Navidrome || !self.features().bfr {
+            return Ok(Vec::new());
+        }
+        let rows = match self.native_get(&format!("playlist/{id}/tracks"), &Vec::new()).await {
+            Ok((rows, _)) => rows,
+            Err(e) if blocked(&e) => {
+                tracing::warn!("no answer from Navidrome's own API about missing songs: {e}");
+                return Ok(Vec::new());
+            }
+            Err(e) => return Err(e),
+        };
+        let song = |row: &Value| row["mediaFileId"].as_str().unwrap_or_default().to_string();
+        let (missing, shown): (Vec<_>, Vec<_>) =
+            rows.iter().enumerate().partition(|(_, row)| row["missing"].as_bool() == Some(true));
+        let mut shown: Vec<String> = shown.into_iter().map(|(_, row)| song(row)).collect();
+        let mut songs = songs.to_vec();
+        shown.sort_unstable();
+        songs.sort_unstable();
+        if shown != songs {
+            return Err(listen_source::playlist_changed());
+        }
+        Ok(missing.into_iter().map(|(at, row)| (at, song(row))).collect())
     }
 
     /// `updatePlaylist` with `update`.

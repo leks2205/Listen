@@ -106,6 +106,8 @@ struct Fresh {
     read_at: Instant,
     /// When reading them was last *tried*, so a failed read is not repeated at once.
     tried_at: Instant,
+    /// When they were last read *again*, whether it worked or not.
+    again_at: Option<Instant>,
 }
 
 impl Session {
@@ -119,7 +121,13 @@ impl Session {
         let sapisid = sapisid(&cookies)?;
         Ok(Self(Arc::new(SessionInner {
             reader,
-            fresh: Mutex::new(Fresh { cookies, sapisid, read_at: Instant::now(), tried_at: Instant::now() }),
+            fresh: Mutex::new(Fresh {
+                cookies,
+                sapisid,
+                read_at: Instant::now(),
+                tried_at: Instant::now(),
+                again_at: None,
+            }),
             stale: AtomicBool::new(false),
             refreshing: AtomicBool::new(false),
         })))
@@ -206,6 +214,34 @@ impl Session {
         self.read_again();
     }
 
+    /// The request sent at `asked` was answered signed out: reads the cookies again and waits for them.
+    /// `false` when there are none newer than `asked`. Of many requests refused at once only one reads them,
+    /// and a read that failed or didn't help is not repeated before [`RETRY_AFTER`].
+    pub async fn renew(&self, asked: Instant) -> bool {
+        let session = self.clone();
+        tokio::task::spawn_blocking(move || session.renew_blocking(asked)).await.unwrap_or(false)
+    }
+
+    fn renew_blocking(&self, asked: Instant) -> bool {
+        if self.0.reader.is_none() {
+            return false;
+        }
+        while self.0.refreshing.swap(true, Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let (newer, just_read) = {
+            let fresh = self.0.fresh.lock().unwrap_or_else(|e| e.into_inner());
+            (fresh.read_at > asked, fresh.again_at.is_some_and(|at| at.elapsed() < RETRY_AFTER))
+        };
+        if newer || just_read {
+            self.0.refreshing.store(false, Ordering::SeqCst);
+            return newer;
+        }
+        self.mark_stale();
+        self.read_again();
+        self.0.fresh.lock().unwrap_or_else(|e| e.into_inner()).read_at > asked
+    }
+
     /// Reads the cookies again (blocking). The caller has set `refreshing`; it is cleared once the
     /// new cookies are stored, so a waiting [`Session::refresh`] sees them.
     fn read_again(&self) {
@@ -221,6 +257,7 @@ impl Session {
             // on every request).
             let mut fresh = self.0.fresh.lock().unwrap_or_else(|e| e.into_inner());
             fresh.tried_at = Instant::now();
+            fresh.again_at = Some(Instant::now());
             if let Ok((header, id)) = &read {
                 fresh.cookies = header.clone();
                 fresh.sapisid = id.clone();
@@ -288,6 +325,16 @@ impl CookieToken {
     pub(crate) fn offline(cookies: &str) -> Result<Self, String> {
         let cookies = cookies.trim().trim_end_matches(';').to_string();
         let session = Session::new(&cookies, None)?;
+        Ok(Self { client_version: fallback_version(), session, page_id: None })
+    }
+
+    /// As [`CookieToken::offline`], with cookies that `reader` can read again.
+    #[cfg(test)]
+    pub(crate) fn offline_browser(
+        cookies: &str,
+        reader: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let session = Session::with_reader(cookies, Some(Arc::new(reader)))?;
         Ok(Self { client_version: fallback_version(), session, page_id: None })
     }
 

@@ -130,6 +130,18 @@ pub fn client_builder(ignore_ssl: bool) -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .danger_accept_invalid_certs(ignore_ssl)
+        .redirect(redirect_policy())
+}
+
+/// Follows redirects like reqwest does, except from https to http.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|hop| {
+        let from = hop.previous().last();
+        if from.is_some_and(|from| listen_source::leaves_https(from.as_str(), hop.url().as_str())) {
+            return hop.error(listen_source::LEAVES_HTTPS);
+        }
+        reqwest::redirect::Policy::default().redirect(hop)
+    })
 }
 
 fn http_client(ignore_ssl: bool) -> Result<reqwest::Client> {
@@ -205,7 +217,12 @@ fn auth_header(device_id: &str, token: Option<&str>) -> String {
 }
 
 fn net(e: reqwest::Error) -> SourceError {
-    SourceError::Network(e.without_url().to_string())
+    SourceError::Network(listen_source::error_text(&e.without_url()))
+}
+
+/// An answer that can't be read.
+fn unreadable(e: reqwest::Error) -> SourceError {
+    SourceError::Parse(e.without_url().to_string())
 }
 
 /// "2001-03-12T00:00:00.0000000Z" to "2001-03-12".
@@ -258,7 +275,7 @@ impl Jellyfin {
                     message: "sign-in failed".into(),
                 });
             }
-            let me: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+            let me: Value = resp.json().await.map_err(unreadable)?;
             let user_id = me["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
             return Ok(Self {
                 server_id,
@@ -288,7 +305,7 @@ impl Jellyfin {
                 message: "sign-in failed".into(),
             });
         }
-        let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+        let body: Value = resp.json().await.map_err(unreadable)?;
         let token =
             body["AccessToken"].as_str().ok_or_else(|| SourceError::Parse("no AccessToken".into()))?;
         let user_id = body["User"]["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
@@ -350,7 +367,7 @@ impl Jellyfin {
             }
             _ => {}
         }
-        resp.json().await.map_err(|e| SourceError::Parse(format!("{path}: {e}")))
+        resp.json().await.map_err(|e| SourceError::Parse(format!("{path}: {}", e.without_url())))
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<()> {
@@ -1310,6 +1327,13 @@ mod tests {
         let h = auth_header("dev1", Some("tok"));
         assert!(h.starts_with(r#"MediaBrowser Client="Listen""#));
         assert!(h.contains(r#"DeviceId="dev1""#) && h.ends_with(r#"Token="tok""#));
+    }
+
+    #[test]
+    fn the_client_does_not_follow_every_redirect() {
+        // `redirect_policy` is in use (reqwest names a policy other than its own "Custom").
+        let client = format!("{:?}", client_builder(false));
+        assert!(client.contains("Custom"), "{client}");
     }
 
     #[test]
