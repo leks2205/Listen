@@ -30,8 +30,9 @@ const FIRST_SONGS: usize = 5;
 pub enum AlbumPlayFor {
     /// An Auto-DJ or autoplay fill; the number is the Auto-DJ generation it belongs to (`autodj_gen`).
     AutoDj(u64),
-    /// Album Play turned on: these upcoming picks are swapped for their albums.
-    Swap(Vec<u64>),
+    /// Album Play turned on: these upcoming picks (`uids`) are swapped for their albums, unless the queue
+    /// was cleared or replaced meanwhile (`generation`: `album_list_gen`).
+    Swap { generation: u64, uids: Vec<u64> },
     /// A list started with Play (`list`: from the song started on): its first album, which starts
     /// playing; the albums of the rest of the list follow it.
     ListFirst {
@@ -116,8 +117,8 @@ impl Listen {
                 let focus = self.config.settings.auto_dj.focus;
                 self.autodj_queue(picks, focus)
             }
-            AlbumPlayFor::Swap(uids) => {
-                if !self.album_play_on() {
+            AlbumPlayFor::Swap { generation, uids } => {
+                if generation != self.album_list_gen || !self.album_play_on() {
                     return Task::none();
                 }
                 self.album_play_seen.extend(albums_of(picks.iter().map(|(s, _)| s)));
@@ -252,7 +253,8 @@ impl Listen {
             let uids: Vec<u64> = picks.iter().map(|p| p.0).collect();
             let played = self.albums_played(&uids);
             let picks = picks.into_iter().map(|(_, song, why)| (song, why)).collect();
-            return self.album_play_task(picks, played, usize::MAX, AlbumPlayFor::Swap(uids));
+            let purpose = AlbumPlayFor::Swap { generation: self.album_list_gen, uids };
+            return self.album_play_task(picks, played, usize::MAX, purpose);
         }
         // Off: the album that plays finishes, the albums still to come go (the pickers go on after it).
         self.album_list_gen += 1;
@@ -422,11 +424,32 @@ mod tests {
             &s.albums_played(&uids),
             usize::MAX,
         );
-        let _ = s.update(Message::AlbumPlayExpanded(AlbumPlayFor::Swap(uids), out));
+        let swap = AlbumPlayFor::Swap { generation: s.album_list_gen, uids };
+        let _ = s.update(Message::AlbumPlayExpanded(swap, out));
         let mut want =
             vec![crate::demo::album_songs(0)[0].id.clone(), crate::demo::album_songs(3)[0].id.clone()];
         want.extend(album_ids(2));
         assert_eq!(ids(&s), want, "the manual song stays next, the pick became its album");
+    }
+
+    #[test]
+    fn albums_for_the_old_queue_stay_out_of_a_new_or_cleared_one() {
+        let clear = |s: &mut Listen| s.update(Message::Queue(crate::app::queue_ui::QueueMsg::ClearConfirmed));
+        let play = |s: &mut Listen| s.play_songs(crate::demo::album_songs(3), 0);
+        type Change = fn(&mut Listen) -> Task<Message>;
+        for (change, want) in [(clear as Change, vec![]), (play as Change, album_ids(3))] {
+            let mut s = boot();
+            let _ = s.set_album_play(false);
+            s.queue.set(crate::demo::album_songs(0)[..1].to_vec(), 0);
+            let pick = (crate::demo::album_songs(2)[1].clone(), Why::new(Picker::AutoDj, WhyCode::NewToYou));
+            let uids = s.queue.add_picked(vec![pick.clone()]);
+            let _ = s.update(Message::ToggleAlbumPlay);
+            let swap = AlbumPlayFor::Swap { generation: s.album_list_gen, uids };
+            let out = expanded(vec![pick], &HashSet::new(), usize::MAX);
+            let _ = change(&mut s);
+            let _ = s.update(Message::AlbumPlayExpanded(swap, out));
+            assert_eq!(ids(&s), want);
+        }
     }
 
     #[test]
@@ -840,7 +863,8 @@ mod tests {
             &s.albums_played(&uids),
             usize::MAX,
         );
-        let _ = s.update(Message::AlbumPlayExpanded(AlbumPlayFor::Swap(uids), out));
+        let swap = AlbumPlayFor::Swap { generation: s.album_list_gen, uids };
+        let _ = s.update(Message::AlbumPlayExpanded(swap, out));
         let _ = s.update(Message::ToggleAlbumPlay);
 
         assert!(
