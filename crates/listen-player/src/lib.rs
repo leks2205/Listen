@@ -189,6 +189,13 @@ impl Player {
         Self { mpv: Arc::new(Mpv::inert()), active: Arc::default(), failed: Arc::default() }
     }
 
+    /// [`Player::inert`], but every command succeeds and is written down (mpv's command arrays).
+    #[doc(hidden)]
+    pub fn recording() -> (Self, mpv::Recorded) {
+        let (mpv, recorded) = Mpv::recording();
+        (Self { mpv: Arc::new(mpv), active: Arc::default(), failed: Arc::default() }, recorded)
+    }
+
     /// Replaces everything: starts `current`, prefetches `next`.
     pub async fn play(&self, current: &Track, next: Option<&Track>) -> Result<(), MpvError> {
         self.play_from(current, next, None).await

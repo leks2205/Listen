@@ -121,8 +121,7 @@ impl Listen {
             // Nothing is connected (yet): no other song would play either.
             let known = self.config.servers.iter().any(|s| s.id == song.server_id);
             if known && self.sources.is_empty() {
-                self.wait_for_server(&song);
-                return Task::none();
+                return self.wait_for_server(&song);
             }
             return self.skip_failed(reason);
         };
@@ -131,7 +130,9 @@ impl Listen {
             return self.skip_failed(reason);
         }
         self.load_begins();
-        self.ask_server(source, Some(reason))
+        // mpv may already have moved on to the entry behind the failed one.
+        let stop = self.player_task(|p| async move { p.stop().await });
+        Task::batch([stop, self.ask_server(source, Some(reason))])
     }
 
     fn ask_server(&self, source: Arc<dyn MusicSource>, failed: Option<String>) -> Task<Message> {
@@ -165,16 +166,16 @@ impl Listen {
         if answers {
             return self.skip_failed(reason);
         }
-        if let Some(song) = self.queue.current().map(|i| i.song.clone()) {
-            self.wait_for_server(&song);
+        match self.queue.current().map(|i| i.song.clone()) {
+            Some(song) => self.wait_for_server(&song),
+            None => Task::none(),
         }
-        Task::none()
     }
 
-    fn wait_for_server(&mut self, song: &Song) {
+    fn wait_for_server(&mut self, song: &Song) -> Task<Message> {
         self.retried = None;
         self.stop_first = false;
-        self.wait_at(self.playback.position);
+        let stop = self.stop_player();
         self.waiting = self.queue.current().map(|i| ServerWait { uid: i.uid, asking: false });
         let server = self.config.servers.iter().find(|s| s.id == song.server_id);
         let name = server.map(|s| s.name.clone()).unwrap_or_default();
@@ -183,6 +184,7 @@ impl Listen {
         if !(self.connecting && self.config.active_server.as_ref() == Some(&song.server_id)) {
             self.toast_error(crate::i18n::trf("Could not reach {}", &[&name]));
         }
+        stop
     }
 
     /// Feishin's "shuffle all": random songs from the playing song's server (or
@@ -368,6 +370,19 @@ mod tests {
         let songs = demo::album_songs(0);
         s.queue.set(songs.clone(), songs.len() - 1);
         s
+    }
+
+    /// Puts a player in place that writes down what it is told.
+    fn record(s: &mut Listen) -> impl Fn() -> Vec<String> + use<> {
+        let (player, recorded) = listen_player::Player::recording();
+        let _ = s.update(Message::Deck(0, PlayerMsg::Ready(player)));
+        // Only what starts or ends the sound.
+        move || {
+            let commands = recorded.lock().unwrap();
+            let names = commands.iter().filter_map(|c| c[0].as_str().or_else(|| c["name"].as_str()));
+            let sound = names.filter(|n| matches!(*n, "loadfile" | "stop")).map(String::from);
+            sound.collect::<Vec<_>>()
+        }
     }
 
     /// The stream of the song being started arrived.
@@ -696,11 +711,13 @@ mod tests {
     fn a_server_that_went_away_does_not_use_up_the_queue() {
         let mut s = live_on_a_dead_server();
         let song = title(&s);
+        let told = record(&mut s);
         for _ in 0..3 {
             fail(&mut s);
         }
         let task = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error("loading failed".into()))));
         settle(&mut s, task);
+        assert_eq!(told().last().map(String::as_str), Some("stop"), "mpv must not go on with the next entry");
         assert_eq!(title(&s), song, "the song stays");
         assert!(!s.playback.playing);
         assert_eq!(s.overlay.toasts.len(), 1);
@@ -790,7 +807,13 @@ mod tests {
             username: "me".into(),
         }];
         let song = title(&s);
-        fail_ladder(&mut s);
+        let told = record(&mut s);
+        for _ in 0..3 {
+            fail(&mut s);
+        }
+        let task = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error("loading failed".into()))));
+        settle(&mut s, task);
+        assert_eq!(told(), ["stop"]);
         assert_eq!(title(&s), song);
         assert!(!s.playback.playing && s.waiting.is_some());
         assert!(s.keep_going().is_none(), "nobody to ask yet");
