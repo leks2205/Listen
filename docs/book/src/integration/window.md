@@ -12,6 +12,7 @@ Left-click the icon to show the window. Right-click for the menu:
 - Next Track
 - Previous Track
 - Stop
+- Toggle Album Play
 - Open main window
 - Quit
 
@@ -28,8 +29,6 @@ These options appear when **Tray icon** is on. All are off by default.
 | **Minimize to tray** | Minimising hides the window in the tray. Click the tray icon to show it again; with this option on, a click on the icon while the window is open hides it. |
 | **Close to tray** | The close button hides the window instead of quitting. Music keeps playing; use the tray menu's **Quit** to exit. |
 | **Start minimized** | Listen starts with only the tray icon and no window. If no tray is available, the window opens anyway so you are never locked out. |
-
-> **Note:** Close to tray and Minimize to tray hide the window on Linux. On Windows the tray icon and its menu work, but at the moment the close and minimise buttons behave normally there.
 
 On Wayland, a hidden window is really closed and a fresh one is opened when you bring it back, because Wayland applications cannot hide or restore their own window. You will not notice this apart from a short flicker.
 
