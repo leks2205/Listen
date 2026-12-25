@@ -150,7 +150,8 @@ begin
   for I := 0 to GetArrayLength(Pids) - 1 do
   begin
     Log('Listen: ending process ' + Pids[I]);
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /PID ' + Pids[I], '', SW_HIDE,
+    // Not the whole tree (/T): listen.exe started this setup, which would end itself.
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /PID ' + Pids[I], '', SW_HIDE,
       ewWaitUntilTerminated, Code);
   end;
   if GetArrayLength(Pids) > 0 then
