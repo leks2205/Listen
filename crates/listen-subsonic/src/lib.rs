@@ -166,13 +166,13 @@ fn net(e: reqwest::Error) -> SourceError {
     SourceError::Network(listen_source::error_text(&e.without_url()))
 }
 
-/// An answer that is not JSON, or that broke off.
+/// An answer that is not JSON, or one that broke off: not [`net`], so a list falls back to the Subsonic one.
 fn unreadable(e: reqwest::Error) -> SourceError {
     let e = e.without_url();
     let json = std::error::Error::source(&e).and_then(|cause| cause.downcast_ref::<serde_json::Error>());
     match json {
         Some(json) if !json.is_eof() => SourceError::Parse(e.to_string()),
-        _ => net(e),
+        _ => SourceError::Other(listen_source::error_text(&e)),
     }
 }
 
@@ -311,8 +311,8 @@ impl Subsonic {
             *self.native.limited_until.lock().unwrap() = *self.native.pause_until.lock().unwrap();
             return Err(SourceError::RateLimited);
         }
-        if resp.status().is_server_error() {
-            // A proxy whose server restarts, not a refused login.
+        if resp.status().is_server_error() || resp.status() == reqwest::StatusCode::REQUEST_TIMEOUT {
+            // A server that restarts or is busy, not a refused login.
             let code = resp.status().as_u16().into();
             return Err(SourceError::Server { code, message: "auth/login".into() });
         }

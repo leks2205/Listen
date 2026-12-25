@@ -215,12 +215,30 @@ async fn nothing_is_written_when_the_missing_songs_cannot_be_asked_for() {
         assert!(moved.is_err());
         assert_eq!(list, before);
     }
+    // A login that took too long is not a refused one.
+    const SLOW: (&str, &str) = ("408 Request Timeout", "");
+    let (moved, list) = move_with(|path| path.ends_with("login").then_some(SLOW), false).await;
+    assert!(matches!(moved, Err(SourceError::Server { code: 408, .. })), "{moved:?}");
+    assert_eq!(list, before);
     // Only a list failed, before or for good: the playlist is asked for all the same.
     for failed in [BUSY, ("404 Not Found", "<html>")] {
         let (moved, list) = move_with(move |path| path.ends_with("artist").then_some(failed), true).await;
         assert_eq!(moved.unwrap(), (2, 0));
         assert_eq!(list, ids(&["4", "missing 2", "1", "3"]));
     }
+}
+
+#[tokio::test]
+async fn a_native_list_that_breaks_off_is_replaced_by_the_subsonic_one() {
+    const ARTISTS: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","artists":{"index":[{"name":"A","artist":[{"id":"a","name":"Alpha"}]}]}}}"#;
+    let (s, _) = fake_with(&["missing"], |path| match path.rsplit('/').next()? {
+        "artist" => Some(("200 OK", "[{")),
+        "getArtists" => Some(("200 OK", ARTISTS)),
+        _ => None,
+    })
+    .await;
+    let artists = s.artists_query(&Default::default()).await.unwrap().items;
+    assert_eq!(artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Alpha"]);
 }
 
 #[tokio::test]
