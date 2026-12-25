@@ -62,11 +62,11 @@ Two switches stop the computer from sleeping while music plays:
 - **Prevent display sleep while playing**: keeps the screen on, and the system awake.
 - **Prevent system sleep while playing**: stops the system from suspending; the screen may still turn off. This switch is on and locked while the display switch is on, because that already covers it.
 
-Listen holds the lock only while a song is playing and releases it when you pause or stop. On Linux it uses the desktop's Inhibit portal; if the portal is missing, a warning appears in the log and nothing is held. Both are off by default.
+Listen holds the lock only while a song is playing and releases it when you pause or stop. On Linux it uses the desktop's Inhibit portal; if the portal is missing, a warning appears in the log and nothing is held. On Windows it asks Windows directly. Both are off by default.
 
 ## Song change notifications
 
-**Settings → General → Scrobble → Song change notifications** (off by default) shows a desktop notification when the song changes, with the title, artists, album and the cover as the icon. The notification is silent. Skipping through several songs quickly shows only the one you land on, after it has played for a second. Notifications use the freedesktop notification service, so they are available on Linux.
+Linux only. **Settings → General → Scrobble → Song change notifications** (off by default) shows a desktop notification when the song changes, with the title, artists, album and the cover as the icon. The notification is silent. Skipping through several songs quickly shows only the one you land on, after it has played for a second. Notifications use the freedesktop notification service.
 
 ## Scrobbling
 
