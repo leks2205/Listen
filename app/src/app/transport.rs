@@ -794,6 +794,21 @@ mod tests {
         assert!(!s.fade_active(), "nothing fades");
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_media_key_play_does_not_pause_a_station() {
+        use crate::mpris::{MprisCmd, MprisMsg};
+        let mut s = live();
+        play_station(&mut s);
+        let mut press = |cmd| {
+            let _ = s.update(Message::Mpris(MprisMsg::Command(cmd)));
+            s.playback.playing
+        };
+        assert!(press(MprisCmd::Play), "it plays already");
+        assert!(!press(MprisCmd::Pause));
+        assert!(press(MprisCmd::Play));
+    }
+
     #[test]
     fn a_station_has_no_length_and_no_levelling_from_the_song_under_it() {
         let mut s = live();

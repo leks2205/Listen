@@ -3703,7 +3703,9 @@ impl Listen {
         };
         let message = match cmd {
             MprisCmd::PlayPause => Message::TogglePlay,
-            MprisCmd::Play if !self.playback.playing || !self.playing_here() => Message::TogglePlay,
+            MprisCmd::Play if !self.playing_here() && !(self.playback.playing && self.radio_active()) => {
+                Message::TogglePlay
+            }
             MprisCmd::Pause if self.playback.playing => Message::TogglePlay,
             MprisCmd::Play => return Task::none(),
             MprisCmd::Pause => {
