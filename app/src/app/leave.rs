@@ -7,6 +7,13 @@ use crate::shutdown::{Leave, QUIT_GRACE, watchdog};
 /// How long leaving waits for the device that is cast to.
 const CAST_GRACE: Duration = Duration::from_millis(1500);
 
+/// Ends the event loop, as an event of its own: run together with the message that asks for it, the exit comes
+/// just before the loop waits, and on Windows it then waits for one more event, which never comes once the
+/// window is gone.
+fn exit() -> Task<Message> {
+    Task::future(tokio::task::yield_now()).then(|()| iced::exit())
+}
+
 impl Listen {
     /// Quits for good, with the players.
     pub(crate) fn quit(&mut self) -> Task<Message> {
@@ -19,7 +26,7 @@ impl Listen {
         self.save_all();
         watchdog(grace, how, why);
         self.leave_others();
-        iced::exit()
+        exit()
     }
 
     /// Queue, position, window and settings.
@@ -124,6 +131,17 @@ mod tests {
 
     fn saved_volume(paths: &Paths) -> u8 {
         Config::load(&paths.config_file()).unwrap().settings.playback.volume
+    }
+
+    /// On Windows the loop does not look at an exit it gets just before it waits: with the window already
+    /// gone nothing woke it up again, and only the watchdog ended Listen.
+    #[tokio::test]
+    async fn the_exit_reaches_the_loop_as_an_event() {
+        use iced::futures::StreamExt;
+        let mut actions = iced_runtime::task::into_stream(exit()).unwrap();
+        let first = iced::futures::poll!(actions.next());
+        assert!(first.is_pending(), "not run at once, together with the message");
+        assert!(matches!(actions.next().await, Some(iced_runtime::Action::Exit)));
     }
 
     #[test]
