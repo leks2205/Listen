@@ -45,30 +45,36 @@ pub(super) async fn end_old_song_if_slow<T>(
     lookup.await
 }
 
-/// Whether the server answers at all.
-async fn answers(source: Arc<dyn MusicSource>) -> bool {
+/// What a server says when it is asked for a sign of life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Works,
+    /// It refuses the stored sign-in.
+    SignIn,
+    /// It is not there, or something else answers at its address.
+    Gone,
+}
+
+async fn ask(source: Arc<dyn MusicSource>) -> Answer {
     match tokio::time::timeout(PING_TIMEOUT, source.ping()).await {
-        Ok(result) => is_answer(source.kind(), &result),
+        Ok(result) => answer(source.kind(), &result),
         Err(_) => {
             tracing::info!("the server does not answer in time");
-            false
+            Answer::Gone
         }
     }
 }
 
-/// A server that refuses (a wrong password, too many requests, …) is there: waiting would not help, and
-/// asking it again and again would hurt.
-fn is_answer(kind: SourceKind, ping: &Result<(), SourceError>) -> bool {
-    let Err(e) = ping else { return true };
-    let gone = match (kind, e) {
-        (SourceKind::Local, _) => true, // the folder is not there
-        (_, SourceError::Network(_)) => true,
-        // A proxy in front of the server, or the server while it starts.
-        (kind, SourceError::Server { code: 500..=599, .. }) => kind != SourceKind::YouTubeMusic,
-        _ => false,
+fn answer(kind: SourceKind, ping: &Result<(), SourceError>) -> Answer {
+    let Err(e) = ping else { return Answer::Works };
+    let answer = match (kind, e) {
+        // Everything else says that YouTube Music is there: waiting would not help, asking again would hurt.
+        (SourceKind::YouTubeMusic, e) if !matches!(e, SourceError::Network(_)) => Answer::Works,
+        (_, SourceError::Auth(_)) => Answer::SignIn,
+        _ => Answer::Gone,
     };
-    tracing::info!("{}: {e}", if gone { "the server does not answer" } else { "the server refuses" });
-    !gone
+    tracing::info!("the server was asked: {answer:?} ({e})");
+    answer
 }
 
 impl Listen {
@@ -141,8 +147,8 @@ impl Listen {
         Some(self.start_current())
     }
 
-    /// `song`, the current one, failed on every retry. If its server answers, the song is what is broken: it
-    /// is skipped. If the server is gone, the next songs would fail like it and the whole queue would run
+    /// `song`, the current one, failed on every retry. If its server works, the song is what is broken: it
+    /// is skipped. If the server is gone or refuses, the next songs would fail like it and the whole queue would run
     /// through in moments: the song stays, paused where it was, until the server is back or Play is pressed.
     pub(super) fn song_given_up(&mut self, song: Song, reason: String) -> Task<Message> {
         // A downloaded copy needs no server.
@@ -169,13 +175,13 @@ impl Listen {
 
     fn ask_server(&self, source: Arc<dyn MusicSource>, failed: Option<String>) -> Task<Message> {
         let token = self.play_token;
-        Task::perform(answers(source), move |answers| Message::ServerAnswered { token, answers, failed })
+        Task::perform(ask(source), move |answer| Message::ServerAnswered { token, answer, failed })
     }
 
     pub(super) fn server_answered(
         &mut self,
         token: u64,
-        answers: bool,
+        answer: Answer,
         failed: Option<String>,
     ) -> Task<Message> {
         if token != self.play_token {
@@ -184,24 +190,39 @@ impl Listen {
         let Some(reason) = failed else {
             let Some(wait) = &mut self.waiting else { return Task::none() };
             wait.asking = false;
-            if !answers {
-                return Task::none();
-            }
-            tracing::info!("the server answers again; playing on");
-            let at = self.restored.unwrap_or(self.playback.position);
-            return self.start_current_at(at);
+            return match answer {
+                Answer::Gone => Task::none(),
+                Answer::SignIn => self.sign_in_needed(),
+                Answer::Works => {
+                    tracing::info!("the server answers again; playing on");
+                    let at = self.restored.unwrap_or(self.playback.position);
+                    self.start_current_at(at)
+                }
+            };
         };
         if self.load_ended() {
             self.wait_at(self.playback.position); // paused meanwhile
             return Task::none();
         }
-        if answers {
-            return self.skip_failed(reason);
+        match (answer, self.queue.current().map(|i| i.song.clone())) {
+            (Answer::Works, _) => self.skip_failed(reason),
+            (Answer::SignIn, _) => self.sign_in_needed(),
+            (Answer::Gone, Some(song)) => self.wait_for_server(&song),
+            (Answer::Gone, None) => Task::none(),
         }
-        match self.queue.current().map(|i| i.song.clone()) {
-            Some(song) => self.wait_for_server(&song),
-            None => Task::none(),
-        }
+    }
+
+    /// The server of the current song refuses the sign-in, so no other of its songs would play: the song
+    /// stays, paused, and Play tries again. The server is not asked again before that.
+    fn sign_in_needed(&mut self) -> Task<Message> {
+        self.retried = None;
+        self.stop_first = false;
+        let stop = self.stop_player();
+        let id = self.queue.current().map(|i| &i.song.server_id);
+        let server = self.config.servers.iter().find(|s| Some(&s.id) == id);
+        let name = server.map(|s| s.name.clone()).unwrap_or_default();
+        self.toast_warning(crate::i18n::trf("Please sign in to {} again.", &[&name]));
+        stop
     }
 
     fn wait_for_server(&mut self, song: &Song) -> Task<Message> {
@@ -878,11 +899,40 @@ mod tests {
 
     fn answered(s: &mut Listen, answers: bool, failed: Option<&str>) {
         let failed = failed.map(String::from);
-        let _ = s.update(Message::ServerAnswered { token: s.play_token, answers, failed });
+        let answer = if answers { Answer::Works } else { Answer::Gone };
+        let _ = s.update(Message::ServerAnswered { token: s.play_token, answer, failed });
     }
 
     #[test]
-    fn only_a_server_that_is_gone_is_waited_for() {
+    fn a_refused_sign_in_keeps_the_queue_and_asks_once() {
+        let mut s = live_on_a_dead_server();
+        let song = title(&s);
+        let told = record(&mut s);
+        fail_ladder(&mut s);
+        let refused = |s: &mut Listen, failed: Option<&str>| {
+            let failed = failed.map(String::from);
+            s.update(Message::ServerAnswered { token: s.play_token, answer: Answer::SignIn, failed })
+        };
+        let task = refused(&mut s, Some("mpv: loading failed"));
+        settle(&mut s, task);
+        assert_eq!(told(), ["stop"]);
+        assert_eq!(title(&s), song, "the song stays");
+        assert!(!s.playback.playing && s.waiting.is_none(), "paused, and the server is left alone");
+        assert_eq!(s.overlay.toasts.len(), 1);
+        assert!(s.overlay.toasts[0].message.starts_with("Please sign in to"));
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)), "Play tries again");
+
+        // The server is back, but the password no longer fits.
+        let mut s = waiting_for_the_server();
+        s.overlay.toasts.clear();
+        let _ = refused(&mut s, None);
+        assert!(!s.playback.playing && s.waiting.is_none());
+        assert_eq!(s.overlay.toasts.len(), 1);
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)));
+    }
+
+    #[test]
+    fn a_song_is_only_skipped_when_its_server_works() {
         use SourceKind::{Jellyfin, Local, Subsonic, YouTubeMusic};
         let network = || Err(SourceError::Network("connection refused".into()));
         let server = |code| Err(SourceError::Server { code, message: "no".into() });
@@ -891,20 +941,24 @@ mod tests {
             (YouTubeMusic, network()),
             (Jellyfin, server(502)),
             (Local, Err(SourceError::Other("/music is gone.".into()))),
+            // Something else answers at the address: a proxy without its server, a login page.
+            (Subsonic, server(404)),
+            (Jellyfin, Err(SourceError::NotFound)),
+            (Subsonic, Err(SourceError::Parse("html".into()))),
+            (Subsonic, Err(SourceError::RateLimited)),
         ] {
-            assert!(!is_answer(kind, &ping), "{kind:?} {ping:?}");
+            assert_eq!(answer(kind, &ping), Answer::Gone, "{kind:?} {ping:?}");
+        }
+        for kind in [Subsonic, Jellyfin] {
+            assert_eq!(answer(kind, &Err(SourceError::Auth("wrong password".into()))), Answer::SignIn);
         }
         for (kind, ping) in [
             (Subsonic, Ok(())),
-            (Subsonic, Err(SourceError::Auth("wrong password".into()))),
-            (Subsonic, server(0)),
-            (Subsonic, server(403)),
-            (Subsonic, Err(SourceError::Parse("html".into()))),
             (YouTubeMusic, Err(SourceError::Auth("cookies expired".into()))),
             (YouTubeMusic, Err(SourceError::RateLimited)),
             (YouTubeMusic, server(503)),
         ] {
-            assert!(is_answer(kind, &ping), "{kind:?} {ping:?}");
+            assert_eq!(answer(kind, &ping), Answer::Works, "{kind:?} {ping:?}");
         }
     }
 

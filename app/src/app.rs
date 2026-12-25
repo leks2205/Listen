@@ -1028,7 +1028,7 @@ pub enum Message {
     /// song was given up; `None`: asked while waiting for the server.
     ServerAnswered {
         token: u64,
-        answers: bool,
+        answer: transport::Answer,
         failed: Option<String>,
     },
     /// A music deck (0 or 1) reports.
@@ -4455,8 +4455,8 @@ impl Listen {
                     Err(e) => return self.playback_failed(e),
                 }
             }
-            Message::ServerAnswered { token, answers, failed } => {
-                return self.server_answered(token, answers, failed);
+            Message::ServerAnswered { token, answer, failed } => {
+                return self.server_answered(token, answer, failed);
             }
             Message::Deck(deck, PlayerMsg::Ready(player)) => {
                 tracing::info!("mpv ready (deck {deck})");
