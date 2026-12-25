@@ -13,7 +13,7 @@ use listen_core::settings::AudioPlayer;
 use listen_player::Track;
 use listen_source::{Capabilities, InternetRadio, JukeboxCmd, JukeboxStatus};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Key of the create / edit station dialog.
 pub const FORM_MODAL: &str = "radio-form";
@@ -21,6 +21,15 @@ pub const FORM_MODAL: &str = "radio-form";
 pub const RELATED_COUNT: usize = 50;
 /// Songs handed to the jukebox at a time.
 const JUKEBOX_BATCH: usize = 100;
+/// A station that was heard this long and then ends was cut off: it is opened again.
+const HEARD: Duration = Duration::from_secs(10);
+/// How often a station that was cut off is opened again before Listen gives up.
+const REOPENS: u8 = 3;
+/// The pause before each of them.
+const REOPEN_PAUSE: Duration = Duration::from_secs(3);
+/// Without mpv's `reconnect_streamed` (right for songs): it takes the end of every answer for a broken
+/// connection and asks an address that sends no audio again hundreds of times a second.
+const STREAM_OPTIONS: (&str, &str) = ("stream-lavf-o", "reconnect=1,reconnect_delay_max=5");
 /// How often the jukebox is asked where it is.
 const JUKEBOX_POLL: Duration = Duration::from_secs(2);
 
@@ -52,6 +61,8 @@ pub enum RadioMsg {
     Order,
     Play(String),
     Stop,
+    /// Opens the station again that was cut off, unless something else was started since (the token).
+    Reopen(u64),
     OpenCreate,
     OpenEdit(String),
     FormName(String),
@@ -153,6 +164,10 @@ pub struct RadioState {
     pub desc: bool,
     pub form: Option<StationForm>,
     pub active: Option<ActiveStation>,
+    /// When the station was opened.
+    opened: Option<Instant>,
+    /// It was cut off and is being opened again: how many more tries it has.
+    reopens: Option<u8>,
     pub related: Related,
     pub jukebox: Jukebox,
     /// Demo mode keeps the stations in memory; ids come from here.
@@ -160,6 +175,12 @@ pub struct RadioState {
 }
 
 impl RadioState {
+    /// The station has been open for `time`.
+    #[cfg(test)]
+    pub(super) fn play_since(&mut self, time: Duration) {
+        self.opened = Instant::now().checked_sub(time);
+    }
+
     pub fn sort(&self) -> RadioSort {
         self.sort.unwrap_or(RadioSort::Name)
     }
@@ -305,6 +326,7 @@ impl Listen {
             RadioMsg::Order => self.radio.desc = !self.radio.desc,
             RadioMsg::Play(id) => return self.radio_play(&id),
             RadioMsg::Stop => return self.radio_stop(),
+            RadioMsg::Reopen(token) => return self.radio_reopen(token),
             RadioMsg::OpenCreate => {
                 self.radio.form = Some(StationForm::default());
                 self.open_modal(FORM_MODAL);
@@ -487,11 +509,50 @@ impl Listen {
         let Some(station) = self.radio.stations.iter().find(|s| s.id == id).cloned() else {
             return Task::none();
         };
-        // Clicking the playing station stops it (Feishin).
-        if self.radio.active.as_ref().is_some_and(|a| a.station.id == station.id) {
+        // Clicking the playing station stops it (Feishin). One that was cut off is opened again.
+        if self.restored.is_none() && self.radio.active.as_ref().is_some_and(|a| a.station.id == station.id) {
             return self.radio_stop();
         }
         self.radio_start(station)
+    }
+
+    /// The stream stopped by itself. A station that had been playing is opened again a few times; then it
+    /// stays, stopped, and Play opens it again.
+    fn radio_dropped(&mut self) -> Task<Message> {
+        let heard = self.playback.position > Duration::ZERO
+            && self.radio.opened.is_some_and(|at| at.elapsed() >= HEARD);
+        let left = if heard { REOPENS } else { self.radio.reopens.unwrap_or(0) };
+        if !self.playback.playing || left == 0 {
+            if self.playback.playing {
+                let name = self.radio.active.as_ref().map(|a| a.station.name.clone()).unwrap_or_default();
+                self.toast_error(crate::i18n::trf("Could not reach {}", &[&name]));
+            }
+            self.wait_at(Duration::ZERO);
+            return Task::none();
+        }
+        tracing::info!("the station's stream ended; opening it again");
+        self.radio.reopens = Some(left - 1);
+        self.radio.opened = None;
+        self.playback.position = Duration::ZERO;
+        self.bump_token();
+        let token = self.play_token;
+        Task::perform(async { tokio::time::sleep(REOPEN_PAUSE).await }, move |()| {
+            Message::Radio(RadioMsg::Reopen(token))
+        })
+    }
+
+    fn radio_reopen(&mut self, token: u64) -> Task<Message> {
+        let Some(active) = self.radio.active.clone().filter(|_| token == self.play_token) else {
+            return Task::none();
+        };
+        if !self.playback.playing {
+            self.wait_at(Duration::ZERO); // paused meanwhile
+            return Task::none();
+        }
+        let left = self.radio.reopens;
+        let start = self.radio_start(active.station);
+        self.radio.reopens = left;
+        start
     }
 
     fn radio_start(&mut self, station: InternetRadio) -> Task<Message> {
@@ -510,7 +571,10 @@ impl Listen {
         // Ended or not before: the queue rests while the station is on.
         self.playback.idle = false;
         self.playback.playing = self.decks.has_active() || self.mock_playback();
-        let track = Track::url(station.stream_url.clone());
+        let mut track = Track::url(station.stream_url.clone());
+        track.options.push((STREAM_OPTIONS.0.into(), STREAM_OPTIONS.1.into()));
+        self.radio.reopens = None;
+        self.radio.opened = Some(Instant::now());
         self.radio.active = Some(ActiveStation { station, title: None });
         if self.mock_playback() {
             return cancel;
@@ -553,16 +617,17 @@ impl Listen {
                 Some(Task::none())
             }
             E::Duration(_) | E::Advanced | E::Restarted => Some(Task::none()),
+            E::Error(e) if self.radio.reopens.is_some() => {
+                tracing::info!("the station did not open again: {e}");
+                Some(self.radio_dropped())
+            }
             E::Error(e) => {
                 let name = self.radio.active.take().map(|a| a.station.name).unwrap_or_default();
                 self.wait_at(Duration::ZERO);
                 self.toast_error(format!("The stream of “{name}” failed: {e}"));
                 Some(Task::none())
             }
-            E::Ended => {
-                self.wait_at(Duration::ZERO);
-                Some(Task::none())
-            }
+            E::Ended => Some(self.radio_dropped()),
             _ => None,
         }
     }

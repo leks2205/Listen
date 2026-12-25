@@ -536,6 +536,7 @@ impl Listen {
         let n = q.songs.len();
         let cancel = self.mix_cancel("the queue was restored");
         self.dj_interrupt();
+        self.queue_replaced();
         self.bump_token();
         self.queue.set(q.songs, start);
         self.playback.duration = None;
@@ -737,6 +738,7 @@ impl Listen {
     fn queue_clear(&mut self) -> Task<Message> {
         let cancel = self.mix_cancel("the queue was cleared");
         self.dj_interrupt();
+        self.queue_replaced();
         self.bump_token();
         self.queue.clear();
         self.playback.position = Duration::ZERO;

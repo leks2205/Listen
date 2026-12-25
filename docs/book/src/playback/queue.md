@@ -151,7 +151,7 @@ Dragging a row into the Up Next block adds it to the block; dragging it elsewher
 
 When the queue has played out (you pressed Next on its last song, or the last song could not be played), the songs you add afterwards are what comes next: adding them while nothing plays starts the first of them, and Play or Next later also continues with them, not with the old queue from the top. With nothing added, Play and Previous start the song that played last again. The Auto-DJ and the AI DJ treat such a queue as empty.
 
-A song that does not play is tried three more times and then skipped with a message. If its server does not answer at all, the next songs would not play either: Listen says "Could not reach …" and stays on the song, paused where it was. It goes on by itself as soon as the server answers again. Play tries at once; Stop, or playing something else, ends the waiting. Downloaded songs play without the server.
+A song that does not play is tried three more times and then skipped with a message. If its server does not answer at all, the next songs would not play either: Listen says "Could not reach …" and stays on the song, paused where it was. It goes on by itself as soon as the server answers again. Play tries at once; Stop, or playing something else, ends the waiting. If the server refuses your sign-in, Listen says "Please sign in to … again" and stays on the song as well; press Play once you have signed in. Downloaded songs play without the server.
 
 ### Player filters
 

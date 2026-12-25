@@ -20,6 +20,7 @@ While a station plays:
 - Your queue is left untouched and waits. Press Play on a song or start something else to go back to music.
 - Starting a station ends [casting](casting.md) to a device; the station plays on this computer.
 - If the stream fails, Listen shows a message with the station name and the reason.
+- If a station that was playing is cut off, Listen opens it again, up to three times with a short pause in between. If that does not help, it says "Could not reach …" and the station stays, stopped; **Play** opens it again.
 
 ## Finding and sorting stations
 

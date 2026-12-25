@@ -632,7 +632,7 @@ impl Listen {
         // The queue comes as it played there: Album Play's albums already expanded, a shuffle already
         // done. It is never expanded or shuffled again here, and an expansion of a list started here
         // before (still on its way) is dropped.
-        self.album_list_gen += 1;
+        self.queue_replaced();
         let modes = Modes::of_record(&record);
         // Shuffle comes as a flag on the queue (the order is the other device's shuffled one already).
         let shuffle = match modes.as_ref().and_then(|m| m.play_mode) {

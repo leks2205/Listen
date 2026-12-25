@@ -577,6 +577,8 @@ pub struct Listen {
     pub item: item::ItemState,
     /// Reconnecting to the saved server at start-up.
     pub connecting: bool,
+    /// Servers being connected behind the browsed one.
+    connecting_behind: std::collections::HashSet<ServerId>,
     pub images: Images,
     http: reqwest::Client,
     /// For servers set to ignore certificate errors (artwork).
@@ -1028,7 +1030,7 @@ pub enum Message {
     /// song was given up; `None`: asked while waiting for the server.
     ServerAnswered {
         token: u64,
-        answers: bool,
+        answer: transport::Answer,
         failed: Option<String>,
     },
     /// A music deck (0 or 1) reports.
@@ -1244,6 +1246,7 @@ impl Listen {
             palette: palette::PaletteState::default(),
             item: item::ItemState::default(),
             connecting: false,
+            connecting_behind: Default::default(),
             http,
             insecure_http,
             decks: decks::Decks::default(),
@@ -1634,17 +1637,13 @@ impl Listen {
             return;
         }
         let Some(saved) = self.paths.as_ref().and_then(|p| SavedQueue::load(&p.queue_file())) else { return };
-        if saved.queue.current().is_none() {
-            return;
+        // Also a queue that had run out (its last song is known), and an empty one: shuffle and repeat
+        // are part of it.
+        self.queue = saved.queue;
+        let at = drop_restored_bridge(&mut self.queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
+        if self.queue.current().is_some() {
+            self.wait_at(at);
         }
-        let mut queue = saved.queue;
-        let at = drop_restored_bridge(&mut queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
-        if queue.current().is_none() {
-            return;
-        }
-        self.queue = queue;
-        self.playback.position = at;
-        self.restored = Some(at);
     }
 
     /// Test hook: the state right after a queue was restored at start-up.
@@ -1907,6 +1906,7 @@ impl Listen {
         };
         let Some(secret) = self.secret_of(&server) else { return Task::none() };
         let options = self.config.options_of(&id);
+        self.connecting_behind.insert(id.clone());
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
             Message::Connected(id.clone(), r)
         })
@@ -2696,10 +2696,15 @@ impl Listen {
             && at.elapsed() > LIMIT
         {
             tracing::warn!("Auto-DJ: a fill did not come back in time; asking again");
-            self.autodj_busy = false;
-            self.autodj_since = None;
-            self.autodj_gen += 1;
+            self.autodj_outdated();
         }
+    }
+
+    /// A fill still being fetched is not wanted any more, and does not hold back the next one.
+    fn autodj_outdated(&mut self) {
+        self.autodj_busy = false;
+        self.autodj_since = None;
+        self.autodj_gen += 1;
     }
 
     // ---- playback ---------------------------------------------------------------
@@ -4164,6 +4169,7 @@ impl Listen {
                 self.login.error = Some(e);
             }
             Message::Connected(id, Ok(handle)) => {
+                self.connecting_behind.remove(&id);
                 let (quality, transcode) = self.stream_settings();
                 handle.0.set_stream_quality(quality);
                 handle.0.set_transcode(&transcode);
@@ -4198,6 +4204,8 @@ impl Listen {
                 return self.queue_covers(&id);
             }
             Message::Connected(id, Err(e)) => {
+                self.connecting_behind.remove(&id);
+                let go_on = self.connecting_failed(&id, &e);
                 // A YouTube Music sign-in that no longer works: its offline copies go.
                 if e.starts_with("authentication failed")
                     && self.config.servers.iter().any(|s| s.id == id && s.kind == SourceKind::YouTubeMusic)
@@ -4209,7 +4217,7 @@ impl Listen {
                 }
                 if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
                     tracing::warn!("background connection to {} failed: {e}", id.0);
-                    return Task::none();
+                    return go_on;
                 }
                 self.connecting = false;
                 let name = self
@@ -4230,6 +4238,7 @@ impl Listen {
                         servers::Failure::Unreachable { id, reason: e }
                     });
                 }
+                return go_on;
             }
             Message::RescanServer(id, full) => {
                 self.sources.remove(&id);
@@ -4467,8 +4476,8 @@ impl Listen {
                     Err(e) => return self.playback_failed(e),
                 }
             }
-            Message::ServerAnswered { token, answers, failed } => {
-                return self.server_answered(token, answers, failed);
+            Message::ServerAnswered { token, answer, failed } => {
+                return self.server_answered(token, answer, failed);
             }
             Message::Deck(deck, PlayerMsg::Ready(player)) => {
                 tracing::info!("mpv ready (deck {deck})");
@@ -5363,6 +5372,65 @@ mod autoplay_tests {
 }
 
 #[cfg(test)]
+mod restore_queue_tests {
+    use super::*;
+    use listen_core::queue::Repeat;
+
+    /// The app after a restart with `queue` saved.
+    fn restarted_with(name: &str, queue: Queue) -> Listen {
+        let dir = std::env::temp_dir().join(format!("listen-restore-{name}-{}", std::process::id()));
+        let paths = listen_core::config::Paths {
+            config_dir: dir.join("config"),
+            cache_dir: dir.join("cache"),
+            data_dir: dir.join("data"),
+        };
+        SavedQueue { queue, position_secs: 12.0 }.save(&paths.queue_file()).expect("saved");
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        s.ephemeral = false;
+        s.paths = Some(paths);
+        s.restore_queue();
+        s.ephemeral = true;
+        let _ = std::fs::remove_dir_all(dir);
+        s
+    }
+
+    #[test]
+    fn a_queue_that_ran_out_is_back_after_a_restart() {
+        let songs = crate::demo::album_songs(0);
+        let mut queue = Queue::new();
+        queue.set(songs.clone(), songs.len() - 1);
+        queue.repeat = Repeat::Off;
+        assert!(queue.skip_next().is_none());
+        let mut s = restarted_with("ended", queue);
+        assert_eq!(s.queue.len(), songs.len());
+        assert!(s.queue.current().is_none() && s.restored.is_none());
+        assert_eq!(s.playback.position, Duration::ZERO);
+        // As before the restart: what is added now comes next.
+        s.queue.add_last(crate::demo::album_songs(1), false);
+        assert_eq!(s.queue.upcoming(), crate::demo::album_songs(1).len());
+    }
+
+    #[test]
+    fn shuffle_and_repeat_come_back_with_an_empty_queue() {
+        let mut queue = Queue::new();
+        queue.toggle_shuffle();
+        queue.repeat = Repeat::All;
+        let s = restarted_with("empty", queue);
+        assert!(s.queue.shuffle());
+        assert_eq!(s.queue.repeat, Repeat::All);
+    }
+
+    #[test]
+    fn a_song_in_the_middle_waits_where_it_was() {
+        let mut queue = Queue::new();
+        queue.set(crate::demo::album_songs(0), 1);
+        let s = restarted_with("middle", queue);
+        assert_eq!(s.queue.current_position(), Some(1));
+        assert_eq!(s.restored, Some(Duration::from_secs(12)));
+    }
+}
+
+#[cfg(test)]
 mod autodj_generation_tests {
     use super::*;
 
@@ -5378,6 +5446,28 @@ mod autodj_generation_tests {
         let _ = s.update(Message::AutoDjFilled(stale, Ok(fill)));
         assert_eq!(s.queue.len(), before, "the stale fill queues nothing");
         assert!(s.autodj_busy, "and does not clear the running fetch's flag");
+    }
+
+    #[test]
+    fn a_fill_for_the_old_queue_stays_out_of_a_new_or_cleared_one() {
+        type Action = fn(&mut Listen);
+        let actions: [Action; 2] = [
+            |s| drop(s.update(Message::Queue(queue_ui::QueueMsg::ClearConfirmed))),
+            |s| drop(s.play_songs(crate::demo::album_songs(1), 0)),
+        ];
+        for action in actions {
+            let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+            s.autodj_gen += 1;
+            s.autodj_busy = true;
+            let generation = s.autodj_generation();
+            action(&mut s);
+            assert!(!s.autodj_busy, "the new queue can ask for its own songs");
+            let before = s.queue.len();
+            let songs = crate::demo::album_songs(2);
+            let fill = AutoDjFill { songs, similar: Default::default(), seed: "x".into() };
+            let _ = s.update(Message::AutoDjFilled(generation, Ok(fill)));
+            assert_eq!(s.queue.len(), before);
+        }
     }
 }
 
