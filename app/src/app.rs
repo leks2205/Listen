@@ -577,6 +577,8 @@ pub struct Listen {
     pub item: item::ItemState,
     /// Reconnecting to the saved server at start-up.
     pub connecting: bool,
+    /// Servers being connected behind the browsed one.
+    connecting_behind: std::collections::HashSet<ServerId>,
     pub images: Images,
     http: reqwest::Client,
     /// For servers set to ignore certificate errors (artwork).
@@ -1244,6 +1246,7 @@ impl Listen {
             palette: palette::PaletteState::default(),
             item: item::ItemState::default(),
             connecting: false,
+            connecting_behind: Default::default(),
             http,
             insecure_http,
             decks: decks::Decks::default(),
@@ -1903,6 +1906,7 @@ impl Listen {
         };
         let Some(secret) = self.secret_of(&server) else { return Task::none() };
         let options = self.config.options_of(&id);
+        self.connecting_behind.insert(id.clone());
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
             Message::Connected(id.clone(), r)
         })
@@ -4152,6 +4156,7 @@ impl Listen {
                 self.login.error = Some(e);
             }
             Message::Connected(id, Ok(handle)) => {
+                self.connecting_behind.remove(&id);
                 let (quality, transcode) = self.stream_settings();
                 handle.0.set_stream_quality(quality);
                 handle.0.set_transcode(&transcode);
@@ -4186,6 +4191,8 @@ impl Listen {
                 return self.queue_covers(&id);
             }
             Message::Connected(id, Err(e)) => {
+                self.connecting_behind.remove(&id);
+                let go_on = self.connecting_failed(&id, &e);
                 // A YouTube Music sign-in that no longer works: its offline copies go.
                 if e.starts_with("authentication failed")
                     && self.config.servers.iter().any(|s| s.id == id && s.kind == SourceKind::YouTubeMusic)
@@ -4197,7 +4204,7 @@ impl Listen {
                 }
                 if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
                     tracing::warn!("background connection to {} failed: {e}", id.0);
-                    return Task::none();
+                    return go_on;
                 }
                 self.connecting = false;
                 let name = self
@@ -4218,6 +4225,7 @@ impl Listen {
                         servers::Failure::Unreachable { id, reason: e }
                     });
                 }
+                return go_on;
             }
             Message::RescanServer(id, full) => {
                 self.sources.remove(&id);

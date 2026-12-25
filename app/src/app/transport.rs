@@ -7,7 +7,7 @@
 use super::menu::{MenuAction, MenuMsg};
 use super::{Listen, Message, PING_TIMEOUT};
 use iced::Task;
-use listen_core::model::{Song, SourceKind};
+use listen_core::model::{ServerId, Song, SourceKind};
 use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
 use std::time::Duration;
@@ -156,9 +156,9 @@ impl Listen {
             return self.skip_failed(reason);
         }
         let Some(source) = self.sources.get(&song.server_id).cloned() else {
-            // Nothing is connected (yet): no other song would play either.
+            // Its server is still being connected, or nothing is connected: no other song would play either.
             let known = self.config.servers.iter().any(|s| s.id == song.server_id);
-            if known && self.sources.is_empty() {
+            if known && (self.sources.is_empty() || self.still_connecting(&song.server_id)) {
                 return self.wait_for_server(&song);
             }
             return self.skip_failed(reason);
@@ -212,6 +212,22 @@ impl Listen {
         }
     }
 
+    fn still_connecting(&self, id: &ServerId) -> bool {
+        self.connecting_behind.contains(id)
+            || (self.connecting && self.config.active_server.as_ref() == Some(id))
+    }
+
+    /// A server could not be connected: its song that waited for that is skipped, unless nothing else is
+    /// connected either.
+    pub(super) fn connecting_failed(&mut self, id: &ServerId, reason: &str) -> Task<Message> {
+        let uid = self.queue.current().filter(|i| i.song.server_id == *id).map(|i| i.uid);
+        let waited = uid.is_some() && self.waiting.as_ref().map(|w| w.uid) == uid;
+        if waited && !self.sources.is_empty() && !self.sources.contains_key(id) {
+            return self.skip_failed(reason.to_string());
+        }
+        Task::none()
+    }
+
     /// The server of the current song refuses the sign-in, so no other of its songs would play: the song
     /// stays, paused, and Play tries again. The server is not asked again before that.
     fn sign_in_needed(&mut self) -> Task<Message> {
@@ -234,7 +250,7 @@ impl Listen {
         let name = server.map(|s| s.name.clone()).unwrap_or_default();
         tracing::warn!("{name} does not answer; “{}” waits for it", song.title);
         // While the app still connects to it there is nothing to report yet.
-        if !(self.connecting && self.config.active_server.as_ref() == Some(&song.server_id)) {
+        if !self.still_connecting(&song.server_id) {
             self.toast_error(crate::i18n::trf("Could not reach {}", &[&name]));
         }
         stop
@@ -929,6 +945,40 @@ mod tests {
         assert!(!s.playback.playing && s.waiting.is_none());
         assert_eq!(s.overlay.toasts.len(), 1);
         assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)));
+    }
+
+    #[test]
+    fn a_song_waits_while_its_server_is_still_being_connected() {
+        // Another server is there already.
+        let start = || {
+            let mut s = live_on_a_dead_server();
+            let id = s.queue.current().unwrap().song.server_id.clone();
+            let source = s.sources.remove(&id).unwrap();
+            s.sources.insert(ServerId("other".into()), source.clone());
+            s.config.servers.push(listen_core::config::ServerConfig {
+                id: id.clone(),
+                name: "NAS".into(),
+                kind: SourceKind::Subsonic,
+                url: "http://127.0.0.1:1".into(),
+                username: "me".into(),
+            });
+            s.connecting_behind.insert(id.clone());
+            fail_ladder(&mut s);
+            assert_eq!(s.queue.current_position(), Some(1));
+            assert!(s.waiting.is_some() && s.overlay.toasts.is_empty(), "nothing to report yet");
+            (s, id, source)
+        };
+        let (mut s, id, source) = start();
+        let _ = s.update(Message::Connected(id, Ok(crate::app::SourceHandle(source))));
+        assert!(s.keep_going().is_some(), "the server is asked and the song starts");
+        assert_eq!(s.queue.current_position(), Some(1));
+        // It could not be connected: its songs are skipped, the other server's go on.
+        let (mut s, id, _) = start();
+        let _ = s.update(Message::Connected(id, Err("refused".into())));
+        assert_eq!(s.queue.current_position(), Some(2));
+        assert!(s.waiting.is_none() && s.playback.playing);
+        fail_ladder(&mut s);
+        assert_eq!(s.queue.current_position(), Some(3), "not waited for any more");
     }
 
     #[test]
