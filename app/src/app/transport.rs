@@ -237,4 +237,180 @@ mod tests {
         fail_ladder(&mut s);
         assert!(!s.playback.playing && s.playback.idle, "idle: whatever gets queued next starts");
     }
+
+    // ---- nothing loaded in mpv ----------------------------------------------------------
+
+    /// The app as it really runs (not demo mode): a deck that takes commands, the first song playing.
+    fn live() -> Listen {
+        let (mut s, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        let _ = s.update(Message::Deck(0, PlayerMsg::Ready(listen_player::Player::inert())));
+        s.queue.set(demo::album_songs(0), 0);
+        s.playback.playing = true;
+        s.playback.position = Duration::from_secs(50);
+        s
+    }
+
+    /// [`live`] on the last song.
+    fn live_on_the_last_song() -> Listen {
+        let mut s = live();
+        let songs = demo::album_songs(0);
+        s.queue.set(songs.clone(), songs.len() - 1);
+        s
+    }
+
+    /// The stream of the song being started arrived.
+    fn resolved(s: &mut Listen) {
+        let current = Ok(listen_player::Track::url("/music/song.flac"));
+        let _ = s.update(Message::StreamsResolved { token: s.play_token, current, next: None });
+    }
+
+    /// Presses Play and returns where the song is loaded; `None`: nothing was loaded, only unpaused.
+    fn press_play(s: &mut Listen) -> Option<Duration> {
+        let token = s.play_token;
+        let _ = s.update(Message::TogglePlay);
+        if s.play_token == token {
+            return None;
+        }
+        Some(s.resume_at.filter(|(t, _)| *t == s.play_token).map_or(Duration::ZERO, |(_, at)| at))
+    }
+
+    #[test]
+    fn play_after_the_queue_ended_starts_the_last_song_again() {
+        let mut s = live_on_the_last_song();
+        let last = title(&s);
+        ended(&mut s);
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO), "mpv is empty: the song is loaded again");
+        assert_eq!(title(&s), last);
+        resolved(&mut s);
+        assert!(s.playback.playing);
+        assert_eq!(press_play(&mut s), None, "from here on Play and Pause are mpv's");
+        assert!(!s.playback.playing);
+    }
+
+    #[test]
+    fn play_after_the_queue_ended_goes_on_with_songs_added_since() {
+        let mut s = live_on_the_last_song();
+        ended(&mut s);
+        s.queue.add_last(demo::album_songs(1), false);
+        let _ = s.update(Message::TogglePlay);
+        assert_eq!(title(&s), demo::album_songs(1)[0].title);
+    }
+
+    #[test]
+    fn songs_added_after_the_queue_ended_start_at_once() {
+        let mut s = live_on_the_last_song();
+        ended(&mut s);
+        let add = super::super::menu::MenuMsg::Songs(MenuAction::AddToQueue, Ok(demo::album_songs(1)));
+        let _ = s.update(Message::Menu(add));
+        assert_eq!(title(&s), demo::album_songs(1)[0].title);
+    }
+
+    #[test]
+    fn play_after_reloading_mpv_resumes_the_song() {
+        let mut s = live();
+        let _ = s.update(Message::Audio(super::super::audio::AudioMsg::ReloadMpv));
+        let _ = s.update(Message::Deck(0, PlayerMsg::Ready(listen_player::Player::inert())));
+        // A fresh mpv reports "not paused" while it is empty.
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Paused(false))));
+        assert!(!s.playback.playing, "nothing plays after the reload");
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)));
+    }
+
+    #[test]
+    fn play_after_every_song_failed_tries_again() {
+        let mut s = live();
+        s.queue.repeat = listen_core::queue::Repeat::All;
+        for _ in 0..s.queue.len() {
+            fail_ladder(&mut s);
+        }
+        assert!(!s.playback.playing);
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+    }
+
+    fn station() -> listen_source::InternetRadio {
+        listen_source::InternetRadio {
+            id: "r".into(),
+            name: "Radio".into(),
+            stream_url: "http://radio.example/live".into(),
+            home_page_url: None,
+            image_id: None,
+        }
+    }
+
+    fn play_station(s: &mut Listen) {
+        s.radio.stations = vec![station()];
+        let _ = s.update(Message::Radio(super::super::radio::RadioMsg::Play("r".into())));
+        assert!(s.radio.active.is_some() && s.playback.playing);
+    }
+
+    #[test]
+    fn play_after_a_station_goes_back_to_the_queue() {
+        for failed in [false, true] {
+            let mut s = live();
+            play_station(&mut s);
+            let _ =
+                s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Position(Duration::from_secs(600)))));
+            if failed {
+                fail(&mut s);
+            } else {
+                let _ = s.update(Message::Stop);
+            }
+            assert!(s.radio.active.is_none() && !s.playback.playing);
+            assert_eq!(s.playback.position, Duration::ZERO, "the station's time is not the song's");
+            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        }
+    }
+
+    #[test]
+    fn play_starts_a_station_again_whose_stream_ended() {
+        let mut s = live();
+        play_station(&mut s);
+        ended(&mut s);
+        assert!(!s.playback.playing);
+        assert!(press_play(&mut s).is_some(), "the stream is opened again");
+        assert!(s.radio.active.is_some() && s.playback.playing);
+        assert_eq!(press_play(&mut s), None);
+        assert!(!s.playback.playing, "then Pause pauses it");
+    }
+
+    #[test]
+    fn a_seek_or_stop_before_the_first_play_moves_where_it_starts() {
+        let mut s = live();
+        s.playback.playing = false;
+        s.restore_for_test(Duration::from_secs(25));
+        let _ = s.update(Message::Seek(8.0));
+        assert_eq!(s.playback.position, Duration::from_secs(8));
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(8)));
+        resolved(&mut s);
+
+        s.restore_for_test(Duration::from_secs(25));
+        let _ = s.update(Message::Stop);
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+    }
+
+    #[test]
+    fn nothing_claims_to_play_after_mpv_died() {
+        let mut s = live();
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Crashed)));
+        assert!(!s.playback.playing);
+        for _ in 0..2 {
+            let _ = s.update(Message::TogglePlay);
+            resolved(&mut s);
+            assert!(!s.playback.playing, "there is no player");
+        }
+        let _ = s.update(Message::Next);
+        resolved(&mut s);
+        assert!(!s.playback.playing);
+        // "Reload mpv" brings a player back.
+        let _ = s.update(Message::Deck(0, PlayerMsg::Ready(listen_player::Player::inert())));
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        resolved(&mut s);
+        assert!(s.playback.playing);
+    }
+
+    // ---- pressed while the stream is still being looked up --------------------------------
+
+    // ---- a queue that ran past its end ----------------------------------------------------
+
+    // ---- the server is gone -----------------------------------------------------------------
 }

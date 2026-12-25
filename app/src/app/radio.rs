@@ -491,6 +491,10 @@ impl Listen {
         if self.radio.active.as_ref().is_some_and(|a| a.station.id == station.id) {
             return self.radio_stop();
         }
+        self.radio_start(station)
+    }
+
+    fn radio_start(&mut self, station: InternetRadio) -> Task<Message> {
         // A station plays on this computer: casting ends.
         let uncast = self.dlna_release();
         let cancel = Task::batch([uncast, self.mix_cancel("a radio station started")]);
@@ -502,7 +506,9 @@ impl Listen {
         self.playback.reset_scrobble();
         self.seek_preview = None;
         self.fader.pos_at = None;
-        self.playback.playing = true;
+        // Ended or not before: the queue rests while the station is on.
+        self.playback.idle = false;
+        self.playback.playing = self.decks.has_active() || self.mock_playback();
         let track = Track::url(station.stream_url.clone());
         self.radio.active = Some(ActiveStation { station, title: None });
         if self.mock_playback() {
@@ -514,6 +520,8 @@ impl Listen {
     pub(super) fn radio_stop(&mut self) -> Task<Message> {
         self.radio.active = None;
         self.bump_token();
+        // The station's time is not the song's: the queue goes on with its song from the start.
+        self.wait_at(Duration::ZERO);
         self.stop_player()
     }
 
@@ -538,12 +546,12 @@ impl Listen {
             E::Duration(_) | E::Advanced | E::Restarted => Some(Task::none()),
             E::Error(e) => {
                 let name = self.radio.active.take().map(|a| a.station.name).unwrap_or_default();
-                self.playback.playing = false;
+                self.wait_at(Duration::ZERO);
                 self.toast_error(format!("The stream of “{name}” failed: {e}"));
                 Some(Task::none())
             }
             E::Ended => {
-                self.playback.playing = false;
+                self.wait_at(Duration::ZERO);
                 Some(Task::none())
             }
             _ => None,
@@ -557,6 +565,10 @@ impl Listen {
         }
         if self.radio.active.is_some() {
             return match message {
+                // The stream is gone (it ended, or mpv was reloaded): open it again.
+                Message::TogglePlay if self.restored.is_some() => {
+                    self.radio.active.take().map(|a| self.radio_start(a.station))
+                }
                 Message::TogglePlay => {
                     let pause = self.playback.playing;
                     self.playback.playing = !pause;
@@ -681,7 +693,10 @@ impl Listen {
         self.config.settings.playback.audio_player = player;
         self.save_config();
         if was_jukebox {
-            // Back to mpv: the server stops; the song starts again here.
+            // Back to mpv, where nothing is loaded: the server stops; Play goes on with the song here.
+            if self.queue.current().is_some() {
+                self.wait_at(self.playback.position);
+            }
             self.playback.playing = false;
             return self.jukebox_task(JukeboxCmd::Stop);
         }

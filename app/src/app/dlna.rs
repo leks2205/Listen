@@ -538,14 +538,12 @@ impl Listen {
         if was_playing {
             let start = self.start_current();
             if position >= MIN_RESUME {
-                self.resume_at = Some((self.play_token, position));
+                self.resume_from(position);
             }
             return Task::batch([stop, start]);
         }
         // Paused: it waits here, and the next Play starts it at that position.
-        self.playback.playing = false;
-        self.playback.position = position;
-        self.restored = Some(position);
+        self.wait_at(position);
         stop
     }
 
