@@ -1662,6 +1662,10 @@ impl Listen {
         // Also a queue that had run out (its last song is known), and an empty one: shuffle and repeat
         // are part of it.
         self.queue = saved.queue;
+        // Versions that did not know the last song of a finished queue: nobody can say what comes next.
+        if self.queue.current().is_none() && self.queue.upcoming() == self.queue.len() {
+            self.queue.clear();
+        }
         let at = drop_restored_bridge(&mut self.queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
         if self.queue.current().is_some() {
             self.wait_at(at);
@@ -5461,6 +5465,21 @@ mod restore_queue_tests {
         // As before the restart: what is added now comes next.
         s.queue.add_last(crate::demo::album_songs(1), false);
         assert_eq!(s.queue.upcoming(), crate::demo::album_songs(1).len());
+    }
+
+    #[test]
+    fn a_finished_queue_of_an_older_version_does_not_start_over() {
+        let mut queue = Queue::new();
+        queue.set(crate::demo::album_songs(0), 0);
+        queue.repeat = Repeat::All;
+        let mut saved = serde_json::to_value(&queue).unwrap();
+        saved["position"] = serde_json::Value::Null;
+        saved.as_object_mut().unwrap().remove("ended_after");
+        let mut s = restarted_with("older", serde_json::from_value(saved).unwrap());
+        assert!(s.queue.is_empty());
+        assert_eq!(s.queue.repeat, Repeat::All);
+        s.queue.add_last(crate::demo::album_songs(1), false);
+        assert_eq!(s.queue.current().map(|i| &i.song.id), Some(&crate::demo::album_songs(1)[0].id));
     }
 
     #[test]
