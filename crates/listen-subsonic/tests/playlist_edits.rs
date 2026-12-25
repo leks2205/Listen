@@ -19,8 +19,19 @@ async fn answer(songs: Songs, line: String) -> String {
         url.query_pairs().filter(|(k, _)| k == key).map(|(_, v)| v.into_owned()).collect()
     };
     let mut body = String::new();
-    if url.path().ends_with("getPlaylist") {
+    let missing = |id: &str| id.starts_with("missing");
+    if url.path().ends_with("ping") && songs.lock().unwrap().iter().any(|s| missing(s)) {
+        body = r#","type":"navidrome","serverVersion":"0.66.0""#.into();
+    } else if url.path().ends_with("login") {
+        return r#"{"token":"tok"}"#.into();
+    } else if url.path().ends_with("api/playlist/p/tracks") {
         let now = songs.lock().unwrap().clone();
+        let rows: Vec<String> =
+            now.iter().map(|id| format!(r#"{{"mediaFileId":"{id}","missing":{}}}"#, missing(id))).collect();
+        return format!("[{}]", rows.join(","));
+    } else if url.path().ends_with("getPlaylist") {
+        // Navidrome says nothing of songs whose file is missing.
+        let now: Vec<String> = songs.lock().unwrap().iter().filter(|id| !missing(id)).cloned().collect();
         let entries: Vec<String> =
             now.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}"}}"#)).collect();
         body = format!(r#","playlist":{{"id":"p","name":"P","entry":[{}]}}"#, entries.join(","));
@@ -141,4 +152,15 @@ async fn an_order_for_an_old_view_is_saved_only_when_the_songs_are_the_same() {
     let (s, list) = fake(&["1", "2", "3", "4"]).await;
     assert!(s.set_playlist_entries_order("p", seen, &[2, 0, 1]).await.is_err());
     assert_eq!(*list.lock().unwrap(), ["1", "2", "3", "4"]);
+}
+
+#[tokio::test]
+async fn a_song_whose_file_is_missing_stays_in_the_playlist_when_it_is_sorted() {
+    // Its drive is not mounted right now: Navidrome hides the song until it is back.
+    let (s, list) = fake(&["1", "missing 2", "3", "4", "missing 5"]).await;
+    let seen = ids(&["1", "3", "4"]);
+    s.move_playlist_entry("p", PlaylistView::whole(&seen), 2, 0).await.unwrap();
+    assert_eq!(*list.lock().unwrap(), ["4", "missing 2", "1", "3", "missing 5"]);
+    s.set_playlist_order("p", &[1, 2, 0]).await.unwrap();
+    assert_eq!(*list.lock().unwrap(), ["1", "missing 2", "3", "4", "missing 5"]);
 }

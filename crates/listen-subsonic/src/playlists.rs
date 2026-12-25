@@ -121,7 +121,29 @@ impl Subsonic {
 
     /// `createPlaylist` with the songs the playlist `id` should have; the caller holds `edit_playlist`.
     pub(super) async fn replace_songs(&self, id: &str, songs: &[String]) -> Result<()> {
-        self.call::<Value>("createPlaylist", "", &replace_params(id, songs)).await.map(|_| ())
+        let mut songs = songs.to_vec();
+        for (at, song) in self.missing_songs(id).await {
+            songs.insert(at.min(songs.len()), song);
+        }
+        self.call::<Value>("createPlaylist", "", &replace_params(id, &songs)).await.map(|_| ())
+    }
+
+    /// The songs of a playlist whose files are missing (a drive that is not mounted), with their places:
+    /// Navidrome leaves them out of `getPlaylist` until they are back, so a list written without them would
+    /// lose them for good.
+    async fn missing_songs(&self, id: &str) -> Vec<(usize, String)> {
+        if !self.navidrome().await || !self.features().bfr {
+            return Vec::new();
+        }
+        let rows = match self.native_get(&format!("playlist/{id}/tracks"), &Vec::new()).await {
+            Ok((rows, _)) => rows,
+            Err(e) => {
+                tracing::warn!("could not ask for the missing songs of a playlist: {e}");
+                return Vec::new();
+            }
+        };
+        let missing = rows.iter().enumerate().filter(|(_, row)| row["missing"].as_bool() == Some(true));
+        missing.filter_map(|(at, row)| Some((at, row["mediaFileId"].as_str()?.to_string()))).collect()
     }
 
     /// `updatePlaylist` with `update`.
