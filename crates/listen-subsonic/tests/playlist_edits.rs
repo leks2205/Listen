@@ -1,0 +1,108 @@
+//! Edits of a playlist that changed since the user opened it, against a fake server that keeps one
+//! playlist and answers changes late.
+
+use listen_core::model::ServerId;
+use listen_source::{MusicSource, SourceError};
+use listen_subsonic::Subsonic;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+type Songs = Arc<Mutex<Vec<String>>>;
+
+/// Applies one request to the playlist and answers like Subsonic. A change works on the list as it is
+/// when the answer goes out, like a slow server.
+async fn answer(songs: Songs, line: String) -> String {
+    let target = line.split(' ').nth(1).unwrap_or("/").to_string();
+    let url = url::Url::parse(&format!("http://fake{target}")).unwrap();
+    let all = |key: &str| -> Vec<String> {
+        url.query_pairs().filter(|(k, _)| k == key).map(|(_, v)| v.into_owned()).collect()
+    };
+    let mut body = String::new();
+    if url.path().ends_with("getPlaylist") {
+        let now = songs.lock().unwrap().clone();
+        let entries: Vec<String> =
+            now.iter().map(|id| format!(r#"{{"id":"{id}","title":"{id}"}}"#)).collect();
+        body = format!(r#","playlist":{{"id":"p","name":"P","entry":[{}]}}"#, entries.join(","));
+    } else {
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let mut now = songs.lock().unwrap();
+        if url.path().ends_with("createPlaylist") {
+            *now = all("songId");
+        } else {
+            let gone: Vec<usize> = all("songIndexToRemove").iter().map(|i| i.parse().unwrap()).collect();
+            let mut at = 0;
+            now.retain(|_| {
+                at += 1;
+                !gone.contains(&(at - 1))
+            });
+            now.extend(all("songIdToAdd"));
+        }
+    }
+    format!(r#"{{"subsonic-response":{{"status":"ok","version":"1.16.1"{body}}}}}"#)
+}
+
+async fn fake(songs: &[&str]) -> (Subsonic, Songs) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}/", listener.local_addr().unwrap());
+    let state: Songs = Arc::new(Mutex::new(songs.iter().map(|s| s.to_string()).collect()));
+    let shared = state.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else { return };
+            let songs = shared.clone();
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let text = answer(songs, head.lines().next().unwrap_or("").to_string()).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+        }
+    });
+    (Subsonic::new(ServerId("t".into()), &base, "alice", "pw").unwrap(), state)
+}
+
+fn row(index: usize, id: &str) -> (usize, String) {
+    (index, id.to_string())
+}
+
+#[tokio::test]
+async fn a_song_removed_elsewhere_does_not_shift_the_removal() {
+    // The user sees 1 2 3 4 5; another device removed 1 since.
+    let (s, list) = fake(&["2", "3", "4", "5"]).await;
+    assert_eq!(s.remove_playlist_entries("p", &[row(2, "3")]).await.unwrap(), [1]);
+    assert_eq!(*list.lock().unwrap(), ["2", "4", "5"]);
+    // The song itself is gone: an error, and the playlist stays as it is.
+    let gone = s.remove_playlist_entries("p", &[row(2, "3")]).await;
+    assert!(matches!(gone, Err(SourceError::Other(_))), "{gone:?}");
+    assert_eq!(*list.lock().unwrap(), ["2", "4", "5"]);
+}
+
+#[tokio::test]
+async fn a_second_removal_before_the_first_answer_takes_its_own_song() {
+    let (s, list) = fake(&["1", "2", "3", "4", "5"]).await;
+    // Both positions are of the view with all five songs.
+    let (first, chosen) = ([row(0, "1")], [row(2, "3")]);
+    let (a, b) = tokio::join!(s.remove_playlist_entries("p", &first), async {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        s.remove_playlist_entries("p", &chosen).await
+    });
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(*list.lock().unwrap(), ["2", "4", "5"]);
+}
+
+#[tokio::test]
+async fn a_song_added_during_a_move_stays() {
+    let (s, list) = fake(&["1", "2", "3"]).await;
+    let new = ["4".to_string()];
+    let (a, b) = tokio::join!(s.move_in_playlist("p", 2, 0), s.add_to_playlist("p", &new));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(*list.lock().unwrap(), ["3", "1", "2", "4"]);
+}

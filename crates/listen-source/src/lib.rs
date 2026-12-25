@@ -516,6 +516,34 @@ pub fn reorder_moves(order: &[usize]) -> Vec<(usize, usize)> {
     moves
 }
 
+/// Where playlist entries are now: `entries` are (position, song id) as the user sees them, `now` the
+/// playlist's song ids as they are. Each entry keeps its position if its song is still there, else it is the
+/// nearest other place of that song (the first of two equally near). `None` when a song is not in the
+/// playlist (often enough). The answer has one distinct position per entry, in the order of `entries`.
+pub fn locate_entries(now: &[&str], entries: &[(usize, String)]) -> Option<Vec<usize>> {
+    let mut taken = vec![false; now.len()];
+    let mut found: Vec<Option<usize>> = entries
+        .iter()
+        .map(|(i, song)| {
+            let here = now.get(*i) == Some(&song.as_str()) && !std::mem::replace(&mut taken[*i], true);
+            here.then_some(*i)
+        })
+        .collect();
+    for (place, (i, song)) in found.iter_mut().zip(entries).filter(|(place, _)| place.is_none()) {
+        let at = (0..now.len())
+            .filter(|&at| !taken[at] && now[at] == song.as_str())
+            .min_by_key(|at| at.abs_diff(*i))?;
+        taken[at] = true;
+        *place = Some(at);
+    }
+    found.into_iter().collect()
+}
+
+/// The error for a playlist edit that no longer fits the playlist (another device changed it).
+pub fn playlist_changed() -> SourceError {
+    SourceError::Other("the playlist changed on the server; open it again".into())
+}
+
 /// A Navidrome smart playlist as the editor saves and loads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SmartPlaylistDef {
@@ -692,6 +720,17 @@ pub trait MusicSource: Send + Sync {
     async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> Result<()> {
         let _ = (id, indices);
         Err(SourceError::Unsupported)
+    }
+    /// Removes entries given as (position, song id) of the view the user chose them in. That view may be
+    /// old, so the playlist is looked at again and [`locate_entries`] says where the songs are now; when one
+    /// is gone nothing is removed ([`playlist_changed`]). Answers the positions that were removed, in the
+    /// order of `entries`: when they differ from the given ones, the caller's view is out of date.
+    async fn remove_playlist_entries(&self, id: &str, entries: &[(usize, String)]) -> Result<Vec<usize>> {
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let at = locate_entries(&now, entries).ok_or_else(playlist_changed)?;
+        self.remove_from_playlist(id, &at).await?;
+        Ok(at)
     }
     /// The rules of a smart playlist (`Ok(None)`: a plain playlist). Navidrome only.
     async fn smart_playlist(&self, id: &str) -> Result<Option<SmartPlaylistDef>> {
@@ -1075,6 +1114,7 @@ mod tests {
     struct Fake {
         calls: Mutex<Vec<String>>,
         similar: Option<SimilarFn>,
+        playlist: Vec<Song>,
     }
 
     type SimilarFn = fn(&Song) -> Result<Vec<Song>>;
@@ -1138,7 +1178,11 @@ mod tests {
             Ok(vec![])
         }
         async fn playlist_songs(&self, _: &str) -> Result<Vec<Song>> {
-            Ok(vec![])
+            Ok(self.playlist.clone())
+        }
+        async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> Result<()> {
+            self.calls.lock().unwrap().push(format!("remove {id} {indices:?}"));
+            Ok(())
         }
         async fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<()> {
             self.calls.lock().unwrap().push(format!("favorite {ids:?} {favorite}"));
@@ -1255,6 +1299,43 @@ mod tests {
         assert!(f.calls.lock().unwrap().is_empty(), "nothing moved");
         f.set_playlist_order("p", &[1, 0]).await.unwrap();
         assert_eq!(*f.calls.lock().unwrap(), vec!["move p 1 0"]);
+    }
+
+    fn rows(rows: &[(usize, &str)]) -> Vec<(usize, String)> {
+        rows.iter().map(|(i, id)| (*i, id.to_string())).collect()
+    }
+
+    #[test]
+    fn a_playlist_entry_is_found_where_its_song_is_now() {
+        let at = |now: &[&str], entries| locate_entries(now, &rows(entries));
+        assert_eq!(at(&["a", "b", "c"], &[(1, "b")]), Some(vec![1]));
+        // Another device removed "a": the song the user chose moved up.
+        assert_eq!(at(&["b", "c", "d"], &[(1, "b"), (3, "d")]), Some(vec![0, 2]));
+        // The position is past the end now.
+        assert_eq!(at(&["d"], &[(3, "d")]), Some(vec![0]));
+        // The same song twice: the place the user chose, else the nearest one.
+        assert_eq!(at(&["a", "b", "a"], &[(2, "a")]), Some(vec![2]));
+        assert_eq!(at(&["a", "b", "c", "a"], &[(4, "a")]), Some(vec![3]));
+        assert_eq!(at(&["a", "b", "a"], &[(1, "a"), (3, "a")]), Some(vec![0, 2]));
+        // An entry that still fits keeps its place, also when a moved one comes first in the list.
+        assert_eq!(at(&["a", "b", "a"], &[(1, "a"), (0, "a")]), Some(vec![2, 0]));
+        // Gone, or not there as often: nothing is guessed.
+        assert_eq!(at(&["b", "c"], &[(0, "a")]), None);
+        assert_eq!(at(&["a", "b"], &[(0, "a"), (1, "a")]), None);
+        assert_eq!(at(&[], &[(0, "a")]), None);
+        assert_eq!(at(&["a"], &[]), Some(vec![]));
+    }
+
+    #[tokio::test]
+    async fn removing_entries_from_a_changed_playlist_never_takes_another_song() {
+        // The user saw a, b, c, d; another device removed "a" since.
+        let f = Fake { playlist: songs(&["b", "c", "d"]), ..Fake::default() };
+        assert_eq!(f.remove_playlist_entries("p", &rows(&[(2, "c")])).await.unwrap(), [1]);
+        assert_eq!(*f.calls.lock().unwrap(), vec!["remove p [1]"]);
+        // A song that is gone: an error, and nothing else is removed in its place.
+        let gone = f.remove_playlist_entries("p", &rows(&[(0, "a"), (1, "b")])).await;
+        assert!(matches!(gone, Err(SourceError::Other(_))));
+        assert_eq!(f.calls.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]
