@@ -94,8 +94,11 @@ pub enum DlnaMsg {
         token: u64,
         result: Result<Box<Polled>, String>,
     },
-    /// A fire-and-forget action finished.
-    Done(Result<(), String>),
+    /// A fire-and-forget action on this device finished.
+    Done {
+        device: String,
+        result: Result<(), String>,
+    },
     VolumeDone,
 }
 
@@ -294,8 +297,16 @@ impl Listen {
         }
     }
 
-    fn dlna_done(result: Result<(), listen_dlna::Error>) -> Message {
-        Message::Dlna(DlnaMsg::Done(result.map_err(err)))
+    /// An action on a renderer in the background.
+    fn dlna_run<F, Fut>(renderer: Renderer, f: F) -> Task<Message>
+    where
+        F: FnOnce(Renderer) -> Fut,
+        Fut: std::future::Future<Output = Result<(), listen_dlna::Error>> + Send + 'static,
+    {
+        let device = renderer.name.clone();
+        Task::perform(f(renderer), move |result| {
+            Message::Dlna(DlnaMsg::Done { device: device.clone(), result: result.map_err(err) })
+        })
     }
 
     /// An action on the connected renderer. Like every iced `Task` it does nothing until it is
@@ -306,7 +317,7 @@ impl Listen {
         Fut: std::future::Future<Output = Result<(), listen_dlna::Error>> + Send + 'static,
     {
         match &self.dlna.cast {
-            Some(c) => Task::perform(f(c.renderer.clone()), Self::dlna_done),
+            Some(c) => Self::dlna_run(c.renderer.clone(), f),
             None => Task::none(),
         }
     }
@@ -404,11 +415,10 @@ impl Listen {
                 );
             }
             DlnaMsg::Polled { token, result } => return self.dlna_polled(token, result),
-            DlnaMsg::Done(result) => {
+            DlnaMsg::Done { device, result } => {
                 if let Err(e) = result {
-                    tracing::warn!("DLNA: {e}");
-                    let name = self.dlna_device().unwrap_or("The device").to_string();
-                    self.toast_warning(format!("{name}: {e}"));
+                    tracing::warn!("DLNA: {device}: {e}");
+                    self.toast_warning(format!("{device}: {e}"));
                 }
             }
             DlnaMsg::VolumeDone => {
@@ -465,7 +475,7 @@ impl Listen {
         };
         let mut tasks = Vec::new();
         if let Some(old) = old {
-            tasks.push(Task::perform(async move { old.stop().await }, Self::dlna_done));
+            tasks.push(Self::dlna_run(old, |r| async move { r.stop().await }));
         } else {
             // mpv rests while casting.
             tasks.push(self.mix_cancel("casting started"));
@@ -532,8 +542,7 @@ impl Listen {
         self.playback.muted = cast.local_volume.1;
         self.dlna.resume = None;
         self.load_ended();
-        let renderer = cast.renderer;
-        Task::perform(async move { renderer.stop().await }, Self::dlna_done)
+        Self::dlna_run(cast.renderer, |r| async move { r.stop().await })
     }
 
     /// Asks the device to stop because Listen leaves (a `Task` no longer runs then); the answer comes
@@ -590,7 +599,11 @@ impl Listen {
                 if cast.fails >= DLNA_MAX_POLL_FAILS {
                     let name = cast.renderer.name.clone();
                     self.toast_error(format!("Lost the connection to {name}; playing on this computer."));
-                    return self.dlna_disconnect();
+                    // It is asked to stop as well, but that it does not answer is known by now.
+                    return self.dlna_disconnect().then(|m| match m {
+                        Message::Dlna(DlnaMsg::Done { .. }) => Task::none(),
+                        m => Task::done(m),
+                    });
                 }
                 return Task::none();
             }

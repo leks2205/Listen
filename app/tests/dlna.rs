@@ -355,6 +355,36 @@ fn a_device_that_vanishes_hands_playback_back() {
     assert!(!s.dlna_casting());
 }
 
+/// The messages on screen that name a problem with the device.
+fn device_errors(s: &Listen) -> Vec<String> {
+    let texts = s.overlay.toasts.iter().map(|t| t.message.clone());
+    texts.filter(|t| t.contains("Action Failed")).collect()
+}
+
+#[test]
+fn a_lost_device_is_reported_once() {
+    let (mut s, fake) = connected(plain());
+    fake.state().failing = true;
+    for _ in 1..listen::app::dlna::DLNA_MAX_POLL_FAILS {
+        let _ = s.dlna_poll_failed_for_test();
+    }
+    // It is asked to stop all the same: maybe only the answers got lost.
+    for message in run(s.dlna_poll_failed_for_test()) {
+        let _ = s.update(message);
+    }
+    assert!(fake.actions().ends_with(&["Stop".to_string()]), "{:?}", fake.actions());
+    assert_eq!(device_errors(&s), Vec::<String>::new());
+}
+
+#[test]
+fn a_device_that_does_not_stop_is_named() {
+    let (mut s, fake) = connected(plain());
+    fake.state().failing = true;
+    common::settle(&mut s, Message::Dlna(DlnaMsg::Disconnect), 4, run);
+    let errors = device_errors(&s);
+    assert!(matches!(&errors[..], [e] if e.starts_with("Fake Speaker: ")), "{errors:?}");
+}
+
 #[test]
 fn leaving_listen_stops_the_device() {
     let (mut s, fake) = connected(plain());
