@@ -357,7 +357,7 @@ impl Listen {
         self.stop_first = true;
         let task = self.start_current();
         if pos > 3.0 {
-            self.resume_at = Some((self.play_token, Duration::from_secs_f64(pos)));
+            self.resume_from(Duration::from_secs_f64(pos));
         }
         task
     }

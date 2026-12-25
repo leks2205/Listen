@@ -26,8 +26,6 @@ pub struct Fader {
     pause_target: f32,
     /// Fading out to pause; mpv is paused when it reaches 0.
     pending_pause: bool,
-    /// mpv itself is paused by a finished pause fade.
-    mpv_paused: bool,
     pub(super) last_sent: Option<f32>,
     last_tick: Option<Instant>,
     /// When `playback.position` was last reported (to extrapolate between reports).
@@ -43,7 +41,6 @@ impl Default for Fader {
             pause: 1.0,
             pause_target: 1.0,
             pending_pause: false,
-            mpv_paused: false,
             last_sent: None,
             last_tick: None,
             pos_at: None,
@@ -81,6 +78,11 @@ impl Listen {
         self.fader.duck_target < 0.0
     }
 
+    /// How long the thing playing here is. A radio station has no end: the queue's song only rests under it.
+    fn track_length(&self) -> Duration {
+        if self.radio_active() { Duration::ZERO } else { self.duration() }
+    }
+
     /// The playback position now, extrapolated since mpv's last report. Not at position 0:
     /// after a gapless switch mpv holds 0 until the previous song's buffer has played.
     pub(super) fn est_position(&self) -> Duration {
@@ -92,7 +94,7 @@ impl Listen {
         {
             pos += at.elapsed().min(Duration::from_millis(150));
         }
-        let total = self.duration();
+        let total = self.track_length();
         if total > Duration::ZERO { pos.min(total) } else { pos }
     }
 
@@ -107,7 +109,7 @@ impl Listen {
         let mixed_in = self.mix.entered_uid == Some(current.uid);
         let mixed_out = self.mix.owns_next();
         let pos = self.est_position().as_secs_f32();
-        let total = self.duration().as_secs_f32();
+        let total = self.track_length().as_secs_f32();
         // Very short tracks fade over at most a third of their length.
         let fade = if total > 0.0 { fade.min(total / 3.0) } else { fade };
         let fade_in = if mixed_in { 1.0 } else { (pos / fade).min(1.0) };
@@ -152,7 +154,7 @@ impl Listen {
         let fade = self.track_fade_secs();
         if fade > 0.0 && self.playback.playing && self.queue.current().is_some() {
             let pos = self.est_position().as_secs_f32();
-            let total = self.duration().as_secs_f32();
+            let total = self.track_length().as_secs_f32();
             if pos < fade + 0.3 || (total > 0.0 && total - pos < fade + 0.6) {
                 return true;
             }
@@ -187,7 +189,6 @@ impl Listen {
         let mut tasks = vec![self.mix_tick(), self.push_volume(false), self.levelling_tick()];
         if self.fader.pending_pause && self.fader.pause <= 0.0 {
             self.fader.pending_pause = false;
-            self.fader.mpv_paused = true;
             tasks.push(self.player_task(|p| async move { p.set_paused(true).await }));
             tasks.push(self.voice_task(|v| async move { v.set_paused(true).await }));
         }
@@ -214,9 +215,7 @@ impl Listen {
         }
         self.fader.pending_pause = false;
         self.fader.pause_target = 1.0;
-        if !std::mem::take(&mut self.fader.mpv_paused) {
-            return Task::none(); // resumed during the fade-out: just fade back in
-        }
+        // Also when resumed during the fade-out: whoever paused mpv (Stop does it without a fade), it plays now.
         let v = self.effective_volume();
         self.fader.last_sent = Some(v);
         Task::batch([
@@ -228,11 +227,29 @@ impl Listen {
         ])
     }
 
+    /// Pause or resume at once.
+    pub(super) fn pause_now(&mut self, pause: bool) -> Task<Message> {
+        // A fade before it (the setting was on then) must not leave the music silent.
+        self.reset_pause_fade();
+        let v = self.effective_volume();
+        if !pause {
+            self.fader.last_sent = Some(v);
+        }
+        Task::batch([
+            self.player_task(move |p| async move {
+                if !pause {
+                    p.set_volume(v).await?;
+                }
+                p.set_paused(pause).await
+            }),
+            self.voice_task(move |v| async move { v.set_paused(pause).await }),
+        ])
+    }
+
     /// Instant pause/resume state (no fade), e.g. after Stop.
     pub(super) fn reset_pause_fade(&mut self) {
         let f = &mut self.fader;
         f.pending_pause = false;
-        f.mpv_paused = false;
         f.pause = 1.0;
         f.pause_target = 1.0;
     }

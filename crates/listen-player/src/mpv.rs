@@ -89,10 +89,16 @@ impl Default for MpvOptions {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, MpvError>>>>>;
 
+/// The commands an inert handle got ([`Mpv::recording`]).
+#[doc(hidden)]
+pub type Recorded = Arc<std::sync::Mutex<Vec<Value>>>;
+
 /// Handle to a running mpv. Dropping it kills the process.
 pub struct Mpv {
     /// `None` for an inert handle (tests): no process, every command fails.
     child: Option<Child>,
+    /// Tests: what an inert handle was told; it answers every command then.
+    recorded: Option<Recorded>,
     writer: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     pending: Pending,
     next_id: AtomicU64,
@@ -195,6 +201,7 @@ impl Mpv {
 
         let mpv = Self {
             child: Some(child),
+            recorded: None,
             writer: Arc::new(Mutex::new(writer)),
             pending,
             next_id: AtomicU64::new(1),
@@ -212,6 +219,7 @@ impl Mpv {
     pub fn inert() -> Self {
         Self {
             child: None,
+            recorded: None,
             writer: Arc::new(Mutex::new(Box::new(tokio::io::sink()))),
             pending: Pending::default(),
             next_id: AtomicU64::new(1),
@@ -219,8 +227,21 @@ impl Mpv {
         }
     }
 
+    /// [`Mpv::inert`], but every command succeeds and is written down.
+    #[doc(hidden)]
+    pub fn recording() -> (Self, Recorded) {
+        let recorded = Recorded::default();
+        let mut mpv = Self::inert();
+        mpv.recorded = Some(recorded.clone());
+        (mpv, recorded)
+    }
+
     /// Sends a command array and waits for mpv's reply.
     pub async fn command(&self, command: Value) -> Result<Value, MpvError> {
+        if let Some(recorded) = &self.recorded {
+            recorded.lock().expect("recorded commands").push(command);
+            return Ok(Value::Null);
+        }
         if self.child.is_none() {
             return Err(MpvError::Closed);
         }

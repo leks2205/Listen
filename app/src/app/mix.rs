@@ -403,6 +403,7 @@ impl Listen {
             || !self.mixing_possible()
             || !self.playback.playing
             || self.dj_airing()
+            || self.radio_active()
         {
             return Task::none();
         }

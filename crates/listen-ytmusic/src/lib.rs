@@ -1592,7 +1592,9 @@ impl MusicSource for YouTubeMusic {
             return Ok(StreamSource::direct(path.to_string_lossy()));
         }
         let quality = StreamQuality::from_u8(self.quality.load(std::sync::atomic::Ordering::Relaxed));
-        let r = self.ytdlp.resolve_quality(&song.id, quality).await.map_err(SourceError::Other)?;
+        let r = self.ytdlp.resolve_quality(&song.id, quality).await.map_err(|e| {
+            if ytdlp::is_network_error(&e) { SourceError::Network(e) } else { SourceError::Other(e) }
+        })?;
         Ok(StreamSource { url: r.url, headers: Default::default(), expires_at: r.expires_at })
     }
 

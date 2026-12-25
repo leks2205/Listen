@@ -428,7 +428,7 @@ impl Listen {
         } else {
             format!("{n} songs added to the queue.")
         });
-        if was_idle { self.start_added() } else { self.refresh_next() }
+        self.songs_added(was_idle)
     }
 
     // ---- replacing the queue, with a confirmation --------------------------------
@@ -538,10 +538,8 @@ impl Listen {
         self.dj_interrupt();
         self.bump_token();
         self.queue.set(q.songs, start);
-        self.playback.playing = false;
-        self.playback.position = q.position;
         self.playback.duration = None;
-        self.restored = Some(q.position);
+        self.wait_at(q.position);
         self.toast_success(format!("Restored {n} songs from the server."));
         let stop = self.stop_player();
         let (image, lyrics) = match self.queue.current().map(|i| i.song.clone()) {
@@ -743,7 +741,6 @@ impl Listen {
         self.queue.clear();
         self.playback.position = Duration::ZERO;
         self.playback.duration = None;
-        self.restored = None;
         let stop = self.stop_player();
         Task::batch([cancel, stop])
     }

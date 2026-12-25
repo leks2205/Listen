@@ -234,6 +234,15 @@ impl YtDlp {
     }
 }
 
+/// Whether a failed lookup never got an answer from YouTube (no network, no DNS, a timeout), as opposed to
+/// an answer that this video does not play.
+pub fn is_network_error(error: &str) -> bool {
+    // yt-dlp names the cause of a request without an HTTP answer; the rest are the system's own words for it.
+    ["TransportError", "URLError", "resolve", "getaddrinfo", "unreachable", "Connection", "timed out"]
+        .iter()
+        .any(|mark| error.contains(mark))
+}
+
 /// The whole yt-dlp command line of a stream lookup. `--ignore-config` comes first: a user's or the
 /// working directory's `yt-dlp.conf` must not change which URL comes back (or turn `-g` into a
 /// download, add browser cookies or a proxy). No cookies are passed either: streams resolve as a
@@ -353,6 +362,25 @@ mod tests {
         assert_eq!(url_facts("https://example.com/a.mp3"), UrlFacts::default());
         let aac = UrlFacts { itag: Some("140".into()), ..Default::default() };
         assert_eq!(aac.suffix(), Some("m4a"));
+    }
+
+    #[test]
+    fn a_lookup_without_an_answer_is_a_network_error() {
+        for offline in [
+            "yt-dlp failed: ERROR: [youtube] abc: Unable to download API page: HTTPSConnection(host='www.youtube.com', port=443): Failed to resolve 'www.youtube.com' ([Errno -3] Temporary failure in name resolution) (caused by TransportError(\"…\"))",
+            "yt-dlp failed: ERROR: [youtube] abc: Unable to download webpage: <urlopen error [Errno 11001] getaddrinfo failed> (caused by URLError(gaierror(11001, 'getaddrinfo failed')))",
+            "yt-dlp timed out",
+        ] {
+            assert!(is_network_error(offline), "{offline}");
+        }
+        for answered in [
+            "yt-dlp failed: ERROR: [youtube] abc: Video unavailable. This video is not available",
+            "yt-dlp failed: ERROR: [youtube] abc: Unable to download webpage: HTTP Error 403: Forbidden (caused by <HTTPError 403: Forbidden>)",
+            "yt-dlp returned no URL",
+            "could not run yt-dlp: No such file or directory",
+        ] {
+            assert!(!is_network_error(answered), "{answered}");
+        }
     }
 
     #[test]

@@ -325,6 +325,19 @@ fn an_empty_queue_is_a_drop_zone_that_plays() {
 // ---- follow current song ----------------------------------------------------------------------------
 
 #[test]
+fn a_queue_that_fits_the_panel_shows_every_row_whichever_song_plays() {
+    let mut s = boot();
+    let _ = s.update(Message::Navigate(Route::Settings));
+    let rows: Vec<(u64, String)> = s.queue.iter().map(|i| (i.uid, i.song.title.clone())).collect();
+    for (uid, _) in &rows {
+        let _ = s.update(Message::PlayQueueItem(*uid));
+        for (_, title) in &rows {
+            assert!(shows(&s, title), "{title} is missing while {} plays", playing(&s));
+        }
+    }
+}
+
+#[test]
 fn follow_current_song_is_a_setting_that_defaults_on() {
     let mut s = boot();
     assert!(s.config.settings.queue.follow_current_song && s.config.settings.queue.up_next_queue);

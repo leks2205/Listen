@@ -206,6 +206,9 @@ pub struct Playback {
     /// mpv has run out of entries (`idle-active`) since the last start: songs can still
     /// be queued while nothing plays (see `keep_going`).
     pub idle: bool,
+    /// Songs were still queued when that happened: they go on in every play mode. A queue that had really
+    /// ended stays so when it is only reordered or put on repeat.
+    cut_short: bool,
     /// Current track has been scrobbled as played.
     scrobbled: bool,
     /// Time of the current track actually listened to (seeks do not count).
@@ -471,9 +474,11 @@ struct Published {
 }
 
 #[cfg(any(target_os = "linux", windows))]
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 struct MprisKey {
     uid: Option<u64>,
+    /// The station playing and its stream title.
+    station: Option<(String, Option<String>)>,
     playing: bool,
     audible: bool,
     duration: Duration,
@@ -598,8 +603,18 @@ pub struct Listen {
     /// Start position for the play request with this token (resuming a
     /// track that failed mid-way).
     resume_at: Option<(u64, Duration)>,
-    /// Restored from the last run: nothing is loaded in mpv yet; the first play resumes here.
+    /// Nothing is loaded in mpv although a song (or a station) is current: a queue restored from the last
+    /// run, a queue that ended, mpv reloaded or gone, … The next Play loads it at this position.
     restored: Option<Duration>,
+    /// The start (`play_token`) whose stream is still being looked up: mpv has nothing of the song yet.
+    loading: Option<u64>,
+    /// Paused or stopped while it loads: the song waits when its stream arrives.
+    held: bool,
+    /// mpv got the song but has not opened it: positions are still those of the song before it.
+    opening: bool,
+    /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
+    /// the server is back.
+    waiting: Option<transport::ServerWait>,
     /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
@@ -1009,6 +1024,13 @@ pub enum Message {
         current: Result<Track, String>,
         next: Option<Track>,
     },
+    /// Whether the current song's server answers, asked by the start with this `token`. `failed`: why the
+    /// song was given up; `None`: asked while waiting for the server.
+    ServerAnswered {
+        token: u64,
+        answers: bool,
+        failed: Option<String>,
+    },
     /// A music deck (0 or 1) reports.
     Deck(u8, PlayerMsg),
     /// The AI DJ's voice player.
@@ -1189,6 +1211,7 @@ impl Listen {
                 volume,
                 muted: false,
                 idle: false,
+                cut_short: false,
                 scrobbled: false,
                 played: Duration::ZERO,
                 last_pos: None,
@@ -1234,6 +1257,10 @@ impl Listen {
             use_backup: false,
             resume_at: None,
             restored: None,
+            loading: None,
+            held: false,
+            opening: false,
+            waiting: None,
             queue_saved: None,
             queue_write: Default::default(),
             stop_first: false,
@@ -2720,6 +2747,15 @@ impl Listen {
         self.live_token.store(self.play_token, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// After the user added songs (`was_empty`: no song was current before): they start when nothing
+    /// played, also when the last song had just ended.
+    fn songs_added(&mut self, was_empty: bool) -> Task<Message> {
+        if was_empty {
+            return self.start_added();
+        }
+        self.keep_going().unwrap_or_else(|| self.refresh_next())
+    }
+
     /// Starts playback after songs were added while nothing played: the current song of a queue that
     /// had not started, or the first song added after the queue ran past its end.
     fn start_added(&mut self) -> Task<Message> {
@@ -2737,9 +2773,62 @@ impl Listen {
         Task::batch([cancel, self.start_current_track()])
     }
 
+    /// [`Self::start_current`] at `at`.
+    fn start_current_at(&mut self, at: Duration) -> Task<Message> {
+        let task = self.start_current();
+        // The first seconds are played again rather than starting just after the beginning.
+        if at > Duration::from_secs(3) {
+            self.resume_from(at);
+        }
+        task
+    }
+
+    /// The song that was just started begins at `at`.
+    fn resume_from(&mut self, at: Duration) {
+        self.resume_at = Some((self.play_token, at));
+        self.playback.position = at;
+    }
+
+    /// The current song is being started; until it is in mpv, Play, Pause, Stop and seeks concern that start.
+    fn is_loading(&self) -> bool {
+        self.loading == Some(self.play_token)
+    }
+
+    /// The song starts loading; it counts as playing from now on.
+    fn load_begins(&mut self) {
+        self.loading = Some(self.play_token);
+        self.held = false;
+        self.opening = false;
+        self.playback.playing = true;
+    }
+
+    /// The load is over; whether it was paused or stopped meanwhile.
+    fn load_ended(&mut self) -> bool {
+        self.loading = None;
+        std::mem::take(&mut self.held)
+    }
+
+    /// Stands paused at `at` with nothing loaded: the next Play loads the song there.
+    fn wait_at(&mut self, at: Duration) {
+        self.playback.playing = false;
+        self.playback.position = at;
+        self.restored = Some(at);
+    }
+
+    /// Whether `DjCheck` runs. Both refill modes promise that the music never stops: the check keeps the
+    /// queue fed. In every mode it goes on with a queue that stopped in the middle, and starts the song that
+    /// waits for its server.
+    fn watches_playback(&self) -> bool {
+        self.ai_dj_on()
+            || self.config.settings.auto_dj.enabled
+            || (self.playback.idle && self.playback.cut_short)
+            || self.waiting.is_some()
+    }
+
     fn start_current_track(&mut self) -> Task<Message> {
         self.radio.active = None;
         self.restored = None;
+        self.waiting = None;
         self.demo_started = true;
         self.sleep_manual_start();
         self.dj_not_stalled();
@@ -2768,10 +2857,13 @@ impl Listen {
             self.playback.playing = true;
             return image_task;
         }
+        self.load_begins();
         let sources = self.sources.clone();
         let subs = self.substitutes.clone();
         let token = self.play_token;
         let stop = std::mem::take(&mut self.stop_first).then(|| self.decks.active_player()).flatten();
+        let old = self.decks.active_player();
+        let live = self.live_token.clone();
         let backup = std::mem::take(&mut self.use_backup);
         tracing::info!("playing “{}” [{}]", current.title, current.id);
         // Only the current track is resolved before playback starts; the next
@@ -2781,7 +2873,9 @@ impl Listen {
                 if let Some(player) = stop {
                     let _ = player.stop().await;
                 }
-                let mut track = substitute::stream_for(&sources, &subs, &current).await?;
+                let lookup = substitute::stream_for(&sources, &subs, &current);
+                let wanted = || live.load(std::sync::atomic::Ordering::SeqCst) == token;
+                let mut track = transport::end_old_song_if_slow(lookup, old, wanted).await?;
                 if backup {
                     let from = subs.used(&current).map_or(current.server_id.clone(), |own| own.server_id);
                     match sources.get(&from).and_then(|s| s.alternate_url(&track.url)) {
@@ -2803,7 +2897,8 @@ impl Listen {
     }
 
     /// The current track couldn't be resolved or played: retry it up to three times (backup server,
-    /// fresh URL, its backup server; URLs expire, requests fail), then skip to the next one.
+    /// fresh URL, its backup server; URLs expire, requests fail), then skip to the next one, unless the
+    /// server itself is gone (`song_given_up`).
     /// Title and audio always stay in step: mpv is stopped first.
     fn playback_failed(&mut self, reason: String) -> Task<Message> {
         let Some(item) = self.queue.current() else {
@@ -2823,11 +2918,7 @@ impl Listen {
             self.substitutes.set_denied(&song, true);
             let resume = self.playback.position;
             tracing::info!("own copy of “{}” failed; playing the YouTube Music version", song.title);
-            let task = self.start_current();
-            if resume > Duration::from_secs(3) {
-                self.resume_at = Some((self.play_token, resume));
-            }
-            return task;
+            return self.start_current_at(resume);
         }
         let (attempts, resume) = match self.retried {
             Some((u, n, at)) if u == uid => (n, at.max(self.playback.position)),
@@ -2845,14 +2936,19 @@ impl Listen {
                 }
             }
             tracing::info!("retry {} for “{}” (resume at {resume:?})", attempts + 1, song.title);
-            let task = self.start_current();
-            if resume > Duration::from_secs(3) {
-                self.resume_at = Some((self.play_token, resume));
-            }
-            return task;
+            return self.start_current_at(resume);
         }
         self.resume_at = None;
-        self.toast_error(format!("Couldn't play “{}”, skipped it. ({reason})", song.title));
+        self.song_given_up(song, reason)
+    }
+
+    /// The current song does not play: goes on with the next one.
+    fn skip_failed(&mut self, reason: String) -> Task<Message> {
+        let Some((uid, title)) = self.queue.current().map(|i| (i.uid, i.song.title.clone())) else {
+            return Task::none();
+        };
+        self.stop_first = true;
+        self.toast_error(format!("Couldn't play “{title}”, skipped it. ({reason})"));
         let from = *self.failed_from.get_or_insert(uid);
         let next = self.queue.skip_next().map(|i| i.uid);
         // Repeat brings the failed song (repeat one) or the whole failed queue (repeat all) back:
@@ -2861,6 +2957,7 @@ impl Listen {
             tracing::warn!("no song in the queue plays; stopped instead of starting another lap");
             self.failed_from = None;
             self.stop_first = false;
+            self.playback.position = Duration::ZERO;
             self.playback.halt();
             return self.stop_player();
         }
@@ -2889,6 +2986,9 @@ impl Listen {
         let Some(player) = self.decks.active_player() else { return Task::none() };
         if self.queue.current().is_none() || self.mock_playback() || self.dj_airing() || self.dlna_casting() {
             return Task::none();
+        }
+        if self.radio_active() {
+            return Task::none(); // nothing follows a station; the queue rests
         }
         if self.mix.owns_next() {
             // The second deck brings the next song in; mpv must not advance by itself.
@@ -2942,10 +3042,20 @@ impl Listen {
         self.playback.playing = false;
         // Stopped on purpose: `keep_going` must not start the queue again.
         self.playback.idle = false;
+        self.waiting = None;
         self.dj_not_stalled();
         if let Some(task) = self.dlna_stop_task() {
+            self.held = self.is_loading(); // stopped again once the device has the song
             return task;
         }
+        if self.is_loading() {
+            // Its stream must not start any more.
+            self.load_ended();
+            self.bump_token();
+        }
+        // mpv is empty from here on: Play loads what is still current.
+        self.restored = (self.queue.current().is_some() || self.radio_active())
+            .then(|| self.restored.unwrap_or(self.playback.position));
         self.player_task(|p| async move { p.stop().await })
     }
 
@@ -2981,6 +3091,9 @@ impl Listen {
     }
 
     fn on_player_event(&mut self, event: PlayerEvent) -> Task<Message> {
+        if matches!(event, PlayerEvent::Duration(_) | PlayerEvent::Restarted | PlayerEvent::Error(_)) {
+            self.opening = false;
+        }
         // A DLNA renderer plays: mpv is parked, its late events mean nothing.
         if self.dlna_casting() {
             return Task::none();
@@ -2994,6 +3107,13 @@ impl Listen {
             return task; // a radio stream is playing: nothing of the queue's business
         }
         match event {
+            // Still from the song before the one that loads.
+            PlayerEvent::Position(_)
+            | PlayerEvent::Paused(_)
+            | PlayerEvent::Advanced
+            | PlayerEvent::Ended
+                if self.is_loading() => {}
+            PlayerEvent::Position(_) if self.opening => {}
             PlayerEvent::Position(pos) => {
                 self.playback.position = pos;
                 self.fader.pos_at = Some(std::time::Instant::now());
@@ -3033,9 +3153,8 @@ impl Listen {
             }
             PlayerEvent::Duration(d) => self.playback.duration = Some(d),
             PlayerEvent::Paused(paused) => {
-                // A fresh mpv reports "not paused" while idle, and a restored queue stays paused
-                // until the user presses play.
-                // With nothing loaded there is nothing playing either.
+                // A fresh mpv reports "not paused" while idle, and with nothing loaded (`restored`)
+                // nothing plays until the user presses play.
                 if !(self.demo_audio && !self.demo_started)
                     && self.restored.is_none()
                     && (paused || self.queue.current().is_some())
@@ -3107,10 +3226,10 @@ impl Listen {
             }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
-                self.playback.playing = false;
                 // Nothing plays any more; queued songs are started by `keep_going`.
                 self.playback.idle = true;
-                self.playback.position = Duration::ZERO;
+                self.playback.cut_short = self.queue.peek_next().is_some();
+                self.wait_at(Duration::ZERO);
                 // The song ended on its own: starting another one later is not a skip.
                 self.playback.halt();
                 self.dj_queue_ended();
@@ -3123,7 +3242,8 @@ impl Listen {
             }
             PlayerEvent::Crashed => {
                 self.decks.set(self.decks.active, None);
-                self.playback.playing = false;
+                self.load_ended();
+                self.wait_at(self.playback.position);
                 self.set_player_error("The audio player (mpv) stopped unexpectedly.".into());
             }
         }
@@ -3373,9 +3493,10 @@ impl Listen {
         let art = self.mpris_art();
         let key = MprisKey {
             uid: self.queue.current().map(|i| i.uid),
+            station: self.radio.active.as_ref().map(|a| (a.station.id.clone(), a.title.clone())),
             playing: self.playback.playing,
             duration: self.duration(),
-            audible: self.playback.duration.is_some() || self.mock_playback(),
+            audible: self.audible(),
             volume: (self.playback.volume, self.playback.muted),
             shuffle: self.play_mode() == play_mode::PlayMode::Shuffle,
             repeat: self.queue.repeat,
@@ -3384,7 +3505,7 @@ impl Listen {
             lyrics_rev: self.lyrics_ui.rev,
             speed: (self.effective_speed() * 100.0).round() as u32,
         };
-        if self.published.mpris == Some(key) {
+        if self.published.mpris.as_ref() == Some(&key) {
             return Task::none();
         }
         self.published.mpris = Some(key);
@@ -3398,6 +3519,16 @@ impl Listen {
         }
         self.mpris_published = state.clone();
         Task::future(handle.publish(state)).discard()
+    }
+
+    /// "Playing" only once mpv has opened the file: clients like Music Presence treat "playing at 0:00" as a
+    /// broken player. It reports the length then; a station has none, and a DJ clip's is not the song's.
+    #[cfg(any(target_os = "linux", windows))]
+    fn audible(&self) -> bool {
+        let no_length = self.radio_active() || self.dj_airing();
+        self.playback.duration.is_some()
+            || self.mock_playback()
+            || (no_length && self.playback.position > Duration::ZERO)
     }
 
     /// The playing song's cover file as a `file://` URL, looked up once per
@@ -3424,7 +3555,20 @@ impl Listen {
     #[cfg(any(target_os = "linux", windows))]
     fn mpris_state(&self, art_url: Option<String>) -> MprisState {
         use listen_core::queue::Repeat;
-        let track = self.queue.current().map(|item| {
+        // A station: the stream's title and the station's name, not the song that rests under it.
+        let station = self.radio.active.as_ref().map(|a| mpris::Track {
+            uid: u64::MAX,
+            title: a.title.clone().unwrap_or_else(|| a.station.name.clone()),
+            artists: vec![a.station.name.clone()],
+            album: Some(a.station.name.clone()),
+            album_artists: vec![],
+            length_secs: 0.0,
+            art_url: None,
+            track_number: None,
+            extra: Default::default(),
+        });
+        let on_air = station.is_some();
+        let song = self.queue.current().filter(|_| !on_air).map(|item| {
             let s = &item.song;
             mpris::Track {
                 uid: item.uid,
@@ -3457,11 +3601,9 @@ impl Listen {
                 },
             }
         });
-        // "Playing" only once mpv has opened the file (it reports a duration): clients like
-        // Music Presence treat "playing at 0:00" as a broken player.
-        let audible = self.playback.duration.is_some() || self.mock_playback();
+        let track = station.or(song);
         MprisState {
-            status: match (&track, self.playback.playing && audible) {
+            status: match (&track, self.playback.playing && self.audible()) {
                 (None, _) => mpris::Status::Stopped,
                 (Some(_), true) => mpris::Status::Playing,
                 (Some(_), false) => mpris::Status::Paused,
@@ -3476,8 +3618,8 @@ impl Listen {
                 Repeat::One => mpris::RepeatMode::Track,
                 Repeat::All => mpris::RepeatMode::Playlist,
             },
-            has_next: self.queue.peek_next().is_some() || self.queue.repeat != Repeat::Off,
-            has_previous: self.queue.current().is_some(),
+            has_next: !on_air && (self.queue.peek_next().is_some() || self.queue.repeat != Repeat::Off),
+            has_previous: !on_air && self.queue.current().is_some(),
         }
     }
 
@@ -3497,7 +3639,11 @@ impl Listen {
             MprisCmd::PlayPause => Message::TogglePlay,
             MprisCmd::Play if !self.playback.playing || !self.playing_here() => Message::TogglePlay,
             MprisCmd::Pause if self.playback.playing => Message::TogglePlay,
-            MprisCmd::Play | MprisCmd::Pause => return Task::none(),
+            MprisCmd::Play => return Task::none(),
+            MprisCmd::Pause => {
+                self.waiting = None;
+                return Task::none();
+            }
             MprisCmd::Stop => Message::Stop,
             MprisCmd::Next => Message::Next,
             MprisCmd::Previous => Message::Previous,
@@ -3599,19 +3745,34 @@ impl Listen {
                     return task;
                 }
                 if self.queue.current().is_none() {
-                    // The queue ran past its end and songs were added since: play goes on with them.
+                    // The queue ran past its end: play goes on with the songs added since, or starts the
+                    // one that played last.
                     if self.queue.peek_next().is_none() {
+                        if self.queue.skip_previous().is_some() {
+                            return self.start_current();
+                        }
                         self.toast_info("The queue is empty.".into());
                         return Task::none();
                     }
                     return self.start_added();
                 }
-                if let Some(at) = self.restored.take() {
-                    let task = self.start_current();
-                    if at > Duration::from_secs(3) {
-                        self.resume_at = Some((self.play_token, at));
-                    }
+                if self.is_loading() {
+                    self.held = !self.held;
+                    self.playback.playing = !self.held;
+                    // Held: the song before it must not go on either.
+                    return if self.held {
+                        self.player_task(|p| async move { p.stop().await })
+                    } else {
+                        Task::none()
+                    };
+                }
+                self.waiting = None; // Play tries at once
+                // The last song ended and more were added since.
+                if let Some(task) = self.keep_going() {
                     return task;
+                }
+                if let Some(at) = self.restored.take() {
+                    return self.start_current_at(at);
                 }
                 if self.demo_audio && !self.demo_started && !self.playback.playing {
                     return self.start_current();
@@ -3628,11 +3789,7 @@ impl Listen {
                 if self.config.settings.playback.fade_on_pause {
                     return Task::batch([cancel, self.fade_pause(pause)]);
                 }
-                return Task::batch([
-                    cancel,
-                    self.player_task(move |p| async move { p.set_paused(pause).await }),
-                    self.voice_task(move |v| async move { v.set_paused(pause).await }),
-                ]);
+                return Task::batch([cancel, self.pause_now(pause)]);
             }
             Message::Stop => {
                 self.playback.position = Duration::ZERO;
@@ -3646,7 +3803,19 @@ impl Listen {
                 self.playback.playing = false;
                 let cancel = self.mix_cancel("stopped");
                 self.reset_pause_fade();
+                if self.dj_airing() {
+                    self.restored = Some(Duration::ZERO); // mpv holds the DJ's clip, not the song shown
+                }
                 self.dj_interrupt();
+                if self.is_loading() {
+                    self.held = true;
+                    self.resume_at = None;
+                    return Task::batch([cancel, self.player_task(|p| async move { p.stop().await })]);
+                }
+                if self.restored.is_some() {
+                    self.restored = Some(Duration::ZERO);
+                    return Task::batch([cancel, self.stop_player()]);
+                }
                 return Task::batch([
                     cancel,
                     self.player_task(|p| async move {
@@ -3670,7 +3839,7 @@ impl Listen {
             }
             Message::Previous => {
                 // Like Feishin: restart the song if more than 10s in.
-                if self.playback.position > Duration::from_secs(10) {
+                if self.queue.current().is_some() && self.playback.position > Duration::from_secs(10) {
                     return self.update(Message::Seek(0.0));
                 }
                 self.step_skipping(|q| {
@@ -3704,7 +3873,15 @@ impl Listen {
                     self.demo_seek(pos);
                     return Task::none();
                 }
+                if self.is_loading() {
+                    self.resume_from(pos);
+                    return Task::none();
+                }
                 self.playback.position = pos;
+                if self.restored.is_some() {
+                    self.restored = Some(pos);
+                    return Task::none();
+                }
                 let cancel = self.mix_cancel("seek");
                 return Task::batch([cancel, self.player_task(move |p| async move { p.seek(pos).await })]);
             }
@@ -4086,7 +4263,12 @@ impl Listen {
                 for uid in doomed {
                     self.queue.remove(uid);
                 }
-                let mut tasks = vec![if current_removed { self.stop_player() } else { self.refresh_next() }];
+                let mut tasks = vec![if current_removed {
+                    self.wait_at(Duration::ZERO); // the song that is current now was not playing
+                    self.stop_player()
+                } else {
+                    self.refresh_next()
+                }];
                 if self.config.active_server.as_ref() == Some(&id) {
                     self.config.active_server = None;
                     self.source = None;
@@ -4228,9 +4410,21 @@ impl Listen {
                 if token != self.play_token {
                     return Task::none(); // the user already moved on
                 }
+                let held = self.load_ended();
                 match current {
+                    // Paused or stopped meanwhile: Play loads it (a failed lookup is asked again then).
+                    _ if held => {
+                        self.resume_at = None;
+                        self.wait_at(self.playback.position);
+                    }
+                    // No mpv (it died, or could not be started): nothing plays, and the toast says why.
+                    Ok(_) if !self.decks.has_active() => {
+                        self.resume_at = None;
+                        self.wait_at(self.playback.position);
+                    }
                     Ok(current) => {
                         self.playback.playing = true;
+                        self.opening = true;
                         self.reset_pause_fade();
                         // Now that it plays: a DJ transition into the next song may be due.
                         let plan = self.mix_consider();
@@ -4259,6 +4453,9 @@ impl Listen {
                     }
                     Err(e) => return self.playback_failed(e),
                 }
+            }
+            Message::ServerAnswered { token, answers, failed } => {
+                return self.server_answered(token, answers, failed);
             }
             Message::Deck(deck, PlayerMsg::Ready(player)) => {
                 tracing::info!("mpv ready (deck {deck})");
@@ -4712,9 +4909,7 @@ impl Listen {
             if self.ai_dj_on() {
                 subs.push(playback::subscription(self.player_config.voice()));
             }
-            // Both refill modes promise that the music never stops: the check keeps the
-            // queue fed and starts queued songs when mpv went idle.
-            if self.ai_dj_on() || self.config.settings.auto_dj.enabled {
+            if self.watches_playback() {
                 subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::DjCheck));
             }
             if self.fade_active() {
