@@ -1,4 +1,5 @@
 use super::*;
+use listen_source::ArtistQuery;
 
 fn file(
     rel: &str,
@@ -264,6 +265,25 @@ async fn groups_albums_and_artists() {
     assert_eq!(artists.items.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Alpha", "Beta"]);
     let alpha = src.artist_albums(&artists.items[0].id).await.unwrap();
     assert_eq!(alpha.len(), 1);
+}
+
+#[tokio::test]
+async fn album_artists_leave_out_guests() {
+    let src = folder(vec![
+        file("a/1.flac", "One", "Alpha", "First", Some("Alpha"), 1),
+        file("a/2.flac", "Two", "Guest", "First", Some("Alpha"), 2),
+        file("b/1.flac", "Solo", "Beta", "Second", None, 1),
+    ]);
+    let names = async |query: ArtistQuery| -> (Vec<String>, Option<usize>) {
+        let page = src.artists_query(&query).await.unwrap();
+        (page.items.into_iter().map(|a| a.name).collect(), page.total)
+    };
+    let of = |album_artists| ArtistQuery { album_artists, ..Default::default() };
+    let list = |names: &[&str]| (names.iter().map(|n| n.to_string()).collect::<Vec<_>>(), Some(names.len()));
+    assert_eq!(names(of(false)).await, list(&["Alpha", "Beta", "Guest"]));
+    assert_eq!(names(of(true)).await, list(&["Alpha", "Beta"]));
+    assert_eq!(names(ArtistQuery { search: Some("bet".into()), ..of(true) }).await, list(&["Beta"]));
+    assert_eq!(names(ArtistQuery { search: Some("guest".into()), ..of(true) }).await, list(&[]));
 }
 
 #[tokio::test]

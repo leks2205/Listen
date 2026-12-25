@@ -1,9 +1,9 @@
-//! Favourites of albums and artists against a fake Jellyfin: the request
-//! path and method of `FavoriteItems`.
+//! Favourites of albums and artists, and the two artist lists, against a fake Jellyfin: the paths and
+//! methods of the requests.
 
 use listen_core::model::ServerId;
 use listen_jellyfin::Jellyfin;
-use listen_source::{Capabilities, ItemKind, MusicSource};
+use listen_source::{ArtistQuery, Capabilities, ItemKind, MusicSource};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -51,4 +51,16 @@ async fn albums_and_artists_use_favorite_items() {
         seen.iter().any(|l| l.contains("Artists/AlbumArtists") && l.contains("isFavorite=true")),
         "{seen:?}"
     );
+}
+
+#[tokio::test]
+async fn album_artists_and_all_artists_are_two_lists() {
+    let (base, seen) = fake_server().await;
+    let jf = Jellyfin::connect(ServerId("t".into()), &base, "alice", "pw").await.unwrap();
+    for album_artists in [true, false] {
+        jf.artists_query(&ArtistQuery { album_artists, ..Default::default() }).await.unwrap();
+    }
+    let seen = seen.lock().unwrap();
+    let paths: Vec<&str> = seen.iter().filter_map(|l| l.split(['?', ' ']).nth(1)).skip(1).collect();
+    assert_eq!(paths, ["/Artists/AlbumArtists", "/Artists"]);
 }
