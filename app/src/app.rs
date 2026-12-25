@@ -1654,6 +1654,7 @@ impl Listen {
         self.save_queue_now();
         self.save_window_state_now();
         self.leave_discord();
+        self.leave_tray();
         crate::shutdown::watchdog(crate::shutdown::QUIT_GRACE, crate::shutdown::Leave::WithChildren, "quit");
         iced::exit()
     }
@@ -1669,6 +1670,15 @@ impl Listen {
         });
         if started.is_ok() {
             let _ = wait.recv_timeout(Duration::from_millis(800));
+        }
+    }
+
+    /// Takes the icon out of the tray before leaving: Windows would show the icon of a Listen that is
+    /// gone until the mouse passes over it.
+    pub(crate) fn leave_tray(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(tray) = self.tray.take() {
+            tray.close();
         }
     }
 
@@ -3238,6 +3248,10 @@ impl Listen {
 
     #[cfg(any(target_os = "linux", windows))]
     fn sync_tray(&mut self) -> Task<Message> {
+        // Switched off: the icon left with its subscription, nothing may be hidden in it any more.
+        if !self.config.settings.window.tray {
+            self.tray = None;
+        }
         let Some(handle) = self.tray.clone() else { return Task::none() };
         let key = (self.playback.playing, self.queue.current().map(|i| i.uid));
         if self.published.tray == Some(key) {
