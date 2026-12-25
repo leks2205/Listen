@@ -209,6 +209,9 @@ pub struct Playback {
     /// mpv has run out of entries (`idle-active`) since the last start: songs can still
     /// be queued while nothing plays (see `keep_going`).
     pub idle: bool,
+    /// Songs were still queued when that happened: they go on in every play mode. A queue that had really
+    /// ended stays so when it is only reordered or put on repeat.
+    cut_short: bool,
     /// Current track has been scrobbled as played.
     scrobbled: bool,
     /// Time of the current track actually listened to (seeks do not count).
@@ -1211,6 +1214,7 @@ impl Listen {
                 volume,
                 muted: false,
                 idle: false,
+                cut_short: false,
                 scrobbled: false,
                 played: Duration::ZERO,
                 last_pos: None,
@@ -2814,6 +2818,16 @@ impl Listen {
         self.restored = Some(at);
     }
 
+    /// Whether `DjCheck` runs. Both refill modes promise that the music never stops: the check keeps the
+    /// queue fed. In every mode it goes on with a queue that stopped in the middle, and starts the song that
+    /// waits for its server.
+    fn watches_playback(&self) -> bool {
+        self.ai_dj_on()
+            || self.config.settings.auto_dj.enabled
+            || (self.playback.idle && self.playback.cut_short)
+            || self.waiting.is_some()
+    }
+
     fn start_current_track(&mut self) -> Task<Message> {
         self.radio.active = None;
         self.restored = None;
@@ -3227,6 +3241,7 @@ impl Listen {
                 self.dj_interrupt();
                 // Nothing plays any more; queued songs are started by `keep_going`.
                 self.playback.idle = true;
+                self.playback.cut_short = self.queue.peek_next().is_some();
                 self.wait_at(Duration::ZERO);
                 // The song ended on its own: starting another one later is not a skip.
                 self.playback.halt();
@@ -4907,14 +4922,7 @@ impl Listen {
             if self.ai_dj_on() {
                 subs.push(playback::subscription(self.player_config.voice()));
             }
-            // Both refill modes promise that the music never stops: the check keeps the
-            // queue fed. In every mode it starts queued songs when mpv went idle, and the
-            // song that waits for its server.
-            if self.ai_dj_on()
-                || self.config.settings.auto_dj.enabled
-                || self.playback.idle
-                || self.waiting.is_some()
-            {
+            if self.watches_playback() {
                 subs.push(iced::time::every(Duration::from_secs(5)).map(|_| Message::DjCheck));
             }
             if self.fade_active() {

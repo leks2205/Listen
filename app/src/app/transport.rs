@@ -435,6 +435,22 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_queue_does_not_start_by_itself_when_it_is_put_on_repeat() {
+        let mut s = live_on_the_last_song();
+        s.config.settings.auto_dj.enabled = false;
+        s.config.settings.ai_dj.enabled = false;
+        ended(&mut s);
+        s.queue.repeat = listen_core::queue::Repeat::All;
+        assert!(!s.watches_playback());
+        // A queue that stopped in the middle goes on.
+        let mut s = live();
+        s.config.settings.auto_dj.enabled = false;
+        s.config.settings.ai_dj.enabled = false;
+        ended(&mut s);
+        assert!(s.watches_playback());
+    }
+
+    #[test]
     fn songs_added_after_the_queue_ended_start_at_once() {
         let mut s = live_on_the_last_song();
         ended(&mut s);
