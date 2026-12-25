@@ -1644,17 +1644,13 @@ impl Listen {
             return;
         }
         let Some(saved) = self.paths.as_ref().and_then(|p| SavedQueue::load(&p.queue_file())) else { return };
-        if saved.queue.current().is_none() {
-            return;
+        // Also a queue that had run out (its last song is known), and an empty one: shuffle and repeat
+        // are part of it.
+        self.queue = saved.queue;
+        let at = drop_restored_bridge(&mut self.queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
+        if self.queue.current().is_some() {
+            self.wait_at(at);
         }
-        let mut queue = saved.queue;
-        let at = drop_restored_bridge(&mut queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
-        if queue.current().is_none() {
-            return;
-        }
-        self.queue = queue;
-        self.playback.position = at;
-        self.restored = Some(at);
     }
 
     /// Test hook: the state right after a queue was restored at start-up.
@@ -5352,6 +5348,65 @@ mod autoplay_tests {
         let _ = s.update(Message::List(row));
         assert_eq!(s.queue.len(), s.library.songs.len(), "the whole list is queued, not the one song");
         assert_eq!(s.queue.current().map(|i| i.song.id.clone()), Some(s.library.songs[2].id.clone()));
+    }
+}
+
+#[cfg(test)]
+mod restore_queue_tests {
+    use super::*;
+    use listen_core::queue::Repeat;
+
+    /// The app after a restart with `queue` saved.
+    fn restarted_with(name: &str, queue: Queue) -> Listen {
+        let dir = std::env::temp_dir().join(format!("listen-restore-{name}-{}", std::process::id()));
+        let paths = listen_core::config::Paths {
+            config_dir: dir.join("config"),
+            cache_dir: dir.join("cache"),
+            data_dir: dir.join("data"),
+        };
+        SavedQueue { queue, position_secs: 12.0 }.save(&paths.queue_file()).expect("saved");
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        s.ephemeral = false;
+        s.paths = Some(paths);
+        s.restore_queue();
+        s.ephemeral = true;
+        let _ = std::fs::remove_dir_all(dir);
+        s
+    }
+
+    #[test]
+    fn a_queue_that_ran_out_is_back_after_a_restart() {
+        let songs = crate::demo::album_songs(0);
+        let mut queue = Queue::new();
+        queue.set(songs.clone(), songs.len() - 1);
+        queue.repeat = Repeat::Off;
+        assert!(queue.skip_next().is_none());
+        let mut s = restarted_with("ended", queue);
+        assert_eq!(s.queue.len(), songs.len());
+        assert!(s.queue.current().is_none() && s.restored.is_none());
+        assert_eq!(s.playback.position, Duration::ZERO);
+        // As before the restart: what is added now comes next.
+        s.queue.add_last(crate::demo::album_songs(1), false);
+        assert_eq!(s.queue.upcoming(), crate::demo::album_songs(1).len());
+    }
+
+    #[test]
+    fn shuffle_and_repeat_come_back_with_an_empty_queue() {
+        let mut queue = Queue::new();
+        queue.toggle_shuffle();
+        queue.repeat = Repeat::All;
+        let s = restarted_with("empty", queue);
+        assert!(s.queue.shuffle());
+        assert_eq!(s.queue.repeat, Repeat::All);
+    }
+
+    #[test]
+    fn a_song_in_the_middle_waits_where_it_was() {
+        let mut queue = Queue::new();
+        queue.set(crate::demo::album_songs(0), 1);
+        let s = restarted_with("middle", queue);
+        assert_eq!(s.queue.current_position(), Some(1));
+        assert_eq!(s.restored, Some(Duration::from_secs(12)));
     }
 }
 
