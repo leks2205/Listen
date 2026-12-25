@@ -259,6 +259,13 @@ mod tests {
             let got = tokio::time::timeout(Duration::from_secs(5), stream.next()).await.expect("in time");
             assert!(matches!(got, Some(Message::Tray(TrayMsg::Command(TrayCmd::Toggle)))), "{got:?}");
             drop(stream);
+            // The shell removes it, usually at once.
+            for _ in 0..50 {
+                if icons() == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
             assert_eq!(icons(), 0, "off, but an icon stays");
             drop(kept);
         }
