@@ -10,7 +10,7 @@ use listen_core::settings::{Restored, WindowState};
 #[derive(Debug, Clone)]
 pub enum WindowStateMsg {
     /// Asked after a resize or move: the window's mode right now.
-    Probe { maximized: bool, fullscreen: bool },
+    Probe { maximized: bool, fullscreen: bool, minimized: bool },
     /// The debounce timer of that generation ran out (each resize or move starts a new generation;
     /// only the newest one saves).
     Flush(u64),
@@ -158,6 +158,8 @@ impl Listen {
     /// save timer (each change restarts it).
     pub(super) fn win_event(&mut self, id: window::Id, event: &window::Event) -> Task<Message> {
         match event {
+            // The size of a minimised window on Windows; not one to keep.
+            window::Event::Resized(size) if WindowState::is_iconic(size.width, size.height) => {}
             window::Event::Resized(size) => self.win.last_size = Some(*size),
             window::Event::Moved(p) => self.win.last_pos = Some(*p),
             _ => return Task::none(),
@@ -168,10 +170,13 @@ impl Listen {
         self.win.generation += 1;
         let generation = self.win.generation;
         let probe = window::is_maximized(id).then(move |maximized| {
-            window::mode(id).map(move |mode| {
-                Message::WindowState(WindowStateMsg::Probe {
-                    maximized,
-                    fullscreen: mode == window::Mode::Fullscreen,
+            window::mode(id).then(move |mode| {
+                window::is_minimized(id).map(move |minimized| {
+                    Message::WindowState(WindowStateMsg::Probe {
+                        maximized,
+                        fullscreen: mode == window::Mode::Fullscreen,
+                        minimized: minimized.unwrap_or(false),
+                    })
                 })
             })
         });
@@ -190,7 +195,10 @@ impl Listen {
 
     pub(super) fn on_window_state(&mut self, msg: WindowStateMsg) -> Task<Message> {
         match msg {
-            WindowStateMsg::Probe { maximized, fullscreen } => {
+            // A minimised window has no place, size or mode of its own (Windows moves it to -32000 and
+            // drops the maximised flag): keep what it had, so it comes back like that.
+            WindowStateMsg::Probe { minimized: true, .. } => {}
+            WindowStateMsg::Probe { maximized, fullscreen, .. } => {
                 self.win.maximized = maximized;
                 self.win.fullscreen = fullscreen;
                 if !maximized && !fullscreen {
@@ -333,6 +341,31 @@ mod tests {
             "(3 / 40) Song — Artist — Listen (Private mode)"
         );
         assert_eq!(t(None, false, true, true), "Listen (Private mode)");
+    }
+
+    /// Windows reports a minimised window as a 160x28 strip at -32000 and no longer maximised.
+    #[test]
+    fn a_minimised_window_keeps_its_size_place_and_mode() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        let id = s.main_window.expect("main window");
+        let resized = |w, h| Message::WindowEvent(id, window::Event::Resized(iced::Size::new(w, h)));
+        let moved = |x, y| Message::WindowEvent(id, window::Event::Moved(iced::Point::new(x, y)));
+        let probe = |maximized, minimized| {
+            Message::WindowState(WindowStateMsg::Probe { maximized, fullscreen: false, minimized })
+        };
+        for m in [resized(1234.0, 777.0), moved(50.0, 60.0), probe(false, false)] {
+            let _ = s.update(m);
+        }
+        for m in [resized(2560.0, 1400.0), probe(true, false)] {
+            let _ = s.update(m);
+        }
+        let open = s.win_open_state();
+        assert_eq!((open.size, open.position, open.maximized), ((1234.0, 777.0), Some((50.0, 60.0)), true));
+        for m in [moved(-32000.0, -32000.0), resized(0.0, 0.0), resized(160.0, 28.0), probe(false, true)] {
+            let _ = s.update(m);
+        }
+        assert_eq!(s.win_open_state(), open);
+        assert_eq!(s.window_size, iced::Size::new(2560.0, 1400.0), "the page keeps its layout");
     }
 
     #[test]

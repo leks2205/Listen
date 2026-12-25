@@ -87,14 +87,21 @@ pub struct Restored {
 const GRAB: f32 = 80.0;
 
 impl WindowState {
+    /// Whether this is the size Windows gives a minimised window (a strip of 160x28, or nothing at all).
+    pub fn is_iconic(width: f32, height: f32) -> bool {
+        width <= 160.0 && height <= 28.0
+    }
+
     /// The saved state made safe to open: size at least `min` and within the display it lands on (the one
     /// showing its title area, else the first display, also when it cannot be placed); position dropped when no
     /// display shows the title area, else moved fully onto one. `can_place`: false on Wayland. Without
     /// `displays` only `min` applies.
     pub fn restore(&self, displays: &[Rect], min: (f32, f32), can_place: bool) -> Restored {
-        let finite = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
-        let mut w = finite(self.width, 1600.0).max(min.0);
-        let mut h = finite(self.height, 950.0).max(min.1);
+        // Nothing to open with: garbage, or a window saved while minimised (older versions on Windows).
+        let iconic = Self::is_iconic(self.width, self.height);
+        let usable = |v: f32, fallback: f32| if v.is_finite() && !iconic { v } else { fallback };
+        let mut w = usable(self.width, 1600.0).max(min.0);
+        let mut h = usable(self.height, 950.0).max(min.1);
         let mut position = None;
         // The display that shows most of the window's title area; none = off screen or not placeable.
         let saved_at = (self.x, self.y);
@@ -308,6 +315,16 @@ mod tests {
         assert!(r.maximized && r.fullscreen);
         // Unknown displays: no position either.
         assert_eq!(s.restore(&[], MIN, true).position, None);
+    }
+
+    /// Older versions saved a window closed while minimised like this (Windows).
+    #[test]
+    fn restore_repairs_a_state_saved_while_minimised() {
+        for (width, height) in [(160.0, 28.0), (0.0, 0.0)] {
+            let s = WindowState { width, height, x: Some(-32000.0), y: Some(-32000.0), ..Default::default() };
+            let r = s.restore(&screen(), MIN, true);
+            assert_eq!((r.size, r.position), ((1600.0, 950.0), None));
+        }
     }
 
     #[test]
