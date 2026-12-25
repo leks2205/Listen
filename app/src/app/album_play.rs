@@ -136,6 +136,8 @@ impl Listen {
                 if generation != self.album_list_gen {
                     return Task::none();
                 }
+                // The old queue played on until now and may have asked for more songs.
+                self.autodj_outdated();
                 if picks.is_empty() {
                     // Nothing to expand (the first song's album is a single that is skipped): the list
                     // plays as it is.
@@ -184,6 +186,14 @@ impl Listen {
         start
     }
 
+    /// The queue is replaced or cleared: whatever was still being fetched to go behind the old one (the
+    /// other albums of a list, an Auto-DJ fill, an AI DJ set) is dropped when it arrives.
+    pub(super) fn queue_replaced(&mut self) {
+        self.album_list_gen += 1;
+        self.autodj_outdated();
+        self.dj_plan_outdated();
+    }
+
     /// Plays a list the user started (from `start`) as albums: the first album starts as soon as it is
     /// fetched, the others follow. `None` when Album Play leaves the list as it is: Album Play is off,
     /// or the list is one album already (an album page, a disc of it).
@@ -205,6 +215,7 @@ impl Listen {
         reseed: bool,
         source: Option<listen_core::playlist_source::PlaylistSource>,
     ) -> Option<Task<Message>> {
+        self.queue_replaced();
         if !self.album_play_on() || songs.is_empty() {
             return None;
         }
@@ -213,7 +224,6 @@ impl Listen {
             return None;
         }
         let list: Vec<Song> = songs[start.min(songs.len() - 1)..].iter().take(LIST_SONGS).cloned().collect();
-        self.album_list_gen += 1;
         let generation = self.album_list_gen;
         let first = user_picks(list.iter().take(FIRST_SONGS).cloned().collect());
         // A list the user starts plays even an album heard earlier: only its own repeats collapse.
@@ -462,6 +472,44 @@ mod tests {
         // The user's own song carries no reason; the album tracks around it say whose album they are.
         assert!(s.queue.iter().all(|i| !i.auto));
         assert!(s.queue.iter().any(|i| i.why.as_ref().is_some_and(|w| w.picker == Picker::Album)));
+    }
+
+    /// A list of two albums was started with Play; its first album is there, the second still on its way.
+    fn list_with_its_rest_on_the_way(s: &mut Listen) -> (AlbumPlayFor, Vec<(Song, Why)>) {
+        let list = vec![crate::demo::album_songs(2)[1].clone(), crate::demo::album_songs(1)[0].clone()];
+        let _ = s.play_songs(list.clone(), 0);
+        let generation = s.album_list_gen;
+        let first = expanded(user_picks(list[..1].to_vec()), &HashSet::new(), 1);
+        let rest = expanded(user_picks(list[1..].to_vec()), &HashSet::new(), LIST_ALBUMS);
+        let for_first = AlbumPlayFor::ListFirst { generation, list, reseed: false, source: None };
+        let _ = s.update(Message::AlbumPlayExpanded(for_first, first));
+        assert_eq!(ids(s), album_ids(2));
+        (AlbumPlayFor::ListRest(generation), rest)
+    }
+
+    #[test]
+    fn the_rest_of_an_old_list_stays_out_of_a_new_or_cleared_queue() {
+        let clear = || Message::Queue(crate::app::queue_ui::QueueMsg::ClearConfirmed);
+        let mut s = boot();
+        let (rest, songs) = list_with_its_rest_on_the_way(&mut s);
+        let _ = s.update(clear());
+        let _ = s.update(Message::AlbumPlayExpanded(rest, songs));
+        assert!(s.queue.is_empty(), "a cleared queue stays empty");
+
+        let (rest, songs) = list_with_its_rest_on_the_way(&mut s);
+        let _ = s.play_songs(crate::demo::album_songs(3), 0);
+        let _ = s.update(Message::AlbumPlayExpanded(rest, songs));
+        assert_eq!(ids(&s), album_ids(3), "the album that was started, and nothing else");
+
+        // Cleared before even the first album was there.
+        let list = vec![crate::demo::album_songs(2)[1].clone(), crate::demo::album_songs(1)[0].clone()];
+        let _ = s.play_songs(list.clone(), 0);
+        let generation = s.album_list_gen;
+        let _ = s.update(clear());
+        let first = expanded(user_picks(list[..1].to_vec()), &HashSet::new(), 1);
+        let for_first = AlbumPlayFor::ListFirst { generation, list, reseed: false, source: None };
+        let _ = s.update(Message::AlbumPlayExpanded(for_first, first));
+        assert!(s.queue.is_empty() && !s.playback.playing);
     }
 
     #[test]

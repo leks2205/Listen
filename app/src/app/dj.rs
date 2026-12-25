@@ -457,10 +457,15 @@ impl Listen {
         Task::batch([self.refresh_next(), self.dj_maybe_plan()])
     }
 
-    /// The current song becomes the new mood seed.
-    pub(super) fn dj_reseed(&mut self) {
+    /// A set still being planned is not wanted any more: it is dropped when it arrives.
+    pub(super) fn dj_plan_outdated(&mut self) {
         self.dj.generation += 1;
         self.dj.busy = false;
+    }
+
+    /// The current song becomes the new mood seed.
+    pub(super) fn dj_reseed(&mut self) {
+        self.dj_plan_outdated();
         self.dj.seed = self.queue.current().map(|i| i.song.clone());
         self.dj.seed_context.clear();
         self.dj.listener_picks.clear();

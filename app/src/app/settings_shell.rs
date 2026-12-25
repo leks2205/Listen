@@ -189,6 +189,7 @@ impl Listen {
         match cmd.args(&args).spawn() {
             Ok(_) => {
                 self.leave_discord();
+                self.leave_tray();
                 // The new Listen is our child on Windows: end only this process if leaving stalls.
                 crate::shutdown::watchdog(
                     crate::shutdown::QUIT_GRACE,

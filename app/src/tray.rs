@@ -94,6 +94,11 @@ impl TrayHandle {
             })
             .await;
     }
+
+    /// Takes the icon out of the tray.
+    pub fn close(&self) {
+        drop(self.0.shutdown());
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -108,13 +113,24 @@ pub fn subscription() -> Subscription<Message> {
     Subscription::run(worker)
 }
 
+/// Ends the icon with its subscription (the "Tray icon" setting switched off).
+struct CloseOnDrop(TrayHandle);
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 fn worker() -> impl Stream<Item = Message> {
     iced::stream::channel(16, async move |mut out: mpsc::Sender<Message>| {
         let (tx, mut rx) = mpsc::unbounded();
         let tray = ListenTray { tx, playing: false, title: String::new() };
         match tray.spawn().await {
             Ok(handle) => {
-                let _ = out.send(Message::Tray(TrayMsg::Ready(TrayHandle(handle)))).await;
+                let handle = TrayHandle(handle);
+                let _icon = CloseOnDrop(handle.clone());
+                let _ = out.send(Message::Tray(TrayMsg::Ready(handle))).await;
                 while let Some(cmd) = rx.next().await {
                     if out.send(Message::Tray(TrayMsg::Command(cmd))).await.is_err() {
                         break;

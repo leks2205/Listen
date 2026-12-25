@@ -837,6 +837,7 @@ impl Listen {
                     self.save_queue_now();
                     self.save_window_state_now();
                     tracing::info!("update: leaving so the installer can replace the files");
+                    self.leave_tray();
                     exit_for_installer();
                     return iced::exit();
                 }

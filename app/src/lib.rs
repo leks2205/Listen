@@ -14,6 +14,8 @@ pub mod demo;
 pub mod desktop_theme;
 pub mod dialog;
 pub mod discord;
+#[cfg(any(windows, test))]
+pub mod displays_win;
 #[cfg(target_os = "linux")]
 pub mod global_shortcuts;
 pub mod heart_rate;
