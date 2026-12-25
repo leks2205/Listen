@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
 use ytmapi_rs::YtMusic;
 use ytmapi_rs::common::{AlbumID, ArtistChannelID, Explicit, LikeStatus, Thumbnail, VideoID, YoutubeID};
-use ytmapi_rs::parse::{ParsedSongAlbum, ParsedSongArtist};
+use ytmapi_rs::parse::{GetAlbum, ParsedSongAlbum, ParsedSongArtist};
+use ytmapi_rs::query::GetAlbumQuery;
 
 /// Library > Albums.
 const LIBRARY_ALBUMS: &str = "FEmusic_liked_albums";
@@ -631,6 +632,32 @@ impl YouTubeMusic {
         Ok(items)
     }
 
+    /// An album page and whether the album is saved to the library, from one answer. Retried like
+    /// [`yt_retry!`].
+    async fn album_page(&self, id: &str) -> Result<(GetAlbum, bool)> {
+        let query = GetAlbumQuery::new(AlbumID::from_raw(id.to_string()));
+        let mut attempt = 0;
+        loop {
+            let read = token::GUEST
+                .scope(self.guest, async {
+                    let text = self.raw_json(&query).await?;
+                    let saved = serde_json::from_str(&text).is_ok_and(|page| favorites::album_saved(&page));
+                    ytmapi_rs::process_json::<GetAlbumQuery<'_>, token::CookieToken>(text, &query)
+                        .map(|album| (album, saved && !self.guest))
+                        .map_err(source_err)
+                })
+                .await;
+            match read {
+                Err(e) if attempt < 2 && !matches!(e, SourceError::Auth(_)) => {
+                    attempt += 1;
+                    tracing::debug!("retrying after: {e}");
+                    tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
+                }
+                other => return other,
+            }
+        }
+    }
+
     /// The artist page (cached for a minute, so opening an artist is one request).
     async fn artist_data(&self, id: &str) -> Result<std::sync::Arc<artist::ArtistData>> {
         {
@@ -813,7 +840,7 @@ impl MusicSource for YouTubeMusic {
     }
 
     async fn album(&self, id: &str) -> Result<Album> {
-        let a = yt_retry!(self, yt => yt.get_album(AlbumID::from_raw(id.to_string())).await)?;
+        let (a, saved) = self.album_page(id).await?;
         let artists = artist_refs(&a.artists);
         let album_ref = ParsedSongAlbum { name: a.title.clone(), id: AlbumID::from_raw(id.to_string()) };
         let songs: Vec<Song> = a
@@ -836,6 +863,7 @@ impl MusicSource for YouTubeMusic {
             })
             .collect();
         let mut album = self.album_stub(id, &a.title, artists, &a.year, &a.thumbnails);
+        album.favorite = saved;
         album.duration = songs.iter().map(|s| s.duration).sum();
         album.song_count = Some(songs.len() as u32);
         album.release_type = Some(format!("{:?}", a.category));
