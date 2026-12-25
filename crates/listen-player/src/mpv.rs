@@ -183,13 +183,13 @@ impl Mpv {
         #[cfg(windows)]
         job::end_with_this_process(&child);
 
-        let (stderr_tail, stderr_task) = drain_stderr(child.stderr.take().expect("stderr is piped"));
+        let (stderr_tail, stderr_closed) = drain_stderr(child.stderr.take().expect("stderr is piped"));
         let (reader, writer) = match connect(&socket, &mut child).await {
             Ok(io) => io,
             Err(MpvError::Connect(e)) => {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     // mpv is gone, so its stderr ends too: wait for the last lines.
-                    let _ = tokio::time::timeout(Duration::from_secs(1), stderr_task).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), stderr_closed).await;
                 }
                 let said = lock_tail(&stderr_tail).iter().cloned().collect::<Vec<_>>().join(" | ");
                 let e =
@@ -490,31 +490,58 @@ fn lock_tail(tail: &StderrTail) -> std::sync::MutexGuard<'_, std::collections::V
     tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Reads mpv's stderr until it closes, logging each line. It must be read: `--terminal=no` keeps
-/// mpv's own messages off it, but user extra parameters can turn them back on and audio libraries
-/// (ALSA, PipeWire) write there regardless, and a full pipe blocks the writing thread inside mpv.
-fn drain_stderr(stderr: ChildStderr) -> (StderrTail, tokio::task::JoinHandle<()>) {
+/// Reads mpv's stderr until it closes, logging each line; the receiver ends with it. It must be read:
+/// `--terminal=no` keeps mpv's own messages off it, but user extra parameters can turn them back on and audio
+/// libraries (ALSA, PipeWire) write there regardless, and a full pipe blocks the writing thread inside mpv.
+fn drain_stderr(stderr: ChildStderr) -> (StderrTail, oneshot::Receiver<()>) {
     let tail = StderrTail::default();
     let keep = tail.clone();
-    let task = tokio::spawn(async move {
+    let (closed, wait) = oneshot::channel::<()>();
+    #[cfg(not(windows))]
+    tokio::spawn(async move {
+        let _closed = closed;
         let mut reader = BufReader::new(stderr);
         let mut buf = Vec::new();
         while matches!(reader.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
-            let line: String =
-                String::from_utf8_lossy(&buf).trim_end().chars().take(STDERR_LINE_CHARS).collect();
-            buf.clear();
-            if line.is_empty() {
-                continue;
-            }
-            tracing::debug!("mpv stderr: {line}");
-            let mut tail = lock_tail(&keep);
-            if tail.len() == STDERR_TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line);
+            keep_line(&keep, &mut buf);
         }
     });
-    (tail, task)
+    // Not in the runtime: tokio reads a Windows pipe on a blocking thread, and a runtime that ends waits for
+    // those. mpv says nothing until it is ended, which happens after that, so Listen hung on every quit.
+    #[cfg(windows)]
+    match stderr.into_owned_handle() {
+        Ok(pipe) => {
+            let started = std::thread::Builder::new().name("mpv-stderr".into()).spawn(move || {
+                use std::io::BufRead;
+                let _closed = closed;
+                let mut reader = std::io::BufReader::new(std::fs::File::from(pipe));
+                let mut buf = Vec::new();
+                while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+                    keep_line(&keep, &mut buf);
+                }
+            });
+            if let Err(e) = started {
+                tracing::warn!("mpv's messages are not read: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("mpv's messages are not read: {e}"),
+    }
+    (tail, wait)
+}
+
+/// Logs the line in `buf`, keeps it in the tail and empties `buf`.
+fn keep_line(tail: &StderrTail, buf: &mut Vec<u8>) {
+    let line: String = String::from_utf8_lossy(buf).trim_end().chars().take(STDERR_LINE_CHARS).collect();
+    buf.clear();
+    if line.is_empty() {
+        return;
+    }
+    tracing::debug!("mpv stderr: {line}");
+    let mut tail = lock_tail(tail);
+    if tail.len() == STDERR_TAIL_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(line);
 }
 
 /// mpv creates the socket asynchronously after start; retry for a while, but give up at once when
@@ -731,6 +758,32 @@ mod tests {
         };
         let _ = std::fs::remove_file(&path);
         err
+    }
+
+    /// Quitting drops the runtime first and the players after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_silent_player_does_not_hold_up_quitting() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_player, tail) = runtime.block_on(async {
+            let mut player = Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let tail = drain_stderr(player.stderr.take().unwrap());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (player, tail)
+        });
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = done.send(());
+        });
+        assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok(), "the runtime waits for the player");
+        drop(tail);
     }
 
     /// 256 KiB on stderr is four times the pipe buffer: the script only gets to exit when it is read.

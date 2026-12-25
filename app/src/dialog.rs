@@ -76,6 +76,8 @@ async fn portal(pick: &Pick<'_>, folder: bool) -> Portal {
 async fn run(commands: Vec<Command>) -> Option<PathBuf> {
     for mut cmd in commands {
         listen_core::platform::no_window(cmd.as_std_mut());
+        // A dialog still open when Listen quits goes with it; on Windows the quit would wait for it.
+        cmd.kill_on_drop(true);
         match cmd.output().await {
             Ok(out) => {
                 let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
