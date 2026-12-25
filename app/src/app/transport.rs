@@ -8,7 +8,7 @@ use super::menu::{MenuAction, MenuMsg};
 use super::{Listen, Message, PING_TIMEOUT};
 use iced::Task;
 use listen_core::model::{Song, SourceKind};
-use listen_source::MusicSource;
+use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -27,16 +27,27 @@ pub(super) struct ServerWait {
 /// Whether the server answers at all.
 async fn answers(source: Arc<dyn MusicSource>) -> bool {
     match tokio::time::timeout(PING_TIMEOUT, source.ping()).await {
-        Ok(Ok(())) => true,
-        Ok(Err(e)) => {
-            tracing::info!("the server does not answer: {e}");
-            false
-        }
+        Ok(result) => is_answer(source.kind(), &result),
         Err(_) => {
             tracing::info!("the server does not answer in time");
             false
         }
     }
+}
+
+/// A server that refuses (a wrong password, too many requests, …) is there: waiting would not help, and
+/// asking it again and again would hurt.
+fn is_answer(kind: SourceKind, ping: &Result<(), SourceError>) -> bool {
+    let Err(e) = ping else { return true };
+    let gone = match (kind, e) {
+        (SourceKind::Local, _) => true, // the folder is not there
+        (_, SourceError::Network(_)) => true,
+        // A proxy in front of the server, or the server while it starts.
+        (kind, SourceError::Server { code: 500..=599, .. }) => kind != SourceKind::YouTubeMusic,
+        _ => false,
+    };
+    tracing::info!("{}: {e}", if gone { "the server does not answer" } else { "the server refuses" });
+    !gone
 }
 
 impl Listen {
@@ -737,6 +748,33 @@ mod tests {
     fn answered(s: &mut Listen, answers: bool, failed: Option<&str>) {
         let failed = failed.map(String::from);
         let _ = s.update(Message::ServerAnswered { token: s.play_token, answers, failed });
+    }
+
+    #[test]
+    fn only_a_server_that_is_gone_is_waited_for() {
+        use SourceKind::{Jellyfin, Local, Subsonic, YouTubeMusic};
+        let network = || Err(SourceError::Network("connection refused".into()));
+        let server = |code| Err(SourceError::Server { code, message: "no".into() });
+        for (kind, ping) in [
+            (Subsonic, network()),
+            (YouTubeMusic, network()),
+            (Jellyfin, server(502)),
+            (Local, Err(SourceError::Other("/music is gone.".into()))),
+        ] {
+            assert!(!is_answer(kind, &ping), "{kind:?} {ping:?}");
+        }
+        for (kind, ping) in [
+            (Subsonic, Ok(())),
+            (Subsonic, Err(SourceError::Auth("wrong password".into()))),
+            (Subsonic, server(0)),
+            (Subsonic, server(403)),
+            (Subsonic, Err(SourceError::Parse("html".into()))),
+            (YouTubeMusic, Err(SourceError::Auth("cookies expired".into()))),
+            (YouTubeMusic, Err(SourceError::RateLimited)),
+            (YouTubeMusic, server(503)),
+        ] {
+            assert!(is_answer(kind, &ping), "{kind:?} {ping:?}");
+        }
     }
 
     #[test]
