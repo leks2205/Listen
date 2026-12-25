@@ -55,6 +55,7 @@ pub mod integrations;
 pub mod item;
 pub mod lastfm;
 pub mod learnable;
+mod leave;
 mod levelling;
 pub mod library_extra;
 pub mod list;
@@ -618,6 +619,8 @@ pub struct Listen {
     /// the server is back.
     waiting: Option<transport::ServerWait>,
     /// What was last written to queue.json (to skip identical saves).
+    /// The volume in the settings file: a change is written with the next `Message::SaveQueue`.
+    volume_saved: u8,
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
     /// `SavedQueue::save`'s temp file, so they must never overlap.
@@ -1187,6 +1190,7 @@ impl Listen {
             servers: Default::default(),
             images: Images::new(paths.as_ref().map(|p| p.cache_dir.clone())),
             paths,
+            volume_saved: config.settings.playback.volume,
             config,
             tokens: Tokens::from_palette(&theme::resolve("defaultDark", None, true)),
             theme: Theme::Dark,
@@ -1662,40 +1666,6 @@ impl Listen {
     /// write still running and always writes, even when nothing changed since that one started.
     fn save_queue_now(&mut self) {
         self.write_queue(true);
-    }
-
-    /// Quits: saves queue and window, clears the Discord status, and arms the exit watchdog so a
-    /// shutdown that stalls cannot leave a frozen Listen (and its players) running.
-    pub(crate) fn quit(&mut self) -> Task<Message> {
-        self.save_queue_now();
-        self.save_window_state_now();
-        self.leave_discord();
-        self.leave_tray();
-        crate::shutdown::watchdog(crate::shutdown::QUIT_GRACE, crate::shutdown::Leave::WithChildren, "quit");
-        iced::exit()
-    }
-
-    /// Clears the Discord status before leaving (bounded: the IPC is blocking), so a profile never
-    /// keeps showing a song from a Listen that is gone.
-    pub(crate) fn leave_discord(&self) {
-        let discord = self.discord.clone();
-        let (done, wait) = std::sync::mpsc::channel();
-        let started = std::thread::Builder::new().name("discord-quit".into()).spawn(move || {
-            discord.quit();
-            let _ = done.send(());
-        });
-        if started.is_ok() {
-            let _ = wait.recv_timeout(Duration::from_millis(800));
-        }
-    }
-
-    /// Takes the icon out of the tray before leaving: Windows would show the icon of a Listen that is
-    /// gone until the mouse passes over it.
-    pub(crate) fn leave_tray(&mut self) {
-        #[cfg(any(target_os = "linux", windows))]
-        if let Some(tray) = self.tray.take() {
-            tray.close();
-        }
     }
 
     fn write_queue(&mut self, blocking: bool) {
@@ -4004,7 +3974,10 @@ impl Listen {
                 self.queue.set(demo::album_songs(index), 0);
                 return self.start_current();
             }
-            Message::SaveQueue => self.save_queue(),
+            Message::SaveQueue => {
+                self.save_queue();
+                self.save_volume();
+            }
             Message::Tick => {
                 // Simulated playback clock (demo mode only).
                 if self.playback.playing {
@@ -5015,6 +4988,8 @@ impl Listen {
         subs.push(window::close_requests().map(Message::CloseRequested));
         if !self.ephemeral && !self.demo {
             subs.push(crate::single_instance::subscription());
+            #[cfg(unix)]
+            subs.push(leave::signals());
         }
         #[cfg(any(target_os = "linux", windows))]
         if self.config.settings.window.tray && !self.demo {

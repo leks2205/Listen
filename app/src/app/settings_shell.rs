@@ -187,17 +187,8 @@ impl Listen {
             c
         };
         match cmd.args(&args).spawn() {
-            Ok(_) => {
-                self.leave_discord();
-                self.leave_tray();
-                // The new Listen is our child on Windows: end only this process if leaving stalls.
-                crate::shutdown::watchdog(
-                    crate::shutdown::QUIT_GRACE,
-                    crate::shutdown::Leave::ProcessOnly,
-                    "relaunch",
-                );
-                iced::exit()
-            }
+            // The new Listen is our child on Windows: end only this process if leaving stalls.
+            Ok(_) => self.leave(crate::shutdown::QUIT_GRACE, crate::shutdown::Leave::ProcessOnly, "relaunch"),
             Err(e) => {
                 self.toast_error(format!("Could not relaunch {}: {e}", program.display()));
                 Task::none()

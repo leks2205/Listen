@@ -1,0 +1,162 @@
+//! Leaving Listen: what every way out has in common (quitting, a relaunch, the Windows installer, and on
+//! Linux the signals that end a program, for example when the desktop session closes).
+
+use super::*;
+use crate::shutdown::{Leave, QUIT_GRACE, watchdog};
+
+impl Listen {
+    /// Quits for good, with the players.
+    pub(crate) fn quit(&mut self) -> Task<Message> {
+        self.leave(QUIT_GRACE, Leave::WithChildren, "quit")
+    }
+
+    /// Saves everything, stops what would go on without Listen and leaves. The exit watchdog makes sure a
+    /// shutdown that stalls cannot leave a frozen Listen (and its players) running.
+    pub(super) fn leave(&mut self, grace: Duration, how: Leave, why: &'static str) -> Task<Message> {
+        self.save_all();
+        watchdog(grace, how, why);
+        self.leave_others();
+        iced::exit()
+    }
+
+    /// Queue, position, window and settings.
+    pub(super) fn save_all(&mut self) {
+        self.save_queue_now();
+        self.save_window_state_now();
+        self.volume_saved = self.config.settings.playback.volume;
+        self.save_config();
+    }
+
+    /// A slider changes the volume many times a second, so it is written every few seconds.
+    pub(super) fn save_volume(&mut self) {
+        if self.volume_saved != self.config.settings.playback.volume {
+            self.volume_saved = self.config.settings.playback.volume;
+            self.save_config();
+        }
+    }
+
+    /// Everything outside this process that would go on showing a song of a Listen that is gone.
+    fn leave_others(&mut self) {
+        self.leave_tray();
+        self.leave_discord();
+    }
+
+    /// Clears the Discord status (bounded: the IPC is blocking).
+    fn leave_discord(&self) {
+        let discord = self.discord.clone();
+        let (done, wait) = std::sync::mpsc::channel();
+        let started = std::thread::Builder::new().name("discord-quit".into()).spawn(move || {
+            discord.quit();
+            let _ = done.send(());
+        });
+        if started.is_ok() {
+            let _ = wait.recv_timeout(Duration::from_millis(800));
+        }
+    }
+
+    /// Takes the icon out of the tray: Windows would show the icon of a Listen that is gone until the
+    /// mouse passes over it.
+    fn leave_tray(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(tray) = self.tray.take() {
+            tray.close();
+        }
+    }
+}
+
+/// Asked to end from outside: leaves like Quit.
+#[cfg(unix)]
+pub(super) fn signals() -> iced::Subscription<Message> {
+    iced::Subscription::run(signal_stream).map(|()| {
+        // From here on, so that a Listen that hangs still ends.
+        watchdog(QUIT_GRACE, Leave::WithChildren, "signal");
+        Message::Sidebar(sidebar_state::SidebarMsg::Quit)
+    })
+}
+
+#[cfg(unix)]
+fn signal_stream() -> impl iced::futures::Stream<Item = ()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    // `nohup` starts a program with the hang-up ignored: it stays so.
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let hangup = (!ignores_hangup(&status)).then(SignalKind::hangup);
+    let kinds = [SignalKind::terminate(), SignalKind::interrupt()].into_iter().chain(hangup);
+    iced::futures::stream::select_all(kinds.filter_map(|kind| {
+        let mut signal = signal(kind).inspect_err(|e| tracing::warn!("no handler for {kind:?}: {e}")).ok()?;
+        Some(iced::futures::stream::poll_fn(move |cx| signal.poll_recv(cx)))
+    }))
+}
+
+/// `status`: `/proc/<pid>/status`, with the ignored signals as a bit mask (SIGHUP is the first).
+#[cfg(unix)]
+fn ignores_hangup(status: &str) -> bool {
+    let mask = status.lines().find_map(|l| l.strip_prefix("SigIgn:"));
+    mask.and_then(|m| u64::from_str_radix(m.trim(), 16).ok()).is_some_and(|m| m & 1 == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use listen_core::config::{Config, Paths};
+
+    /// A Listen with its own settings folder.
+    fn listen(name: &str) -> (Listen, Paths) {
+        let dir = std::env::temp_dir().join(format!("listen-leave-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths {
+            config_dir: dir.join("config"),
+            cache_dir: dir.join("cache"),
+            data_dir: dir.join("data"),
+        };
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        s.ephemeral = false;
+        s.paths = Some(paths.clone());
+        (s, paths)
+    }
+
+    fn saved_volume(paths: &Paths) -> u8 {
+        Config::load(&paths.config_file()).unwrap().settings.playback.volume
+    }
+
+    #[test]
+    fn the_volume_survives_leaving() {
+        let (mut s, paths) = listen("volume");
+        let _ = s.update(Message::Volume(23.0));
+        s.save_all();
+        assert_eq!(saved_volume(&paths), 23);
+        std::fs::remove_dir_all(paths.config_dir.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_changed_volume_is_written_while_listen_runs() {
+        let (mut s, paths) = listen("tick");
+        let _ = s.update(Message::SaveQueue);
+        assert!(!paths.config_file().exists(), "nothing changed, nothing written");
+        let _ = s.update(Message::Volume(31.0));
+        let _ = s.update(Message::SaveQueue);
+        assert_eq!(saved_volume(&paths), 31);
+        std::fs::remove_dir_all(paths.config_dir.parent().unwrap()).ok();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_signal_reaches_the_app() {
+        use iced::futures::StreamExt;
+        let mut signals = signal_stream();
+        for name in ["-TERM", "-INT", "-HUP"] {
+            let sent =
+                std::process::Command::new("kill").args([name, &std::process::id().to_string()]).status();
+            assert!(sent.unwrap().success());
+            let got = tokio::time::timeout(Duration::from_secs(10), signals.next()).await;
+            assert_eq!(got.expect("in time"), Some(()), "{name}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nohup_keeps_the_hang_up_ignored() {
+        assert!(ignores_hangup("Name:\tlisten\nSigIgn:\t0000000000001001\n"));
+        assert!(!ignores_hangup("Name:\tlisten\nSigIgn:\t0000000000001000\n"));
+        assert!(!ignores_hangup(""));
+    }
+}
