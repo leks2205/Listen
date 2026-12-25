@@ -498,7 +498,8 @@ mod tests {
     #[test]
     fn a_song_that_played_resets_the_lap() {
         let mut s = boot();
-        let songs = demo::album_songs(0);
+        let songs = demo::album_songs(0)[..3].to_vec();
+        s.queue.set(songs.clone(), 0);
         s.queue.repeat = listen_core::queue::Repeat::All;
         for _ in 0..songs.len() - 1 {
             fail_ladder(&mut s);
@@ -508,6 +509,38 @@ mod tests {
         fail_ladder(&mut s);
         assert_eq!(title(&s), songs[0].title, "a skip after a working song is an ordinary skip");
         assert!(s.playback.playing);
+    }
+
+    #[test]
+    fn after_a_few_failures_in_a_row_the_queue_stops_on_the_song() {
+        let mut s = live();
+        let songs = [demo::album_songs(0), demo::album_songs(1)].concat();
+        s.queue.set(songs.clone(), 0);
+        fail_ladder(&mut s);
+        fail_ladder(&mut s);
+        assert_eq!(title(&s), songs[2].title, "broken songs are skipped");
+        // The third one plays: the count starts again.
+        heard(&mut s);
+        for _ in 0..3 {
+            assert!(s.playback.playing);
+            fail_ladder(&mut s);
+        }
+        assert_eq!(title(&s), songs[4].title, "the third in a row stays");
+        assert!(!s.playback.playing && s.keep_going().is_none());
+        assert_eq!(messages(&s).len(), 1, "one message, not one per song");
+        assert!(messages(&s)[0].contains(&songs[4].title), "about the song shown: {:?}", messages(&s));
+        // Play tries again; Next asks the next one only.
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        fail_ladder(&mut s);
+        assert_eq!((title(&s), s.playback.playing), (songs[4].title.clone(), false));
+        let _ = s.update(Message::Next);
+        assert!(s.playback.playing);
+        fail_ladder(&mut s);
+        assert_eq!((title(&s), s.playback.playing), (songs[5].title.clone(), false));
+        let _ = s.update(Message::Next);
+        heard(&mut s);
+        fail_ladder(&mut s);
+        assert_eq!((title(&s), s.playback.playing), (songs[7].title.clone(), true), "a good song resets it");
     }
 
     #[test]

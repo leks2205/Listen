@@ -95,6 +95,9 @@ mod window_state;
 pub const INTER: Font = Font::with_name("Inter");
 /// Artwork size requested from servers (Feishin's `itemCard` resolution).
 pub const ART_SIZE: u32 = 300;
+/// Songs that may fail in a row before the queue stops: with a server that answers but plays nothing, or a
+/// YouTube Music that refuses, every song would fail.
+const MAX_FAILURES: usize = 3;
 /// How long a source may take to answer its connect ping before the attempt counts as failed.
 const PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// Waits between the start-up connect attempts (three in total).
@@ -600,6 +603,10 @@ pub struct Listen {
     /// The first of the songs skipped in a row because they failed to play (cleared once a song
     /// plays): with repeat on, a queue where nothing plays would otherwise be retried lap after lap.
     failed_from: Option<u64>,
+    /// Songs that failed in a row, without one that played in between.
+    failures: usize,
+    /// The message about the last one, replaced by the next.
+    failure_toast: Option<u64>,
     /// Play the next resolved stream from its backup server.
     use_backup: bool,
     /// Start position for the play request with this token (resuming a
@@ -1260,6 +1267,8 @@ impl Listen {
             substitutes,
             retried: None,
             failed_from: None,
+            failures: 0,
+            failure_toast: None,
             use_backup: false,
             resume_at: None,
             restored: None,
@@ -2952,13 +2961,27 @@ impl Listen {
         self.song_given_up(song, reason)
     }
 
-    /// The current song does not play: goes on with the next one.
+    /// The current song does not play: goes on with the next one. After a few failures in a row it is not
+    /// the songs: the last one stays, and Play tries it again.
     fn skip_failed(&mut self, reason: String) -> Task<Message> {
         let Some((uid, title)) = self.queue.current().map(|i| (i.uid, i.song.title.clone())) else {
             return Task::none();
         };
+        if let Some(id) = self.failure_toast.take() {
+            self.overlay.dismiss(id);
+        }
+        self.failures += 1;
+        if self.failures >= MAX_FAILURES {
+            tracing::warn!("{} songs in a row did not play; stopped", self.failures);
+            let message = crate::i18n::trf("The stream of “{}” failed: {}", &[&title, &reason]);
+            self.failure_toast = Some(self.overlay.push(overlay::Toast::error(message)));
+            self.retried = None;
+            self.failed_from = None;
+            return self.stop_at_failed();
+        }
         self.stop_first = true;
-        self.toast_error(format!("Couldn't play “{title}”, skipped it. ({reason})"));
+        let message = crate::i18n::trf("Couldn't play “{}”, skipped it. ({})", &[&title, &reason]);
+        self.failure_toast = Some(self.overlay.push(overlay::Toast::error(message)));
         let from = *self.failed_from.get_or_insert(uid);
         let next = self.queue.skip_next().map(|i| i.uid);
         // Repeat brings the failed song (repeat one) or the whole failed queue (repeat all) back:
@@ -2966,10 +2989,7 @@ impl Listen {
         if next == Some(from) {
             tracing::warn!("no song in the queue plays; stopped instead of starting another lap");
             self.failed_from = None;
-            self.stop_first = false;
-            self.playback.position = Duration::ZERO;
-            self.playback.halt();
-            return self.stop_player();
+            return self.stop_at_failed();
         }
         if next.is_some() {
             return self.start_current();
@@ -2983,6 +3003,14 @@ impl Listen {
         self.playback.halt();
         self.dj_queue_ended();
         stop
+    }
+
+    /// The current song does not play and stays, stopped at its start.
+    fn stop_at_failed(&mut self) -> Task<Message> {
+        self.stop_first = false;
+        self.playback.position = Duration::ZERO;
+        self.playback.halt();
+        self.stop_player()
     }
 
     /// Re-queues mpv's "next" slot after the queue changed.
@@ -3144,6 +3172,7 @@ impl Listen {
                 }
                 if pos > Duration::from_secs(10) {
                     self.failed_from = None;
+                    self.failures = 0;
                     self.server_heard();
                 }
                 if let Some(task) = self.lyrics_tick(pos) {

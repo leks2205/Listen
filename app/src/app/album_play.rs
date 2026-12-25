@@ -190,6 +190,7 @@ impl Listen {
     /// other albums of a list, an Auto-DJ fill, an AI DJ set) is dropped when it arrives.
     pub(super) fn queue_replaced(&mut self) {
         self.album_list_gen += 1;
+        self.failures = 0;
         self.autodj_outdated();
         self.dj_plan_outdated();
     }
