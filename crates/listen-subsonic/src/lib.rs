@@ -16,12 +16,15 @@ use listen_core::model::{
 use listen_core::settings::StreamQuality;
 use listen_source::{
     AlbumQuery, AlbumSort, ArtistQuery, ArtistSort, Capabilities, FolderNode, ItemKind, ListQuery,
-    MusicSource, QueryFilters, Result, ScanStatus, ScrobbleEvent, SmartPlaylistDef, SongQuery, SongSort,
-    SortOption, SortOrder, SourceError, StreamSource, clientside, sorting,
+    MusicSource, PlaylistView, QueryFilters, Result, ScanStatus, ScrobbleEvent, SmartPlaylistDef, SongQuery,
+    SongSort, SortOption, SortOrder, SourceError, StreamSource, clientside, locate_entries, locate_move,
+    locate_order, playlist_changed, sorting,
 };
 use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -46,6 +49,8 @@ pub struct Subsonic {
     lists: ListCache,
     /// Whether the server takes form POSTs (OpenSubsonic `formPost`): 0 unknown, 1 yes, 2 no.
     form_post: std::sync::atomic::AtomicU8,
+    /// One lock per playlist (see [`Subsonic::edit_playlist`]).
+    playlist_edits: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Longer queries go out as a form POST where the server allows it: proxies cap the request line
@@ -97,6 +102,8 @@ struct NativeState {
     login: tokio::sync::Mutex<()>,
     /// After a rate-limited login or a failed native list, Subsonic is used until this time.
     pause_until: std::sync::Mutex<Option<std::time::Instant>>,
+    /// The login was refused for coming too often: no other one before this time.
+    limited_until: std::sync::Mutex<Option<std::time::Instant>>,
     genre_ids: std::sync::Mutex<Option<std::collections::HashMap<String, String>>>,
 }
 
@@ -140,6 +147,33 @@ pub fn client_builder(ignore_ssl: bool) -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .danger_accept_invalid_certs(ignore_ssl)
+        .redirect(redirect_policy())
+}
+
+/// Follows redirects like reqwest does, except from https to http.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|hop| {
+        let from = hop.previous().last();
+        if from.is_some_and(|from| listen_source::leaves_https(from.as_str(), hop.url().as_str())) {
+            return hop.error(listen_source::LEAVES_HTTPS);
+        }
+        reqwest::redirect::Policy::default().redirect(hop)
+    })
+}
+
+/// A request that got no answer, with the reason.
+fn net(e: reqwest::Error) -> SourceError {
+    SourceError::Network(listen_source::error_text(&e.without_url()))
+}
+
+/// An answer that is not JSON, or one that broke off: not [`net`], so a list falls back to the Subsonic one.
+fn unreadable(e: reqwest::Error) -> SourceError {
+    let e = e.without_url();
+    let json = std::error::Error::source(&e).and_then(|cause| cause.downcast_ref::<serde_json::Error>());
+    match json {
+        Some(json) if !json.is_eof() => SourceError::Parse(e.to_string()),
+        _ => SourceError::Other(listen_source::error_text(&e)),
+    }
 }
 
 /// Auth query parameters: token + salt, or the hex-encoded password.
@@ -189,7 +223,15 @@ impl Subsonic {
             native: NativeState::default(),
             lists: ListCache::default(),
             form_post: std::sync::atomic::AtomicU8::new(0),
+            playlist_edits: Default::default(),
         })
+    }
+
+    /// Held by every change of the songs of playlist `id`: Subsonic addresses them by position, so an edit
+    /// that reads the playlist first must not have another one between its read and its write.
+    async fn edit_playlist(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self.playlist_edits.lock().unwrap().entry(id.to_string()).or_default().clone();
+        lock.lock_owned().await
     }
 
     /// Reads `type` / `serverVersion` of a ping response.
@@ -253,7 +295,7 @@ impl Subsonic {
             return Ok(token);
         }
         // ...or was refused for logging in too often.
-        if self.native.paused() {
+        if self.native.limited_until.lock().unwrap().is_some_and(|t| std::time::Instant::now() < t) {
             return Err(SourceError::RateLimited);
         }
         let url = self.base.join("auth/login").map_err(|e| SourceError::Other(e.to_string()))?;
@@ -263,15 +305,21 @@ impl Subsonic {
             .json(&serde_json::json!({"username": self.username, "password": self.password}))
             .send()
             .await
-            .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            .map_err(net)?;
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             self.native.pause_a_minute();
+            *self.native.limited_until.lock().unwrap() = *self.native.pause_until.lock().unwrap();
             return Err(SourceError::RateLimited);
+        }
+        if resp.status().is_server_error() || resp.status() == reqwest::StatusCode::REQUEST_TIMEOUT {
+            // A server that restarts or is busy, not a refused login.
+            let code = resp.status().as_u16().into();
+            return Err(SourceError::Server { code, message: "auth/login".into() });
         }
         if !resp.status().is_success() {
             return Err(SourceError::Auth(format!("HTTP {}", resp.status())));
         }
-        let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.without_url().to_string()))?;
+        let body: Value = resp.json().await.map_err(unreadable)?;
         let token = body["token"].as_str().ok_or_else(|| SourceError::Parse("no token".into()))?.to_string();
         *self.native.token.lock().unwrap() = Some(token.clone());
         Ok(token)
@@ -294,7 +342,7 @@ impl Subsonic {
                 .header("x-nd-authorization", format!("Bearer {token}"))
                 .send()
                 .await
-                .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+                .map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;
@@ -310,8 +358,7 @@ impl Subsonic {
                 .get("x-total-count")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<usize>().ok());
-            let rows: Vec<Value> =
-                resp.json().await.map_err(|e| SourceError::Parse(e.without_url().to_string()))?;
+            let rows: Vec<Value> = resp.json().await.map_err(unreadable)?;
             return Ok((rows, total));
         }
         Err(SourceError::Auth("native login refused".into()))
@@ -335,7 +382,7 @@ impl Subsonic {
             if let Some(body) = body {
                 req = req.json(body);
             }
-            let resp = req.send().await.map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let resp = req.send().await.map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;
@@ -353,7 +400,7 @@ impl Subsonic {
                     },
                 });
             }
-            let text = resp.text().await.map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let text = resp.text().await.map_err(net)?;
             if text.trim().is_empty() {
                 return Ok(Value::Null);
             }
@@ -468,7 +515,6 @@ impl Subsonic {
     /// A non-2xx answer that is not a Subsonic envelope (a proxy's error page) is reported with
     /// its HTTP status, never as a JSON parse error.
     async fn send(&self, mut url: Url, post: bool) -> Result<Value> {
-        let net = |e: reqwest::Error| SourceError::Network(e.without_url().to_string());
         let resp = if post {
             let form = url.query().unwrap_or_default().to_string();
             url.set_query(None);
@@ -1319,14 +1365,29 @@ impl MusicSource for Subsonic {
     }
 
     async fn add_to_playlist(&self, id: &str, songs: &[String]) -> Result<()> {
+        let _one = self.edit_playlist(id).await;
         let mut params = vec![("playlistId", id.to_string())];
         params.extend(songs.iter().map(|s| ("songIdToAdd", s.clone())));
         self.call::<Value>("updatePlaylist", "", &params).await.map(|_| ())
     }
 
     async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> Result<()> {
-        let params = playlists::remove_params(id, indices);
-        self.call::<Value>("updatePlaylist", "", &params).await.map(|_| ())
+        let _one = self.edit_playlist(id).await;
+        self.remove_songs(id, indices).await
+    }
+
+    async fn remove_playlist_entries(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        indices: &[usize],
+    ) -> Result<Vec<usize>> {
+        let _one = self.edit_playlist(id).await;
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let at = locate_entries(&now, seen, indices).ok_or_else(playlist_changed)?;
+        self.remove_songs(id, &at).await?;
+        Ok(at)
     }
 
     async fn update_playlist(&self, id: &str, update: &listen_source::PlaylistUpdate) -> Result<()> {
@@ -1334,10 +1395,10 @@ impl MusicSource for Subsonic {
     }
 
     async fn set_playlist_order(&self, id: &str, order: &[usize]) -> Result<()> {
+        let _one = self.edit_playlist(id).await;
         let ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
-        let ordered = playlists::apply_order(&ids, order)
-            .ok_or_else(|| SourceError::Other("the playlist changed on the server; open it again".into()))?;
-        self.call::<Value>("createPlaylist", "", &playlists::replace_params(id, &ordered)).await.map(|_| ())
+        let ordered = playlists::apply_order(&ids, order).ok_or_else(playlist_changed)?;
+        self.replace_songs(id, &ordered).await
     }
 
     async fn upload_playlist_image(&self, id: &str, image: &[u8], mime: &str) -> Result<()> {
@@ -1358,15 +1419,44 @@ impl MusicSource for Subsonic {
     }
 
     async fn move_in_playlist(&self, id: &str, from: usize, to: usize) -> Result<()> {
+        let _one = self.edit_playlist(id).await;
         // Subsonic has no "move": createPlaylist with an existing id replaces its songs.
         let mut ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
-        let order = reorder(&mut ids, from, to);
-        if !order {
+        if !reorder(&mut ids, from, to) {
             return Ok(());
         }
-        let mut params = vec![("playlistId", id.to_string())];
-        params.extend(ids.into_iter().map(|s| ("songId", s)));
-        self.call::<Value>("createPlaylist", "", &params).await.map(|_| ())
+        self.replace_songs(id, &ids).await
+    }
+
+    async fn move_playlist_entry(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize)> {
+        let _one = self.edit_playlist(id).await;
+        let mut ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
+        let now: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (from, to) = locate_move(&now, seen, from, to).ok_or_else(playlist_changed)?;
+        if reorder(&mut ids, from, to) {
+            self.replace_songs(id, &ids).await?;
+        }
+        Ok((from, to))
+    }
+
+    async fn set_playlist_entries_order(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        order: &[usize],
+    ) -> Result<()> {
+        let _one = self.edit_playlist(id).await;
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let order = locate_order(&now, seen, order).ok_or_else(playlist_changed)?;
+        let ordered: Vec<String> = order.iter().map(|i| now[*i].to_string()).collect();
+        self.replace_songs(id, &ordered).await
     }
 
     async fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<()> {
@@ -1570,6 +1660,13 @@ mod tests {
         assert_eq!(pairs["p"], "enc:736563726574");
         assert!(!pairs.contains_key("t") && !pairs.contains_key("s"));
         assert!(redact(url.as_str()).contains("p=***"));
+    }
+
+    #[test]
+    fn the_client_does_not_follow_every_redirect() {
+        // `redirect_policy` is in use (reqwest names a policy other than its own "Custom").
+        let client = format!("{:?}", client_builder(false));
+        assert!(client.contains("Custom"), "{client}");
     }
 
     #[test]

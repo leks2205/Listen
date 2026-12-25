@@ -1,7 +1,7 @@
 //! Jellyfin Quick Connect, as in Feishin's `use-jellyfin-quick-connect.ts`: show a code, poll until
 //! another device approves it (`/web/#/quickconnect`), then trade the secret for a token.
 
-use crate::{Options, auth_header, base_url, http_client, net};
+use crate::{Options, auth_header, base_url, http_client, net, unreadable};
 use listen_source::{Result, SourceError};
 use serde_json::{Value, json};
 
@@ -47,7 +47,7 @@ pub async fn initiate(url: &str, device_id: &str, options: Options) -> Result<In
             message: "Quick Connect".into(),
         });
     }
-    let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+    let body: Value = resp.json().await.map_err(unreadable)?;
     let code = body["Code"].as_str().ok_or_else(|| SourceError::Parse("no Code".into()))?;
     let secret = body["Secret"].as_str().ok_or_else(|| SourceError::Parse("no Secret".into()))?;
     Ok(Initiated { code: code.into(), secret: secret.into() })
@@ -66,7 +66,7 @@ pub async fn is_approved(url: &str, device_id: &str, secret: &str, options: Opti
     if !resp.status().is_success() {
         return Err(SourceError::Auth("Quick Connect was deactivated or the code expired".into()));
     }
-    let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+    let body: Value = resp.json().await.map_err(unreadable)?;
     Ok(body["Authenticated"].as_bool().unwrap_or(false))
 }
 
@@ -83,7 +83,7 @@ pub async fn authenticate(url: &str, device_id: &str, secret: &str, options: Opt
     if !resp.status().is_success() {
         return Err(SourceError::Auth("Quick Connect sign-in failed".into()));
     }
-    let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+    let body: Value = resp.json().await.map_err(unreadable)?;
     let field = |v: &Value, what: &str| {
         v.as_str().map(str::to_string).ok_or_else(|| SourceError::Parse(format!("no {what}")))
     };

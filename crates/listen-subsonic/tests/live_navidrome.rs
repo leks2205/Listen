@@ -4,7 +4,7 @@
 //! It flips the star of one song and puts it back: use a test account.
 
 use listen_core::model::ServerId;
-use listen_source::{AlbumQuery, AlbumSort, ListQuery, MusicSource, SongQuery, SourceError};
+use listen_source::{AlbumQuery, AlbumSort, ListQuery, MusicSource, PlaylistView, SongQuery, SourceError};
 use listen_subsonic::Subsonic;
 
 fn client() -> Option<Subsonic> {
@@ -60,6 +60,37 @@ async fn browse_and_stream() {
     let was = song.favorite;
     nd.set_favorite(std::slice::from_ref(&song.id), !was).await.expect("flip star");
     nd.set_favorite(std::slice::from_ref(&song.id), was).await.expect("restore star");
+}
+
+/// Makes a playlist of its own and deletes it again.
+#[tokio::test]
+#[ignore = "live: needs a Navidrome server in LISTEN_ND_*; run with --ignored"]
+async fn removing_from_a_playlist_changed_elsewhere() {
+    let Some(nd) = client() else {
+        eprintln!("SKIPPED removing_from_a_playlist_changed_elsewhere: LISTEN_ND_* not set");
+        return;
+    };
+    let songs = nd.songs(&SongQuery { limit: 5, ..Default::default() }).await.expect("songs").items;
+    let ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();
+    assert_eq!(ids.len(), 5, "server has five songs");
+    let list = nd.create_playlist("listen live test", &ids).await.expect("create");
+    // Another client takes the first song out; the user still sees all five and removes the third,
+    // then the fourth before the first answer is there.
+    let other = client().unwrap();
+    let seen = PlaylistView::whole(&ids);
+    let left = async {
+        other.remove_from_playlist(&list.id, &[0]).await?;
+        let (a, b) = tokio::join!(
+            nd.remove_playlist_entries(&list.id, seen, &[2]),
+            nd.remove_playlist_entries(&list.id, seen, &[3]),
+        );
+        a.and(b)?;
+        nd.playlist_songs(&list.id).await
+    }
+    .await;
+    nd.delete_playlist(&list.id).await.expect("clean up");
+    let left: Vec<String> = left.expect("edits").into_iter().map(|s| s.id).collect();
+    assert_eq!(left, [ids[1].clone(), ids[4].clone()]);
 }
 
 #[tokio::test]

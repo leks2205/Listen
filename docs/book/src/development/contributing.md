@@ -56,6 +56,8 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `Listen::listen_server`, `ListenServer` | `app/src/app/history_sync.rs` | every listen-server feature: address, token, URLs; requests go through `self.http` with a per-request `.timeout` (`listen_server_features_use_the_shared_client` checks) |
 | `bind`, `serve`, `read_head`, `respond` | `app/src/remote/mod.rs` | every local HTTP server (remote control, MCP) |
 | `tray_menu::menu`, `TrayCmd` | `app/src/tray_menu.rs` | tray entries, on Linux and Windows |
+| `MusicSource::remove_playlist_entries`, `move_playlist_entry`, `set_playlist_entries_order`, `locate_entries` | `crates/listen-source/src/lib.rs` | removing, moving and sorting songs of a playlist the user looks at: takes the whole view the user chose in, so an old one never changes another song or another copy of it |
+| `error_text`, `leaves_https` | `crates/listen-source/src/lib.rs` | the text of a failed request to a server (its reason, never its address) and the redirects its client follows |
 | `Continuation`, `next_token`, `song_page` | `crates/listen-ytmusic/src/home.rs` | parsing YouTube Music pages and their next-page tokens |
 | `YtDlp::stream_url` | `crates/listen-ytmusic/src/ytdlp.rs` | every yt-dlp stream lookup, audio or video |
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |

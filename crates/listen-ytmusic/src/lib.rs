@@ -31,7 +31,8 @@ use listen_core::model::{
 use listen_core::settings::StreamQuality;
 use listen_source::{
     AlbumQuery, AlbumSort, AnalysisSource, AudioInput, Capabilities, HomeShelf, ItemKind, ListQuery,
-    MusicSource, Result, ScrobbleEvent, SongQuery, SourceError, StreamSource, Urgency, clientside,
+    MusicSource, PlaylistView, Result, ScrobbleEvent, SongQuery, SourceError, StreamSource, Urgency,
+    clientside,
 };
 use rand::seq::SliceRandom;
 use std::time::{Duration, Instant};
@@ -39,7 +40,11 @@ use tokio::sync::Mutex;
 use ytmapi_rs::YtMusic;
 use ytmapi_rs::common::{AlbumID, ArtistChannelID, Explicit, LikeStatus, Thumbnail, VideoID, YoutubeID};
 use ytmapi_rs::parse::{GetAlbum, ParsedSongAlbum, ParsedSongArtist};
-use ytmapi_rs::query::GetAlbumQuery;
+use ytmapi_rs::query::search::{AlbumsFilter, ArtistsFilter, FilteredSearch, PlaylistsFilter, SongsFilter};
+use ytmapi_rs::query::{
+    AddHistoryItemQuery, GetAlbumQuery, GetArtistQuery, GetHistoryQuery, GetLyricsIDQuery, GetLyricsQuery,
+    GetSongTrackingUrlQuery, GetWatchPlaylistQuery, Query, RateSongQuery, SearchQuery,
+};
 
 /// Library > Albums.
 const LIBRARY_ALBUMS: &str = "FEmusic_liked_albums";
@@ -68,41 +73,44 @@ struct CachedSongs {
     list: std::sync::Arc<clientside::SongList>,
 }
 
-/// Runs a ytmapi-rs call: `yt!(self, yt => yt.get_album(id).await)` →
-/// `Result<_, SourceError>`. Typed queries only: raw JSON goes through `YouTubeMusic::raw_json`,
-/// because `raw_json_query` hands back YouTube's signed-out page as a success.
-macro_rules! yt {
-    ($self:ident, $yt:ident => $call:expr) => {{
-        let $yt = &$self.yt;
-        token::GUEST.scope($self.guest, async { $call }).await.map_err(source_err)
-    }};
-}
-
-/// Like [`yt!`] for read-only calls, retried twice: YouTube occasionally
-/// breaks off a response or answers with a different page layout.
-macro_rules! yt_retry {
-    ($self:ident, $yt:ident => $call:expr) => {{
-        let mut attempt = 0;
-        loop {
-            let $yt = &$self.yt;
-            match token::GUEST.scope($self.guest, async { $call }).await.map_err(source_err) {
-                Err(e) if attempt < 2 && !matches!(e, SourceError::Auth(_)) => {
-                    attempt += 1;
-                    tracing::debug!("retrying after: {e}");
-                    tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
-                }
-                other => break other,
-            }
-        }
-    }};
-}
-
 /// One entry of a playlist as YouTube Music edits it: the song and the id of
 /// this place in the playlist (the same song can be in it twice).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlaylistEntry {
     pub video_id: String,
     pub set_video_id: Option<String>,
+}
+
+/// The entries of a playlist read so far, all from one load.
+#[derive(Clone, Default)]
+struct Entries {
+    load: u64,
+    list: Vec<PlaylistEntry>,
+    /// The last page is read: there are no more entries.
+    complete: bool,
+}
+
+impl Entries {
+    /// The view `seen` as one [`listen_source::locate_entries`] can compare with these entries: they must be
+    /// all of the playlist, or, while the view still loads, start with it and come from the load its pages
+    /// come from. A song that goes on right behind the view could be another copy of its last row.
+    fn comparable<'a>(&self, seen: PlaylistView<'a>) -> Option<PlaylistView<'a>> {
+        let Some(cursor) = seen.more else {
+            return self.complete.then_some(seen);
+        };
+        let of_this_load = decode_cursor(cursor).is_some_and(|(load, _)| load == self.load);
+        let mut now = self.list.iter().map(|e| e.video_id.as_str());
+        let starts_like_it = seen.songs.iter().all(|s| now.next() == Some(s.as_str()));
+        let goes_on = now.next().is_some_and(|next| seen.songs.last().is_some_and(|s| s == next));
+        (of_this_load && starts_like_it && !goes_on).then(|| PlaylistView::whole(seen.songs))
+    }
+
+    /// Whether the entries on hand say what a move from `from` to `to` needs: an entry moved down goes
+    /// before the one that follows its new place, and "none follows" is true only for the whole list.
+    fn shows_move(&self, from: usize, to: usize) -> bool {
+        let last = from.max(to);
+        last + 1 < self.list.len() || (self.complete && last < self.list.len())
+    }
 }
 
 pub struct YouTubeMusic {
@@ -113,20 +121,32 @@ pub struct YouTubeMusic {
     ytdlp: ytdlp::YtDlp,
     songs: Mutex<Option<CachedSongs>>,
     albums: Mutex<Option<Cached<Album>>>,
-    /// Complete playlists by browse id, and ones being loaded page by page.
+    /// Complete playlists by browse id.
     playlist_cache: Mutex<std::collections::HashMap<String, Cached<Song>>>,
     /// When Listen last edited each playlist. YouTube Music shows its own edits with a delay, so a read
     /// shortly after an edit is not cached.
     edited: std::sync::Mutex<std::collections::HashMap<String, Instant>>,
-    playlist_partial: Mutex<std::collections::HashMap<String, Vec<Song>>>,
+    /// Playlists being loaded page by page: the number of the load and its songs so far.
+    playlist_partial: Mutex<std::collections::HashMap<String, (u64, Vec<Song>)>>,
     /// The entries of the playlists read so far, in list order: the ids that
     /// removing and moving address (see [`PlaylistEntry`]).
-    playlist_items: std::sync::Mutex<std::collections::HashMap<String, Vec<PlaylistEntry>>>,
+    playlist_items: std::sync::Mutex<std::collections::HashMap<String, Entries>>,
+    /// Numbers the loads of playlists: the same list can be read twice at a time (left and opened again,
+    /// or played while its page still loads), and the pages of the two must not mix.
+    loads: std::sync::atomic::AtomicU64,
     guest: bool,
     /// The last artist page fetched: the page, the albums, the top songs and the
     /// related artists all come from the same response. It also holds `subscribed` (the
     /// user's state), so subscribing and unsubscribing forget it.
     artist_page: std::sync::Mutex<Option<(String, std::time::Instant, std::sync::Arc<artist::ArtistData>)>>,
+    /// What is liked, saved and followed (see [`favorites::Known`]).
+    known: std::sync::Mutex<favorites::Known>,
+    /// The answers of a unit test, which never reaches YouTube.
+    #[cfg(test)]
+    fake: std::sync::Mutex<std::collections::VecDeque<Result<String>>>,
+    /// The playlist edits a unit test sent.
+    #[cfg(test)]
+    edits: std::sync::Mutex<Vec<serde_json::Value>>,
     /// `StreamQuality` as a `u8` (see `to_u8`).
     quality: std::sync::atomic::AtomicU8,
 }
@@ -150,8 +170,17 @@ where
     }
 }
 
+/// An error text without the request's address: ytmapi-rs hands over reqwest's text, " for url (…)"
+/// included, and that is a long line of parameters nobody can use.
+pub(crate) fn without_url(text: &str) -> String {
+    match text.split_once(" for url (") {
+        Some((before, rest)) => format!("{before}{}", rest.split_once(')').map_or("", |(_, after)| after)),
+        None => text.to_string(),
+    }
+}
+
 fn source_err(e: ytmapi_rs::Error) -> SourceError {
-    let text = e.to_string();
+    let text = without_url(&e.to_string());
     match e.into_kind() {
         ytmapi_rs::error::ErrorKind::Header | ytmapi_rs::error::ErrorKind::InvalidUserAgent(_) => {
             SourceError::Auth(format!("YouTube Music rejected the sign-in ({text})"))
@@ -159,7 +188,7 @@ fn source_err(e: ytmapi_rs::Error) -> SourceError {
         ytmapi_rs::error::ErrorKind::OtherErrorCodeInResponse { code: 401 | 403, message } => {
             SourceError::Auth(format!("sign-in expired or invalid: {message}"))
         }
-        ytmapi_rs::error::ErrorKind::Web { message } => SourceError::Network(message),
+        ytmapi_rs::error::ErrorKind::Web { message } => SourceError::Network(without_url(&message)),
         _ => SourceError::Other(text),
     }
 }
@@ -211,9 +240,17 @@ fn fill_years(albums: &mut [Album], library: &[Album]) {
 }
 
 /// Whether a raw InnerTube answer counts as signed in: every page a guest gets has the sign-in
-/// button, and no page an account gets has it.
+/// button, and no page an account gets has it. What has no page (a like, an edit) is refused with
+/// error 401 instead.
 fn signed_in_answer(guest: bool, text: &str) -> bool {
-    guest || !token::signed_out_page(text)
+    guest || !(token::signed_out_page(text) || unauthenticated(text))
+}
+
+/// InnerTube's error 401 (a short JSON object; no page is parsed for this).
+fn unauthenticated(text: &str) -> bool {
+    text.len() < 8192
+        && serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|json| json.pointer("/error/code").and_then(serde_json::Value::as_u64) == Some(401))
 }
 
 /// Every song of Liked Music is a favourite, whether or not its row has a like button: the heart,
@@ -228,20 +265,23 @@ fn playlist_browse_id(id: &str) -> String {
     if id.starts_with("VL") || id == UPLOADS_PLAYLIST { id.to_string() } else { format!("VL{id}") }
 }
 
-/// Page cursors for [`MusicSource::playlist_page`]: the continuation style + token.
-fn encode_cursor(c: &home::Continuation) -> String {
+/// Page cursors for [`MusicSource::playlist_page`]: the continuation style, the load the page belongs to
+/// and the token.
+fn encode_cursor(load: u64, c: &home::Continuation) -> String {
     match c {
-        home::Continuation::Body(t) => format!("B|{t}"),
-        home::Continuation::Params(t) => format!("P|{t}"),
+        home::Continuation::Body(t) => format!("B{load}|{t}"),
+        home::Continuation::Params(t) => format!("P{load}|{t}"),
     }
 }
 
-fn decode_cursor(s: &str) -> Option<home::Continuation> {
-    match s.split_once('|')? {
-        ("B", t) => Some(home::Continuation::Body(t.to_string())),
-        ("P", t) => Some(home::Continuation::Params(t.to_string())),
-        _ => None,
-    }
+fn decode_cursor(s: &str) -> Option<(u64, home::Continuation)> {
+    let (head, token) = s.split_once('|')?;
+    let continuation = match head.get(..1)? {
+        "B" => home::Continuation::Body(token.to_string()),
+        "P" => home::Continuation::Params(token.to_string()),
+        _ => return None,
+    };
+    Some((head[1..].parse().ok()?, continuation))
 }
 
 /// Whether a library page is YouTube's "nothing here yet" message.
@@ -349,7 +389,13 @@ impl YouTubeMusic {
             edited: std::sync::Mutex::default(),
             playlist_partial: Mutex::default(),
             playlist_items: std::sync::Mutex::default(),
+            loads: std::sync::atomic::AtomicU64::new(0),
             artist_page: std::sync::Mutex::default(),
+            known: std::sync::Mutex::default(),
+            #[cfg(test)]
+            fake: std::sync::Mutex::default(),
+            #[cfg(test)]
+            edits: std::sync::Mutex::default(),
             guest,
         })
     }
@@ -431,6 +477,10 @@ impl YouTubeMusic {
         Err(format!("could not fetch the audio: {last_err}"))
     }
 
+    fn known(&self) -> std::sync::MutexGuard<'_, favorites::Known> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     // One argument per field that ytmapi-rs's various song structs share.
     #[allow(clippy::too_many_arguments)]
     fn song(
@@ -466,7 +516,11 @@ impl YouTubeMusic {
             sample_rate: None,
             bit_depth: None,
             bpm: None,
-            favorite: matches!(like, Some(LikeStatus::Liked)),
+            favorite: self.known().state(
+                ItemKind::Song,
+                video_id.get_raw(),
+                like.map(|l| matches!(l, LikeStatus::Liked)),
+            ),
             rating: None,
             play_count: None,
             gain: GainInfo::default(),
@@ -538,6 +592,7 @@ impl YouTubeMusic {
     fn radio_song(&self, e: library::RadioEntry) -> Song {
         let artists: Vec<ArtistRef> =
             e.artists.into_iter().map(|(name, id)| ArtistRef { id, name }).collect();
+        let favorite = self.known().state(ItemKind::Song, &e.video_id, None);
         Song {
             mbz: Default::default(),
             extra: Default::default(),
@@ -560,7 +615,7 @@ impl YouTubeMusic {
             sample_rate: None,
             bit_depth: None,
             bpm: None,
-            favorite: false,
+            favorite,
             rating: None,
             play_count: None,
             gain: GainInfo::default(),
@@ -623,17 +678,18 @@ impl YouTubeMusic {
             if let home::Item::Album { id, title, artists, year, thumbs } = item {
                 let artists = artists.into_iter().map(|n| ArtistRef { id: n.id, name: n.name }).collect();
                 let mut album = self.album_stub(&id, &title, artists, &year, &thumbs);
-                album.favorite = true;
+                album.favorite = self.known().state(ItemKind::Album, &id, Some(true));
                 items.push(album);
             }
         }
+        self.known().all_on(ItemKind::Album, items.iter().map(|a| a.id.as_str()));
         drop(cache);
         *self.albums.lock().await = Some(Cached { at: Instant::now(), items: items.clone() });
         Ok(items)
     }
 
-    /// An album page and whether the album is saved to the library, from one answer. Retried like
-    /// [`yt_retry!`].
+    /// An album page and whether the album is saved to the library, from one answer. Asked again (twice)
+    /// also when the page can't be read: YouTube sometimes answers with a different layout.
     async fn album_page(&self, id: &str) -> Result<(GetAlbum, bool)> {
         let query = GetAlbumQuery::new(AlbumID::from_raw(id.to_string()));
         let mut attempt = 0;
@@ -671,8 +727,8 @@ impl YouTubeMusic {
         }
         let page = load_artist(
             || async {
-                yt!(self, yt => yt.get_artist(&ArtistChannelID::from_raw(id.to_string())).await)
-                    .map(|a| artist::ArtistData::from(&a))
+                let page = self.query(&GetArtistQuery::new(ArtistChannelID::from_raw(id.to_string()))).await;
+                page.map(|a| artist::ArtistData::from(&a))
             },
             || async { artist::parse(&self.raw_browse(id).await?).map_err(SourceError::Other) },
         )
@@ -705,7 +761,7 @@ impl YouTubeMusic {
             genres: vec![],
             song_count: None,
             duration: Duration::ZERO,
-            favorite: false,
+            favorite: self.known().state(ItemKind::Album, id, None),
             rating: None,
             play_count: None,
             songs: vec![],
@@ -718,7 +774,7 @@ impl YouTubeMusic {
         if self.guest {
             return Ok(vec![]);
         }
-        let history = yt!(self, yt => yt.get_history().await)?;
+        let history = self.query(&GetHistoryQuery).await?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for item in history.iter().flat_map(|p| &p.items) {
@@ -785,7 +841,7 @@ impl MusicSource for YouTubeMusic {
 
     async fn ping(&self) -> Result<()> {
         if self.guest {
-            return yt!(self, yt => yt.search_songs("music").await).map(|_| ());
+            return self.query(&SearchQuery::<FilteredSearch<SongsFilter>>::from("music")).await.map(|_| ());
         }
         let q = home::BrowseQuery { browse_id: Some(LIBRARY_PLAYLISTS.to_string()), continuation: None };
         // Through raw_json: stale cookies get a 2xx answer too, YouTube's signed-out page.
@@ -863,7 +919,7 @@ impl MusicSource for YouTubeMusic {
             })
             .collect();
         let mut album = self.album_stub(id, &a.title, artists, &a.year, &a.thumbnails);
-        album.favorite = saved;
+        album.favorite = self.known().state(ItemKind::Album, id, Some(saved));
         album.duration = songs.iter().map(|s| s.duration).sum();
         album.song_count = Some(songs.len() as u32);
         album.release_type = Some(format!("{:?}", a.category));
@@ -894,6 +950,7 @@ impl MusicSource for YouTubeMusic {
                 _ => break,
             }
         }
+        self.known().all_on(ItemKind::Artist, found.iter().map(|a| a.id.as_str()));
         // Without page types (a layout change) keep everything rather than nothing.
         if found.iter().any(|a| a.artist) {
             found.retain(|a| a.artist);
@@ -901,6 +958,7 @@ impl MusicSource for YouTubeMusic {
         let mut all: Vec<Artist> = found
             .into_iter()
             .map(|a| Artist {
+                favorite: self.known().state(ItemKind::Artist, &a.id, Some(true)),
                 id: a.id,
                 server_id: self.server_id.clone(),
                 source: SourceKind::YouTubeMusic,
@@ -908,7 +966,6 @@ impl MusicSource for YouTubeMusic {
                 image: thumb(&a.thumbs),
                 album_count: None,
                 song_count: None,
-                favorite: true,
                 rating: None,
                 biography: None,
                 similar: vec![],
@@ -948,7 +1005,7 @@ impl MusicSource for YouTubeMusic {
             image: thumb(&a.thumbnails),
             album_count: Some(a.albums.len() as u32).filter(|n| *n > 0),
             song_count: None,
-            favorite: a.subscribed,
+            favorite: self.known().state(ItemKind::Artist, id, Some(a.subscribed)),
             rating: None,
             biography: a.description.clone(),
             similar: a.related.iter().map(|s| ArtistRef { id: s.id.clone(), name: s.name.clone() }).collect(),
@@ -972,6 +1029,7 @@ impl MusicSource for YouTubeMusic {
             similar_artists: related
                 .into_iter()
                 .map(|(r, id)| Artist {
+                    favorite: self.known().state(ItemKind::Artist, &id, None),
                     id,
                     server_id: self.server_id.clone(),
                     source: SourceKind::YouTubeMusic,
@@ -979,7 +1037,6 @@ impl MusicSource for YouTubeMusic {
                     image: None,
                     album_count: None,
                     song_count: None,
-                    favorite: false,
                     biography: None,
                     similar: vec![],
                     rating: None,
@@ -1087,8 +1144,8 @@ impl MusicSource for YouTubeMusic {
             Ok(_) => tracing::debug!("song radio for {} was empty; using the watch playlist", song.id),
             Err(e) => tracing::debug!("song radio for {}: {e}; using the watch playlist", song.id),
         }
-        let radio =
-            yt!(self, yt => yt.get_watch_playlist_from_video_id(VideoID::from_raw(song.id.clone())).await)?;
+        let seed = VideoID::from_raw(song.id.clone());
+        let radio = self.query(&GetWatchPlaylistQuery::new_from_video_id(seed)).await?;
         Ok(radio
             .iter()
             .filter(|t| t.video_id.get_raw() != song.id)
@@ -1109,11 +1166,15 @@ impl MusicSource for YouTubeMusic {
     }
 
     async fn search(&self, text: &str, limit: usize) -> Result<SearchResults> {
+        let songs = SearchQuery::<FilteredSearch<SongsFilter>>::from(text);
+        let albums = SearchQuery::<FilteredSearch<AlbumsFilter>>::from(text);
+        let artists = SearchQuery::<FilteredSearch<ArtistsFilter>>::from(text);
+        let playlists = SearchQuery::<FilteredSearch<PlaylistsFilter>>::from(text);
         let (songs, albums, artists, playlists) = tokio::join!(
-            async { yt!(self, yt => yt.search_songs(text).await) },
-            async { yt!(self, yt => yt.search_albums(text).await) },
-            async { yt!(self, yt => yt.search_artists(text).await) },
-            async { yt!(self, yt => yt.search_playlists(text).await) },
+            self.query(&songs),
+            self.query(&albums),
+            self.query(&artists),
+            self.query(&playlists),
         );
         let songs = songs?;
         Ok(SearchResults {
@@ -1159,7 +1220,7 @@ impl MusicSource for YouTubeMusic {
                     image: thumb(&a.thumbnails),
                     album_count: None,
                     song_count: None,
-                    favorite: false,
+                    favorite: self.known().state(ItemKind::Artist, a.browse_id.get_raw(), None),
                     rating: None,
                     biography: None,
                     similar: vec![],
@@ -1190,7 +1251,7 @@ impl MusicSource for YouTubeMusic {
         let mut out = vec![self.playlist_stub(LIKED_PLAYLIST, "Liked Music", None, &[], None)];
         out[0].editable = false;
         // Uploaded music shows as a list of its own, only if there is any.
-        match self.browse_page(UPLOADS_PLAYLIST, None).await {
+        match self.browse_page(UPLOADS_PLAYLIST, self.next_load(), None).await {
             Ok((songs, _)) if !songs.is_empty() => {
                 let mut uploads = self.playlist_stub(UPLOADS_PLAYLIST, "Uploads", None, &[], None);
                 uploads.editable = false;
@@ -1218,6 +1279,7 @@ impl MusicSource for YouTubeMusic {
             return Ok(songs);
         }
         let songs = self.browse_songs(&browse_id).await?;
+        self.note_liked_music(&browse_id, &songs);
         if self.cacheable(&browse_id) {
             self.playlist_cache
                 .lock()
@@ -1234,23 +1296,31 @@ impl MusicSource for YouTubeMusic {
         {
             return Ok((songs, None));
         }
-        let continuation = cursor.and_then(decode_cursor);
+        let (load, continuation) = match cursor.and_then(decode_cursor) {
+            Some((load, continuation)) => (load, Some(continuation)),
+            None => (self.next_load(), None),
+        };
         let first = continuation.is_none();
-        let (songs, next) = self.browse_page(&browse_id, continuation).await?;
+        let (songs, next) = self.browse_page(&browse_id, load, continuation).await?;
         let mut partial = self.playlist_partial.lock().await;
-        let so_far = partial.entry(browse_id.clone()).or_default();
-        if first {
-            so_far.clear();
+        match partial.get_mut(&browse_id) {
+            Some((of, so_far)) if *of == load => so_far.extend(songs.iter().cloned()),
+            // A page of an older load that is late changes nothing.
+            Some((of, _)) if !first || *of > load => {}
+            None if !first => {}
+            _ => {
+                partial.insert(browse_id.clone(), (load, songs.clone()));
+            }
         }
-        so_far.extend(songs.iter().cloned());
-        if next.is_none() {
+        if next.is_none() && partial.get(&browse_id).is_some_and(|(of, _)| *of == load) {
             // Complete: later opens (and Tracks/Favorites for Liked Music) use the cache.
-            let all = partial.remove(&browse_id).unwrap_or_default();
+            let (_, all) = partial.remove(&browse_id).unwrap_or_default();
+            self.note_liked_music(&browse_id, &all);
             if self.cacheable(&browse_id) {
                 self.playlist_cache.lock().await.insert(browse_id, Cached { at: Instant::now(), items: all });
             }
         }
-        Ok((songs, next.as_ref().map(encode_cursor)))
+        Ok((songs, next.map(|n| encode_cursor(load, &n))))
     }
 
     async fn add_to_playlist(&self, id: &str, songs: &[String]) -> Result<()> {
@@ -1348,31 +1418,24 @@ impl MusicSource for YouTubeMusic {
         }
         let Some(need) = indices.iter().max().map(|m| m + 1) else { return Ok(()) };
         let entries = self.entries_of(id, need).await?;
-        let mut chosen: Vec<(&str, &str)> = Vec::new();
-        for &i in indices {
-            let e = &entries[i];
-            let set = e
-                .set_video_id
-                .as_deref()
-                .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
-            chosen.push((e.video_id.as_str(), set));
+        self.remove_entries(id, &entries, indices).await
+    }
+
+    async fn remove_playlist_entries(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        indices: &[usize],
+    ) -> Result<Vec<usize>> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
         }
-        let browse_id = playlist_browse_id(id);
-        self.forget_cache(&browse_id).await;
-        self.edit_playlist(id, library::remove_actions(&chosen)).await?;
-        // The entries that are left keep their ids.
-        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = all.get_mut(&browse_id) {
-            let mut drop: Vec<usize> = indices.to_vec();
-            drop.sort_unstable_by(|a, b| b.cmp(a));
-            drop.dedup();
-            for i in drop {
-                if i < list.len() {
-                    list.remove(i);
-                }
-            }
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_entries(now, seen, indices);
+        let (known, at) = self.locate_in(id, seen, locate).await?;
+        if !at.is_empty() {
+            self.remove_entries(id, &known.list, &at).await?;
         }
-        Ok(())
+        Ok(at)
     }
 
     async fn move_in_playlist(&self, id: &str, from: usize, to: usize) -> Result<()> {
@@ -1382,20 +1445,69 @@ impl MusicSource for YouTubeMusic {
         if from == to {
             return Ok(());
         }
-        let entries = self.entries_of(id, from.max(to) + 1).await?;
-        let set = |i: usize| entries[i].set_video_id.clone();
-        let moved = set(from)
-            .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
-        // The entry goes before the one now at `to` (moving up), or before the one after it (down).
-        let before =
-            if from > to { set(to) } else { entries.get(to + 1).and_then(|e| e.set_video_id.clone()) };
         let browse_id = playlist_browse_id(id);
-        self.forget_cache(&browse_id).await;
-        self.edit_playlist(id, vec![library::move_action(&moved, before.as_deref())]).await?;
-        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = all.get_mut(&browse_id).filter(|l| from < l.len() && to < l.len()) {
-            let entry = list.remove(from);
-            list.insert(to, entry);
+        let mut known = self.known_playlist(&browse_id);
+        if !known.shows_move(from, to) {
+            self.browse_songs(&browse_id).await?;
+            known = self.known_playlist(&browse_id);
+        }
+        if from.max(to) >= known.list.len() {
+            return Err(listen_source::playlist_changed());
+        }
+        self.move_entry(id, &mut known.list, from, to).await
+    }
+
+    async fn move_playlist_entry(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize)> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
+        }
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_move(now, seen, from, to);
+        let (mut known, mut at) = self.locate_in(id, seen, locate).await?;
+        if !known.shows_move(at.0, at.1) {
+            // The last row of a view that still loads: what follows it is needed. The two entries keep
+            // their ids in the whole list.
+            let browse_id = playlist_browse_id(id);
+            self.browse_songs(&browse_id).await?;
+            let whole = self.known_playlist(&browse_id);
+            let find = |i: usize| {
+                let set = known.list.get(i)?.set_video_id.as_deref()?;
+                whole.list.iter().position(|e| e.set_video_id.as_deref() == Some(set))
+            };
+            at = find(from)
+                .zip(find(to))
+                .filter(|_| whole.complete)
+                .map(|(entry, other)| (entry, listen_source::place_beside(entry, other, to > from)))
+                .ok_or_else(listen_source::playlist_changed)?;
+            known = whole;
+        }
+        if at.0 != at.1 {
+            self.move_entry(id, &mut known.list, at.0, at.1).await?;
+        }
+        Ok(at)
+    }
+
+    async fn set_playlist_entries_order(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        order: &[usize],
+    ) -> Result<()> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
+        }
+        if seen.more.is_some() {
+            return Err(listen_source::playlist_changed());
+        }
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_order(now, seen, order);
+        let (mut known, order) = self.locate_in(id, seen, locate).await?;
+        for (from, to) in listen_source::reorder_moves(&order) {
+            self.move_entry(id, &mut known.list, from, to).await?;
         }
         Ok(())
     }
@@ -1488,7 +1600,8 @@ impl MusicSource for YouTubeMusic {
         self.forget_playlist(LIKED_PLAYLIST).await;
         *self.songs.lock().await = None;
         for id in song_ids {
-            yt!(self, yt => yt.rate_song(VideoID::from_raw(id.clone()), status.clone()).await)?;
+            self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
+            self.known().changed(ItemKind::Song, id, favorite);
         }
         Ok(())
     }
@@ -1502,7 +1615,8 @@ impl MusicSource for YouTubeMusic {
         self.forget_playlist(LIKED_PLAYLIST).await;
         *self.songs.lock().await = None;
         for id in song_ids {
-            yt!(self, yt => yt.rate_song(VideoID::from_raw(id.clone()), status.clone()).await)?;
+            self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
+            self.known().changed(ItemKind::Song, id, false);
         }
         Ok(())
     }
@@ -1517,27 +1631,27 @@ impl MusicSource for YouTubeMusic {
             ItemKind::Song => self.set_favorite(ids, favorite).await,
             ItemKind::Album => {
                 for id in ids {
-                    let album = yt_retry!(self, yt => yt.get_album(AlbumID::from_raw(id.clone())).await)?;
+                    let (album, _) = self.album_page(id).await?;
                     let playlist = album
                         .audio_playlist_id
                         .as_ref()
                         .ok_or_else(|| SourceError::Other("this album has no library playlist".into()))?;
-                    let query = favorites::album_library(playlist.get_raw(), favorite);
-                    yt!(self, yt => yt.query::<ytmapi_rs::query::RatePlaylistQuery>(query).await)?;
+                    self.query(&favorites::album_library(playlist.get_raw(), favorite)).await?;
+                    self.known().changed(ItemKind::Album, id, favorite);
+                    *self.albums.lock().await = None;
                 }
-                *self.albums.lock().await = None;
                 Ok(())
             }
             ItemKind::Artist => {
                 let sent: Result<()> = async {
                     if favorite {
                         for id in ids {
-                            let query = favorites::subscribe(id);
-                            yt!(self, yt => yt.query::<ytmapi_rs::query::SubscribeArtistQuery>(query).await)?;
+                            self.query(&favorites::subscribe(id)).await?;
+                            self.known().changed(ItemKind::Artist, id, true);
                         }
                     } else {
-                        let query = favorites::unsubscribe(ids);
-                        yt!(self, yt => yt.query::<ytmapi_rs::query::UnsubscribeArtistsQuery>(query).await)?;
+                        self.query(&favorites::unsubscribe(ids)).await?;
+                        ids.iter().for_each(|id| self.known().changed(ItemKind::Artist, id, false));
                     }
                     Ok(())
                 }
@@ -1569,8 +1683,9 @@ impl MusicSource for YouTubeMusic {
     async fn scrobble(&self, song: &Song, event: ScrobbleEvent) -> Result<()> {
         // Report plays so YouTube Music history and recommendations stay current.
         if event == ScrobbleEvent::NowPlaying && !self.guest {
-            let url = yt!(self, yt => yt.get_song_tracking_url(VideoID::from_raw(song.id.clone())).await)?;
-            yt!(self, yt => yt.add_history_item(url.clone()).await)?;
+            let id = VideoID::from_raw(song.id.clone());
+            let url = self.query(&GetSongTrackingUrlQuery::new(id).map_err(source_err)?).await?;
+            self.query(&AddHistoryItemQuery::new(url)).await?;
         }
         Ok(())
     }
@@ -1666,10 +1781,9 @@ impl MusicSource for YouTubeMusic {
     }
 
     async fn lyrics(&self, song: &Song) -> Result<Option<Lyrics>> {
-        let Ok(id) = yt!(self, yt => yt.get_lyrics_id(VideoID::from_raw(song.id.clone())).await) else {
-            return Ok(None);
-        };
-        let Ok(l) = yt!(self, yt => yt.get_lyrics(id.clone()).await) else { return Ok(None) };
+        let query = GetLyricsIDQuery::new(VideoID::from_raw(song.id.clone()));
+        let Ok(id) = self.query(&query).await else { return Ok(None) };
+        let Ok(l) = self.query(&GetLyricsQuery::new(id)).await else { return Ok(None) };
         Ok(Some(Lyrics {
             provider: l.source.clone(),
             synced: false,
@@ -1681,7 +1795,7 @@ impl MusicSource for YouTubeMusic {
 
 impl YouTubeMusic {
     /// A song row as a [`Song`]. `favorite` comes from the row's like button; rows without one
-    /// (tiles) leave it false, and [`mark_liked_music`] marks every song of Liked Music.
+    /// (tiles) take what is known, and [`mark_liked_music`] marks every song of Liked Music.
     fn item_song(&self, item: home::Item) -> Option<Song> {
         let home::Item::Song { video_id, title, artists, album, thumbs, duration, liked, .. } = item else {
             return None;
@@ -1721,17 +1835,38 @@ impl YouTubeMusic {
         Ok(shelves)
     }
 
-    /// Raw InnerTube JSON. YouTube answers *signed out* once it has rotated the session cookie in
-    /// the browser: the cookies are then read again and the request repeated, because the page
-    /// itself parses into an empty library rather than an error.
-    async fn raw_json<Q>(&self, q: &Q) -> Result<String>
-    where
-        Q: ytmapi_rs::query::Query<token::CookieToken>,
-    {
-        let mut retries = 0;
+    /// Raw InnerTube JSON for reading: asked again when YouTube breaks off a response.
+    async fn raw_json<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<String> {
+        self.send(q, 2).await
+    }
+
+    /// Runs a ytmapi-rs query and parses its answer.
+    async fn query<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<Q::Output> {
+        let text = self.send(q, 0).await?;
+        token::GUEST
+            .sync_scope(self.guest, || ytmapi_rs::process_json::<Q, token::CookieToken>(text, q))
+            .map_err(source_err)
+    }
+
+    /// One request to YouTube Music (a unit test answers it).
+    async fn ask<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<String> {
+        #[cfg(test)]
+        if let Some(answer) = self.fake.lock().unwrap().pop_front() {
+            return answer;
+        }
+        self.yt.raw_json_query::<Q>(q).await.map_err(source_err)
+    }
+
+    /// Every request goes through here. YouTube answers *signed out* once it has rotated the session
+    /// cookie in the browser: the cookies are then read again and the request repeated once, because the
+    /// page itself parses into an empty library rather than an error, and a like would be lost.
+    /// `retries`: how often a request that failed on the way is repeated.
+    async fn send<Q: Query<token::CookieToken>>(&self, q: &Q, retries: u64) -> Result<String> {
+        let mut failed = 0;
         let mut refreshed = false;
         loop {
-            match self.yt.raw_json_query::<Q>(q).await.map_err(source_err) {
+            let asked = Instant::now();
+            match self.ask(q).await {
                 Ok(text) if signed_in_answer(self.guest, &text) => {
                     if let Some(session) = &self.session {
                         session.clear_stale();
@@ -1742,22 +1877,20 @@ impl YouTubeMusic {
                     let Some(session) = &self.session else {
                         return Err(SourceError::Auth("YouTube Music is signed out".into()));
                     };
-                    if refreshed {
+                    tracing::warn!("YouTube Music answered signed out — reading the browser cookies again");
+                    refreshed = !refreshed && session.renew(asked).await;
+                    if !refreshed {
                         return Err(SourceError::Auth(
                             "YouTube Music is signed out, even after reading the browser cookies again"
                                 .into(),
                         ));
                     }
-                    tracing::warn!("YouTube Music answered signed out — reading the browser cookies again");
-                    session.mark_stale();
-                    session.refresh_now().await;
-                    refreshed = true;
                 }
                 Err(SourceError::Auth(e)) => return Err(SourceError::Auth(e)),
-                Err(e) if retries < 2 => {
-                    retries += 1;
+                Err(e) if failed < retries => {
+                    failed += 1;
                     tracing::debug!("retrying after: {e}");
-                    tokio::time::sleep(Duration::from_millis(400 * retries)).await;
+                    tokio::time::sleep(Duration::from_millis(400 * failed)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -1766,7 +1899,7 @@ impl YouTubeMusic {
 
     /// Sends a raw InnerTube request and parses the answer.
     async fn raw(&self, q: &library::RawPost) -> Result<serde_json::Value> {
-        let text = self.raw_json(q).await?;
+        let text = if q.only_reads() { self.raw_json(q).await? } else { self.send(q, 0).await? };
         serde_json::from_str(&text).map_err(|e| SourceError::Other(format!("{}: {e}", q.path)))
     }
 
@@ -1816,8 +1949,9 @@ impl YouTubeMusic {
         let mut songs = Vec::new();
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
+        let load = self.next_load();
         for _ in 0..1000 {
-            let (page, next) = self.browse_page(browse_id, cursor.take()).await?;
+            let (page, next) = self.browse_page(browse_id, load, cursor.take()).await?;
             songs.extend(page);
             match next {
                 Some(c) if seen.insert(c.token().to_string()) => cursor = Some(c),
@@ -1827,10 +1961,16 @@ impl YouTubeMusic {
         Ok(songs)
     }
 
-    /// One page of a song list.
+    /// The number of a new load of a playlist (newer loads have higher ones).
+    fn next_load(&self) -> u64 {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// One page of a song list, as part of `load`.
     async fn browse_page(
         &self,
         browse_id: &str,
+        load: u64,
         continuation: Option<home::Continuation>,
     ) -> Result<(Vec<Song>, Option<home::Continuation>)> {
         let first = continuation.is_none();
@@ -1839,7 +1979,7 @@ impl YouTubeMusic {
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| SourceError::Other(format!("{browse_id}: {e}")))?;
         let (page, next) = home::song_page(&json);
-        self.note_entries(browse_id, first, &page);
+        self.note_entries(browse_id, load, first, &page, next.is_none());
         if page.is_empty() && browse_id == UPLOADS_PLAYLIST {
             let keys: Vec<&str> =
                 json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -1850,6 +1990,11 @@ impl YouTubeMusic {
         }
         let mut songs: Vec<Song> = page.into_iter().filter_map(|i| self.item_song(i)).collect();
         mark_liked_music(browse_id, &mut songs);
+        if browse_id == LIKED_PLAYLIST {
+            // A song unliked in Listen can still be listed for a while.
+            let mut known = self.known();
+            songs.iter_mut().for_each(|s| s.favorite = known.state(ItemKind::Song, &s.id, Some(true)));
+        }
         Ok((songs, next))
     }
 
@@ -1862,9 +2007,21 @@ impl YouTubeMusic {
             .is_none_or(|at| at.elapsed() > EDIT_SETTLE)
     }
 
+    /// A playlist read before, with the likes as they are now.
     async fn cached_playlist(&self, browse_id: &str) -> Option<Vec<Song>> {
         let cache = self.playlist_cache.lock().await;
-        cache.get(browse_id).filter(|c| c.at.elapsed() < LIBRARY_TTL).map(|c| c.items.clone())
+        let mut songs = cache.get(browse_id).filter(|c| c.at.elapsed() < LIBRARY_TTL)?.items.clone();
+        // Liked Music may leave a liked video out: a song nothing is known of stays as its page showed it.
+        let known = self.known();
+        songs.iter_mut().for_each(|s| s.favorite = known.get(ItemKind::Song, &s.id).unwrap_or(s.favorite));
+        Some(songs)
+    }
+
+    /// `songs` is the whole list `browse_id`: for Liked Music that is every liked song.
+    fn note_liked_music(&self, browse_id: &str, songs: &[Song]) {
+        if browse_id == LIKED_PLAYLIST {
+            self.known().all_on(ItemKind::Song, songs.iter().map(|s| s.id.as_str()));
+        }
     }
 
     async fn forget_playlist(&self, browse_id: &str) {
@@ -1879,8 +2036,9 @@ impl YouTubeMusic {
         self.playlist_cache.lock().await.remove(browse_id);
     }
 
-    /// Keeps the entry ids of a page of a playlist (the first page starts the list again).
-    fn note_entries(&self, browse_id: &str, first: bool, page: &[home::Item]) {
+    /// Keeps the entry ids of a page of a playlist. The first page of a load starts the list again; the
+    /// pages of an older one that is still under way are ignored from then on.
+    fn note_entries(&self, browse_id: &str, load: u64, first: bool, page: &[home::Item], complete: bool) {
         let entries = page.iter().filter_map(|i| match i {
             home::Item::Song { video_id, set_video_id, .. } => {
                 Some(PlaylistEntry { video_id: video_id.clone(), set_video_id: set_video_id.clone() })
@@ -1888,39 +2046,124 @@ impl YouTubeMusic {
             _ => None,
         });
         let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        let list = all.entry(browse_id.to_string()).or_default();
+        let known = all.get_mut(browse_id);
         if first {
-            list.clear();
+            if known.is_none_or(|k| k.load < load) {
+                all.insert(browse_id.to_string(), Entries { load, list: entries.collect(), complete });
+            }
+        } else if let Some(known) = known.filter(|k| k.load == load) {
+            known.list.extend(entries);
+            known.complete = complete;
         }
-        list.extend(entries);
+    }
+
+    fn known_playlist(&self, browse_id: &str) -> Entries {
+        let all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(browse_id).cloned().unwrap_or_default()
+    }
+
+    fn known_entries(&self, browse_id: &str) -> Vec<PlaylistEntry> {
+        self.known_playlist(browse_id).list
     }
 
     /// The entries of a playlist, at least `need` of them: those read earlier, else the
     /// playlist is read again.
     async fn entries_of(&self, id: &str, need: usize) -> Result<Vec<PlaylistEntry>> {
         let browse_id = playlist_browse_id(id);
-        let known = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner()).get(&browse_id).cloned();
-        match known {
-            Some(list) if list.len() >= need => Ok(list),
-            _ => {
+        let mut list = self.known_entries(&browse_id);
+        if list.len() < need {
+            self.browse_songs(&browse_id).await?;
+            list = self.known_entries(&browse_id);
+        }
+        if list.len() < need {
+            return Err(listen_source::playlist_changed());
+        }
+        Ok(list)
+    }
+
+    /// What `locate` finds of the view `seen` in the playlist's entries. They are removed and moved by their
+    /// own ids, so the list on hand will do if it has them; else the playlist is read again, unless the view
+    /// still loads: entries of another load can't be compared with a part.
+    async fn locate_in<T: Send>(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        locate: impl Fn(&[&str], PlaylistView<'_>) -> Option<T> + Send + Sync,
+    ) -> Result<(Entries, T)> {
+        let browse_id = playlist_browse_id(id);
+        for again in [false, true] {
+            if again && seen.more.is_none() {
                 self.browse_songs(&browse_id).await?;
-                let list = self
-                    .playlist_items
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&browse_id)
-                    .cloned()
-                    .unwrap_or_default();
-                if list.len() < need {
-                    return Err(SourceError::Other("the playlist changed; open it again".into()));
-                }
-                Ok(list)
+            }
+            let known = self.known_playlist(&browse_id);
+            let now: Vec<&str> = known.list.iter().map(|e| e.video_id.as_str()).collect();
+            if let Some(found) = known.comparable(seen).and_then(|seen| locate(&now, seen)) {
+                return Ok((known, found));
             }
         }
+        Err(listen_source::playlist_changed())
+    }
+
+    /// Removes the entries at `indices` of `entries`, which are the playlist's as far as Listen knows.
+    async fn remove_entries(&self, id: &str, entries: &[PlaylistEntry], indices: &[usize]) -> Result<()> {
+        let mut chosen: Vec<(&str, &str)> = Vec::new();
+        for &i in indices {
+            let e = &entries[i];
+            let set = e
+                .set_video_id
+                .as_deref()
+                .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
+            chosen.push((e.video_id.as_str(), set));
+        }
+        let browse_id = playlist_browse_id(id);
+        self.forget_cache(&browse_id).await;
+        self.edit_playlist(id, library::remove_actions(&chosen)).await?;
+        // The entries that are left keep their ids. The list may have been read again meanwhile.
+        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(known) = all.get_mut(&browse_id) {
+            known.list.retain(|e| chosen.iter().all(|(_, set)| e.set_video_id.as_deref() != Some(set)));
+        }
+        Ok(())
+    }
+
+    /// Moves the entry at `from` of `list` (the playlist's entries, see [`Entries::shows_move`]) to `to`, in
+    /// `list` too.
+    async fn move_entry(
+        &self,
+        id: &str,
+        list: &mut Vec<PlaylistEntry>,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        let set = |i: usize| list.get(i).and_then(|e| e.set_video_id.clone());
+        let moved = set(from)
+            .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
+        // The entry goes before the one now at `to` (moving up), or before the one after it (down).
+        let before = set(if from > to { to } else { to + 1 });
+        let browse_id = playlist_browse_id(id);
+        self.forget_cache(&browse_id).await;
+        self.edit_playlist(id, vec![library::move_action(&moved, before.as_deref())]).await?;
+        let entry = list.remove(from);
+        list.insert(to, entry);
+        // The kept list may have been read again meanwhile: the entries are found by their ids.
+        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = all.get_mut(&browse_id).map(|k| &mut k.list) {
+            let at = |list: &[PlaylistEntry], set: &str| {
+                list.iter().position(|e| e.set_video_id.as_deref() == Some(set))
+            };
+            if let Some(from) = at(list, &moved) {
+                let entry = list.remove(from);
+                let to = before.and_then(|b| at(list, &b)).unwrap_or(list.len());
+                list.insert(to, entry);
+            }
+        }
+        Ok(())
     }
 
     /// Sends `actions` to `browse/edit_playlist`.
     async fn edit_playlist(&self, id: &str, actions: Vec<serde_json::Value>) -> Result<()> {
+        #[cfg(test)]
+        self.edits.lock().unwrap().extend(actions.iter().cloned());
         let q = library::RawPost::new("browse/edit_playlist", library::edit_body(id, actions));
         match library::edit_failure(&self.raw(&q).await?) {
             None => Ok(()),
@@ -2006,7 +2249,7 @@ mod tests {
         });
         *yt.albums.lock().await = Some(Cached { at: Instant::now(), items: vec![] });
         yt.playlist_cache.lock().await.insert("PL1".into(), Cached { at: Instant::now(), items: vec![] });
-        yt.playlist_partial.lock().await.insert("PL2".into(), vec![]);
+        yt.playlist_partial.lock().await.insert("PL2".into(), (1, vec![]));
         yt.refresh().await;
         assert!(yt.songs.lock().await.is_none() && yt.albums.lock().await.is_none());
         assert!(yt.playlist_cache.lock().await.is_empty() && yt.playlist_partial.lock().await.is_empty());
@@ -2041,6 +2284,363 @@ mod tests {
         // ping and every other raw request share raw_json, the one place that checks the answer.
         let code = include_str!("lib.rs").split_once("\nmod tests {").expect("lib.rs has tests").0;
         assert_eq!(code.matches(".raw_json_query::<").count(), 1, "raw JSON goes through raw_json");
+    }
+
+    const SIGNED_OUT: &str =
+        r#"{"error":{"code":401,"message":"Request is missing required authentication credential"}}"#;
+
+    /// An account whose cookies can be read again (`reads` counts it), with these answers to come.
+    fn account(answers: &[&str]) -> (YouTubeMusic, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let token = token::CookieToken::offline_browser("SAPISID=old", {
+            let reads = reads.clone();
+            move || {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("SAPISID=new".to_string())
+            }
+        });
+        let yt = YouTubeMusic::with_token(ServerId("yt".into()), token.unwrap(), false).unwrap();
+        yt.fake.lock().unwrap().extend(answers.iter().map(|a| Ok(a.to_string())));
+        (yt, reads)
+    }
+
+    /// The answer to a change of what is followed or saved.
+    const DONE: &str = r#"{"actions":[{"addToToastAction":{"item":{"notificationTextRenderer":
+        {"successResponseText":{"runs":[{"text":"Done"}]}}}}},
+        {"updateSubscribeButtonAction":{"subscribed":false}}]}"#;
+
+    fn left(yt: &YouTubeMusic) -> usize {
+        yt.fake.lock().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_like_refused_as_signed_out_is_repeated_with_new_cookies() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (yt, reads) = account(&[SIGNED_OUT, "{}"]);
+        yt.set_favorite(&["vidA".into()], true).await.unwrap();
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // The signed-out page (what reading gets) counts the same.
+        let page = r#"{"contents":{"messageRenderer":{"button":{"signInEndpoint":{}}}}}"#;
+        let (yt, reads) = account(&[page, DONE]);
+        yt.set_favorite_items(ItemKind::Artist, &["UC1".into()], true).await.unwrap();
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // Still signed out with the new cookies: a sign-in error, not asked a third time.
+        let (yt, reads) = account(&[SIGNED_OUT, SIGNED_OUT, "{}"]);
+        let refused = yt.set_favorite(&["vidA".into()], true).await;
+        assert!(matches!(refused, Err(SourceError::Auth(_))), "{refused:?}");
+        assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn signed_out_requests_do_not_ask_the_browser_again_and_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // The four parts of a search at once, all signed out also with the new cookies: one read.
+        let (yt, reads) = account(&[SIGNED_OUT; 8]);
+        assert!(yt.search("x", 10).await.is_err());
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // Right after that no other read, and no repeat with the same cookies.
+        answers(&yt, &[SIGNED_OUT.into(), "{}".into()]);
+        assert!(matches!(yt.set_favorite(&["a".into()], true).await, Err(SourceError::Auth(_))));
+        assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
+        // A moment later the browser may have them.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        answers(&yt, &["{}".into()]);
+        yt.fake.lock().unwrap().push_front(Ok(SIGNED_OUT.into()));
+        yt.set_favorite(&["a".into()], true).await.unwrap();
+        assert_eq!(reads.load(SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_like_the_page_showed_stays_when_liked_music_does_not_list_it() {
+        let (yt, _) = account(&[]);
+        let mut list: serde_json::Value = serde_json::from_str(&page(true, &["a", "b"], None)).unwrap();
+        list["contents"]["musicPlaylistShelfRenderer"]["contents"][0]["musicResponsiveListItemRenderer"]["menu"] = serde_json::json!({"menuRenderer": {"topLevelButtons": [{"likeButtonRenderer": {"likeStatus": "LIKE"}}]}});
+        answers(&yt, &[list.to_string(), page(true, &["c"], None)]);
+        let favorites = async || -> Vec<bool> {
+            yt.playlist_songs("PL1").await.unwrap().into_iter().map(|s| s.favorite).collect()
+        };
+        assert_eq!(favorites().await, [true, false]);
+        yt.playlist_songs("LM").await.unwrap();
+        assert_eq!((favorites().await, left(&yt)), (vec![true, false], 0));
+    }
+
+    #[tokio::test]
+    async fn a_change_without_an_answer_is_not_sent_again() {
+        let lost = || Err(SourceError::Network("connection reset".into()));
+        let (yt, _) = account(&[]);
+        // YouTube may have made the playlist before the connection broke: a repeat makes a second one.
+        yt.fake.lock().unwrap().extend([lost(), Ok(r#"{"playlistId":"PL2"}"#.into())]);
+        assert!(matches!(yt.create_playlist("Road", &[]).await, Err(SourceError::Network(_))));
+        assert_eq!(left(&yt), 1);
+        // Reading is asked again.
+        yt.fake.lock().unwrap().push_front(lost());
+        yt.raw(&library::RawPost::new("next", serde_json::json!({}))).await.unwrap();
+        assert_eq!(left(&yt), 0);
+    }
+
+    /// A page of a playlist: its songs, each entry with an id of its own ("a" is entry "S-a", its second
+    /// copy "S-a2"), and the token of the next page.
+    fn page(first: bool, songs: &[&str], next: Option<&str>) -> String {
+        let mut items: Vec<serde_json::Value> = songs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let copy = songs[..=i].iter().filter(|x| *x == s).count();
+                let set = if copy == 1 { format!("S-{s}") } else { format!("S-{s}{copy}") };
+                let title = serde_json::json!({"text": {"runs": [{"text": s}]}});
+                serde_json::json!({"musicResponsiveListItemRenderer": {
+                    "playlistItemData": {"videoId": s, "playlistSetVideoId": set},
+                    "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": title}],
+                }})
+            })
+            .collect();
+        items.extend(next.map(|t| {
+            serde_json::json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": t}}}})
+        }));
+        if first {
+            serde_json::json!({"contents": {"musicPlaylistShelfRenderer": {"contents": items}}}).to_string()
+        } else {
+            serde_json::json!({"onResponseReceivedActions": [
+                {"appendContinuationItemsAction": {"continuationItems": items}}
+            ]})
+            .to_string()
+        }
+    }
+
+    fn answers(yt: &YouTubeMusic, answers: &[String]) {
+        yt.fake.lock().unwrap().extend(answers.iter().cloned().map(Ok));
+    }
+
+    fn entries(yt: &YouTubeMusic) -> Vec<String> {
+        yt.known_entries("VLPL1").into_iter().map(|e| e.video_id).collect()
+    }
+
+    #[tokio::test]
+    async fn two_loads_of_a_playlist_do_not_mix() {
+        let (one, two, three) =
+            (page(true, &["a", "b"], Some("T2")), page(false, &["c"], Some("T3")), page(false, &["d"], None));
+        let all = ["a", "b", "c", "d"];
+        // Opened, left while the second page loads, opened again: the old second page comes late.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[one.clone(), one.clone(), two.clone(), two.clone(), three.clone(), three.clone()]);
+        let (_, old) = yt.playlist_page("PL1", None).await.unwrap();
+        let (_, new) = yt.playlist_page("PL1", None).await.unwrap();
+        let (_, old) = yt.playlist_page("PL1", old.as_deref()).await.unwrap();
+        let (_, new) = yt.playlist_page("PL1", new.as_deref()).await.unwrap();
+        // The old load ends first: its list is not the whole playlist's.
+        yt.playlist_page("PL1", old.as_deref()).await.unwrap();
+        assert!(yt.cached_playlist("VLPL1").await.is_none());
+        yt.playlist_page("PL1", new.as_deref()).await.unwrap();
+        assert_eq!(entries(&yt), all);
+        let cached: Vec<String> =
+            yt.cached_playlist("VLPL1").await.unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(cached, all);
+
+        // Played while its page still loads: the page goes on and does not append to the other read.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[one.clone(), one, two.clone(), three.clone(), two, three]);
+        let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+        assert_eq!(yt.playlist_songs("PL1").await.unwrap().len(), 4);
+        let (_, next) = yt.playlist_page("PL1", next.as_deref()).await.unwrap();
+        yt.playlist_page("PL1", next.as_deref()).await.unwrap();
+        assert_eq!(entries(&yt), all);
+        assert_eq!(yt.cached_playlist("VLPL1").await.unwrap().len(), 4);
+    }
+
+    fn ids(songs: &[&str]) -> Vec<String> {
+        songs.iter().map(|s| s.to_string()).collect()
+    }
+
+    const EDITED: &str = r#"{"status":"STATUS_SUCCEEDED"}"#;
+
+    #[tokio::test]
+    async fn removing_a_song_from_a_changed_playlist_takes_that_song() {
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "c", "d"], None), EDITED.into(), EDITED.into()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        // Two removals from the view that has all four, the second after the first.
+        let seen = ids(&["a", "b", "c", "d"]);
+        let seen = PlaylistView::whole(&seen);
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[0]).await.unwrap(), [0]);
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["b", "d"]), 0));
+        // Another device added "x" and "y" at the top; the user sees them, this list does not have them.
+        answers(&yt, &[page(true, &["x", "y", "b", "d"], None), EDITED.into()]);
+        let newer = ids(&["x", "y", "b", "d"]);
+        assert_eq!(yt.remove_playlist_entries("PL1", PlaylistView::whole(&newer), &[1]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["x", "b", "d"]), 0));
+        // A song that is gone: nothing is removed in its place.
+        answers(&yt, &[page(true, &["b", "d"], None), EDITED.into()]);
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0, 1]).await.is_err());
+        assert_eq!((entries(&yt).len(), left(&yt)), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn the_copy_of_a_song_the_user_chose_is_removed() {
+        let seen = ids(&["a", "b", "a"]);
+        let seen = PlaylistView::whole(&seen);
+        let removed = |yt: &YouTubeMusic| -> Vec<String> {
+            let edits = yt.edits.lock().unwrap();
+            edits.iter().map(|e| e["setVideoId"].as_str().unwrap().to_string()).collect()
+        };
+        // Both copies, one after the other from the same view.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "a"], None), EDITED.into(), page(true, &["b", "a"], None)]);
+        yt.playlist_songs("PL1").await.unwrap();
+        yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap();
+        // One copy left where the view has two: it can't be told which one it is.
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0]).await.is_err());
+        assert_eq!((removed(&yt), left(&yt)), (ids(&["S-a2"]), 0));
+        // The answer to a removal gets lost: the same entry again, not the other copy.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "a"], None)]);
+        yt.playlist_songs("PL1").await.unwrap();
+        yt.fake.lock().unwrap().push_back(Err(SourceError::Network("timed out".into())));
+        answers(&yt, &[EDITED.into()]);
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0]).await.is_err());
+        yt.remove_playlist_entries("PL1", seen, &[0]).await.unwrap();
+        assert_eq!((removed(&yt), left(&yt)), (ids(&["S-a", "S-a"]), 0));
+        // A song on top since: the second copy is still the second.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["z", "a", "b", "a"], None), EDITED.into()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap(), [3]);
+        assert_eq!(removed(&yt), ["S-a2"]);
+    }
+
+    #[tokio::test]
+    async fn a_view_that_still_loads_is_edited_only_with_its_own_pages() {
+        let first = || page(true, &["a"], Some("T2"));
+        let (yt, _) = account(&[]);
+        answers(&yt, &[first(), EDITED.into(), first()]);
+        let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+        let seen = ids(&["a"]);
+        let part = PlaylistView { songs: &seen, more: next.as_deref() };
+        assert_eq!(yt.remove_playlist_entries("PL1", part, &[0]).await.unwrap(), [0]);
+        // Read again elsewhere meanwhile: this "a" can be a later copy moved up. Nothing is sent.
+        let (_, newer) = yt.playlist_page("PL1", None).await.unwrap();
+        assert!(newer.is_some());
+        assert!(yt.remove_playlist_entries("PL1", part, &[0]).await.is_err());
+        assert!(yt.move_playlist_entry("PL1", part, 0, 0).await.is_err());
+        assert_eq!((yt.edits.lock().unwrap().len(), left(&yt)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_move_in_a_partly_read_playlist_goes_to_its_place_not_to_the_end() {
+        let done = r#"{"status":"STATUS_SUCCEEDED"}"#.to_string();
+        let (one, two) = (page(true, &["a", "b"], Some("T2")), page(false, &["c", "d"], None));
+        for by_song in [false, true] {
+            // Only the first page is read; "a" goes to its last place.
+            let (yt, _) = account(&[]);
+            answers(&yt, &[one.clone(), one.clone(), two.clone(), done.clone(), done.clone()]);
+            let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+            if by_song {
+                let seen = ids(&["a", "b"]);
+                let part = PlaylistView { songs: &seen, more: next.as_deref() };
+                assert_eq!(yt.move_playlist_entry("PL1", part, 0, 1).await.unwrap(), (0, 1));
+            } else {
+                yt.move_in_playlist("PL1", 0, 1).await.unwrap();
+            }
+            assert_eq!(*yt.edits.lock().unwrap(), [library::move_action("S-a", Some("S-c"))]);
+            assert_eq!(entries(&yt), ["b", "a", "c", "d"]);
+            // The whole list is known now: the last place is the end, without reading it again.
+            yt.move_in_playlist("PL1", 0, 3).await.unwrap();
+            assert_eq!(yt.edits.lock().unwrap()[1], library::move_action("S-b", None));
+            assert_eq!((entries(&yt), left(&yt)), (["a", "c", "d", "b"].map(String::from).to_vec(), 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn moving_in_a_changed_playlist_moves_the_chosen_song() {
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["b", "c", "d"], None), EDITED.into()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        // The user's view still has "a" at the top.
+        let seen = ids(&["a", "b", "c", "d"]);
+        let moved = yt.move_playlist_entry("PL1", PlaylistView::whole(&seen), 3, 2).await.unwrap();
+        assert_eq!(moved, (2, 1));
+        assert_eq!(*yt.edits.lock().unwrap(), [library::move_action("S-d", Some("S-c"))]);
+        // The whole order, from a view with the songs in the old order: d, c, b.
+        answers(&yt, &[EDITED.into(), EDITED.into()]);
+        let old = ids(&["b", "c", "d"]);
+        yt.set_playlist_entries_order("PL1", PlaylistView::whole(&old), &[2, 1, 0]).await.unwrap();
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["d", "c", "b"]), 0));
+        // The user's view has another song (the list is read again): the order is not saved.
+        answers(&yt, &[page(true, &["d", "c", "b", "x"], None)]);
+        let sent = yt.edits.lock().unwrap().len();
+        let other = ids(&["d", "c", "b", "gone"]);
+        let other = PlaylistView::whole(&other);
+        assert!(yt.set_playlist_entries_order("PL1", other, &[3, 2, 1, 0]).await.is_err());
+        assert_eq!((yt.edits.lock().unwrap().len(), left(&yt)), (sent, 0));
+    }
+
+    #[tokio::test]
+    async fn a_like_shows_in_a_playlist_read_before() {
+        let (yt, _) = account(&[]);
+        let favorites = async || -> Vec<bool> {
+            yt.playlist_songs("PL1").await.unwrap().into_iter().map(|s| s.favorite).collect()
+        };
+        answers(&yt, &[page(true, &["a", "b"], None), "{}".into()]);
+        assert_eq!(favorites().await, [false, false]);
+        yt.set_favorite(&["b".into()], true).await.unwrap();
+        assert_eq!(favorites().await, [false, true]);
+        // Refused: the playlist keeps showing what YouTube has.
+        answers(&yt, &[r#"{"error":{"code":400,"message":"no"}}"#.into(), "{}".into()]);
+        assert!(yt.set_favorite(&["a".into()], true).await.is_err());
+        assert_eq!(favorites().await, [false, true]);
+        yt.set_disliked(&["b".into()], true).await.unwrap();
+        assert_eq!((favorites().await, left(&yt)), (vec![false, false], 0));
+    }
+
+    #[tokio::test]
+    async fn songs_and_albums_on_the_home_page_show_what_is_known_of_them() {
+        // Neither the song tile "vid1" nor the album "MPREb_y" of the home feed says whether it is liked.
+        let home = include_str!("../tests/fixtures/home.json").to_string();
+        let (yt, _) = account(&[]);
+        let shown = async || {
+            answers(&yt, &[home.clone(), "{}".into()]);
+            let shelves = yt.home().await.unwrap();
+            let songs = shelves.iter().flat_map(|s| &s.songs).find(|s| s.id == "vid1").unwrap().favorite;
+            (songs, shelves.iter().flat_map(|s| &s.albums).find(|a| a.id == "MPREb_y").unwrap().favorite)
+        };
+        assert_eq!(shown().await, (false, false));
+        let album = |id: &str| {
+            serde_json::json!({"musicTwoRowItemRenderer": {
+                "title": {"runs": [{"text": "Album"}]},
+                "navigationEndpoint": {"browseEndpoint": {"browseId": id, "browseEndpointContextSupportedConfigs":
+                    {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ALBUM"}}}},
+            }})
+        };
+        let grid = |ids: &[&str]| {
+            let items: Vec<_> = ids.iter().map(|id| album(id)).collect();
+            serde_json::json!({"gridRenderer": {"items": items}}).to_string()
+        };
+        answers(&yt, &[page(true, &["vid1", "vid2"], None), grid(&["MPREb_y", "MPREb_z"])]);
+        yt.playlist_songs("LM").await.unwrap();
+        yt.library_albums().await.unwrap();
+        assert_eq!(shown().await, (true, true));
+        // Taken out on another device: Refresh reads the lists again.
+        yt.refresh().await;
+        answers(&yt, &[page(true, &["vid2"], None), grid(&["MPREb_z"])]);
+        yt.playlist_page("LM", None).await.unwrap();
+        yt.library_albums().await.unwrap();
+        assert_eq!((shown().await, left(&yt)), ((false, false), 0));
+    }
+
+    #[tokio::test]
+    async fn a_followed_artist_is_followed_everywhere() {
+        let (yt, _) = account(&[DONE, DONE]);
+        let page = std::sync::Arc::new(artist::ArtistData {
+            related: vec![home::Named { id: Some("UC2".into()), name: "B".into() }],
+            ..Default::default()
+        });
+        *yt.artist_page.lock().unwrap() = Some(("UC1".into(), std::time::Instant::now(), page.clone()));
+        assert!(!yt.artist_info("UC1").await.unwrap().similar_artists[0].favorite);
+        yt.set_favorite_items(ItemKind::Artist, &["UC2".into()], true).await.unwrap();
+        *yt.artist_page.lock().unwrap() = Some(("UC1".into(), std::time::Instant::now(), page));
+        assert!(yt.artist_info("UC1").await.unwrap().similar_artists[0].favorite);
+        yt.set_favorite_items(ItemKind::Artist, &["UC2".into()], false).await.unwrap();
+        assert!(!yt.known().state(ItemKind::Artist, "UC2", None));
     }
 
     #[tokio::test]
@@ -2119,6 +2719,19 @@ mod tests {
                 | Capabilities::PLAYLIST_UPDATE
                 | Capabilities::FAVORITE_ITEMS
         ));
+    }
+
+    #[test]
+    fn a_network_error_does_not_show_the_address() {
+        let text =
+            "error sending request for url (https://music.youtube.com/youtubei/v1/search?alt=json&key=AIza)";
+        let web = ytmapi_rs::error::ErrorKind::Web { message: text.into() };
+        assert_eq!(source_err(web.into()).to_string(), "network error: error sending request");
+        assert_eq!(
+            without_url(&format!("Web error <{text}> received.")),
+            "Web error <error sending request> received."
+        );
+        assert_eq!(without_url("timed out"), "timed out");
     }
 
     #[test]
