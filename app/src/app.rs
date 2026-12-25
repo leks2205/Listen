@@ -1416,12 +1416,8 @@ impl Listen {
             let (id, open_main) = window::open(state.main_window_settings());
             state.main_window = Some(id);
             main_id = Some(id);
-            tasks.push(open_main.then(|id| {
-                Task::batch([
-                    window::scale_factor(id).map(Message::ScaleFactor),
-                    window::size(id).map(Message::WindowResized),
-                ])
-            }));
+            let at = state.win_open_state();
+            tasks.push(open_main.then(move |id| window_state::opened(id, at)));
         }
         if let Some((url, user)) = &args.login {
             state.login.url = url.clone();
@@ -1506,17 +1502,11 @@ impl Listen {
             self.main_window = None;
             close = window::close(id);
         }
+        self.win.forget_reported();
         let (id, open) = window::open(self.main_window_settings());
         self.main_window = Some(id);
-        Task::batch([
-            close,
-            open.then(|id| {
-                Task::batch([
-                    window::scale_factor(id).map(Message::ScaleFactor),
-                    window::size(id).map(Message::WindowResized),
-                ])
-            }),
-        ])
+        let at = self.win_open_state();
+        Task::batch([close, open.then(move |id| window_state::opened(id, at))])
     }
 
     pub fn theme(&self) -> Theme {
@@ -1681,6 +1671,7 @@ impl Listen {
         self.save_queue_now();
         self.save_window_state_now();
         self.leave_discord();
+        self.leave_tray();
         crate::shutdown::watchdog(crate::shutdown::QUIT_GRACE, crate::shutdown::Leave::WithChildren, "quit");
         iced::exit()
     }
@@ -1696,6 +1687,15 @@ impl Listen {
         });
         if started.is_ok() {
             let _ = wait.recv_timeout(Duration::from_millis(800));
+        }
+    }
+
+    /// Takes the icon out of the tray before leaving: Windows would show the icon of a Listen that is
+    /// gone until the mouse passes over it.
+    pub(crate) fn leave_tray(&mut self) {
+        #[cfg(any(target_os = "linux", windows))]
+        if let Some(tray) = self.tray.take() {
+            tray.close();
         }
     }
 
@@ -3356,8 +3356,19 @@ impl Listen {
         Task::batch([task, self.sync_integrations()])
     }
 
+    /// Makes the next [`Self::sync_tray`] send everything again: a new icon, or another language.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn republish_tray(&mut self) {
+        self.tray_published = (false, String::from("\u{0}"));
+        self.published.tray = None;
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     fn sync_tray(&mut self) -> Task<Message> {
+        // Switched off: the icon left with its subscription, nothing may be hidden in it any more.
+        if !self.config.settings.window.tray {
+            self.tray = None;
+        }
         let Some(handle) = self.tray.clone() else { return Task::none() };
         let key = (self.playback.playing, self.queue.current().map(|i| i.uid));
         if self.published.tray == Some(key) {
@@ -3698,6 +3709,8 @@ impl Listen {
                 self.apply_theme();
             }
             Message::ScaleFactor(scale) => self.scale_factor = scale,
+            // A minimised window on Windows: keep the layout.
+            Message::WindowResized(size) if self.is_iconic(size) => {}
             Message::WindowResized(size) => {
                 self.window_size = size;
                 if self.layout_mode() == ui::LayoutMode::Full {
@@ -4643,8 +4656,7 @@ impl Listen {
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Ready(handle)) => {
                 self.tray = Some(handle);
-                self.tray_published = (false, String::from("\u{0}"));
-                self.published.tray = None;
+                self.republish_tray();
             }
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Unavailable) => {

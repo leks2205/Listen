@@ -12,6 +12,7 @@ Left-click the icon to show the window. Right-click for the menu:
 - Next Track
 - Previous Track
 - Stop
+- Toggle Album Play
 - Open main window
 - Quit
 
@@ -28,8 +29,6 @@ These options appear when **Tray icon** is on. All are off by default.
 | **Minimize to tray** | Minimising hides the window in the tray. Click the tray icon to show it again; with this option on, a click on the icon while the window is open hides it. |
 | **Close to tray** | The close button hides the window instead of quitting. Music keeps playing; use the tray menu's **Quit** to exit. |
 | **Start minimized** | Listen starts with only the tray icon and no window. If no tray is available, the window opens anyway so you are never locked out. |
-
-> **Note:** Close to tray and Minimize to tray hide the window on Linux. On Windows the tray icon and its menu work, but at the moment the close and minimise buttons behave normally there.
 
 On Wayland, a hidden window is really closed and a fresh one is opened when you bring it back, because Wayland applications cannot hide or restore their own window. You will not notice this apart from a short flicker.
 
@@ -62,11 +61,11 @@ Two switches stop the computer from sleeping while music plays:
 - **Prevent display sleep while playing**: keeps the screen on, and the system awake.
 - **Prevent system sleep while playing**: stops the system from suspending; the screen may still turn off. This switch is on and locked while the display switch is on, because that already covers it.
 
-Listen holds the lock only while a song is playing and releases it when you pause or stop. On Linux it uses the desktop's Inhibit portal; if the portal is missing, a warning appears in the log and nothing is held. Both are off by default.
+Listen holds the lock only while a song is playing and releases it when you pause or stop. On Linux it uses the desktop's Inhibit portal; if the portal is missing, a warning appears in the log and nothing is held. On Windows it asks Windows directly. Both are off by default.
 
 ## Song change notifications
 
-**Settings → General → Scrobble → Song change notifications** (off by default) shows a desktop notification when the song changes, with the title, artists, album and the cover as the icon. The notification is silent. Skipping through several songs quickly shows only the one you land on, after it has played for a second. Notifications use the freedesktop notification service, so they are available on Linux.
+Linux only. **Settings → General → Scrobble → Song change notifications** (off by default) shows a desktop notification when the song changes, with the title, artists, album and the cover as the icon. The notification is silent. Skipping through several songs quickly shows only the one you land on, after it has played for a second. Notifications use the freedesktop notification service.
 
 ## Scrobbling
 

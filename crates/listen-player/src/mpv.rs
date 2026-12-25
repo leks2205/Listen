@@ -129,7 +129,14 @@ const STREAM_BUFFER_ARG: &str = "--stream-buffer-size=2MiB";
 
 impl Mpv {
     pub async fn spawn(opts: &MpvOptions) -> Result<(Self, mpsc::UnboundedReceiver<MpvEvent>), MpvError> {
-        remove_stale_sockets();
+        #[cfg(unix)]
+        {
+            // Once per start, and before the first player plays.
+            static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !DONE.swap(true, Ordering::Relaxed) {
+                end_leftover_players(&socket_dir()).await;
+            }
+        }
         let socket = ipc_path();
         let mut args = vec![
             "--idle=yes".to_string(),
@@ -179,14 +186,16 @@ impl Mpv {
             .kill_on_drop(true)
             .spawn()
             .map_err(MpvError::Spawn)?;
+        #[cfg(windows)]
+        job::end_with_this_process(&child);
 
-        let (stderr_tail, stderr_task) = drain_stderr(child.stderr.take().expect("stderr is piped"));
+        let (stderr_tail, stderr_closed) = drain_stderr(child.stderr.take().expect("stderr is piped"));
         let (reader, writer) = match connect(&socket, &mut child).await {
             Ok(io) => io,
             Err(MpvError::Connect(e)) => {
                 if matches!(child.try_wait(), Ok(Some(_))) {
                     // mpv is gone, so its stderr ends too: wait for the last lines.
-                    let _ = tokio::time::timeout(Duration::from_secs(1), stderr_task).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), stderr_closed).await;
                 }
                 let said = lock_tail(&stderr_tail).iter().cloned().collect::<Vec<_>>().join(" | ");
                 let e =
@@ -353,24 +362,126 @@ fn socket_pid(name: &str) -> Option<u32> {
     name.strip_prefix("listen-mpv-")?.strip_suffix(".sock")?.split('-').next()?.parse().ok()
 }
 
-/// Deletes sockets of Listen processes that no longer run (crashes, kills), once per start.
-/// (Windows named pipes vanish with their process.)
-#[cfg(not(unix))]
-fn remove_stale_sockets() {}
-
+/// Ends the players of a Listen that is gone (crashed or killed: they would play on with no window to stop
+/// them) and deletes its sockets. Only a player that answers on the socket of a process that no longer runs
+/// and that was started with the same home and folders as this one: never an mpv of the user's own, nor one
+/// of another running Listen. (Windows ends them itself, see `job`.)
 #[cfg(unix)]
-fn remove_stale_sockets() {
-    static DONE: std::sync::Once = std::sync::Once::new();
-    DONE.call_once(|| {
-        let Ok(entries) = std::fs::read_dir(socket_dir()) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(pid) = name.to_str().and_then(socket_pid) else { continue };
-            if pid != std::process::id() && !std::path::Path::new(&format!("/proc/{pid}")).exists() {
-                let _ = std::fs::remove_file(entry.path());
-            }
+async fn end_leftover_players(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name.to_str().and_then(socket_pid) else { continue };
+        if pid == std::process::id() || std::path::Path::new(&format!("/proc/{pid}")).exists() {
+            continue;
         }
-    });
+        if let Ok(mut player) = tokio::net::UnixStream::connect(entry.path()).await
+            && let Ok(Some(player_pid)) = player.peer_cred().map(|c| c.pid())
+        {
+            let environ = |of: &str| std::fs::read(format!("/proc/{of}/environ")).unwrap_or_default();
+            if !same_profile(&environ(&player_pid.to_string()), &environ("self")) {
+                continue;
+            }
+            tracing::info!("ending mpv {player_pid}, left over from a Listen that is gone ({pid})");
+            let ended = async {
+                player.write_all(b"{\"command\":[\"quit\"]}\n").await?;
+                // Its end closes the connection: the audio device is free then.
+                tokio::io::copy(&mut player, &mut tokio::io::sink()).await
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(1), ended).await;
+        }
+        let _ = std::fs::remove_file(entry.path());
+    }
+}
+
+/// Whether two `/proc/<pid>/environ` belong to the same user's Listen folders.
+#[cfg(unix)]
+fn same_profile(a: &[u8], b: &[u8]) -> bool {
+    let folders = |environ: &[u8]| {
+        ["HOME=", "XDG_CONFIG_HOME=", "XDG_DATA_HOME="].map(|key| {
+            environ.split(|b| *b == 0).find_map(|var| var.strip_prefix(key.as_bytes())).map(<[u8]>::to_vec)
+        })
+    };
+    // An unreadable environment (another user's process) is empty.
+    !a.is_empty() && folders(a) == folders(b)
+}
+
+/// Windows does not end a process with the one that started it. The players go into a job that ends them when
+/// its last handle closes, and Windows closes that however Listen ends: quit, crash or Task Manager. Only the
+/// players: a relaunched Listen and the installer are started by Listen too and must outlive it.
+#[cfg(windows)]
+mod job {
+    use std::io::{Error, Result};
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::sync::OnceLock;
+    use tokio::process::Child;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation, SetInformationJobObject,
+    };
+
+    pub(super) fn end_with_this_process(child: &Child) {
+        static JOB: OnceLock<Option<OwnedHandle>> = OnceLock::new();
+        let job = JOB.get_or_init(|| {
+            create().inspect_err(|e| tracing::warn!("mpv may outlive a crash of Listen: {e}")).ok()
+        });
+        if let Some(job) = job
+            && let Err(e) = assign(job, child)
+        {
+            tracing::warn!("mpv may outlive a crash of Listen: {e}");
+        }
+    }
+
+    /// The handle is not inherited, so this process holds the only one.
+    fn create() -> Result<OwnedHandle> {
+        // SAFETY: plain Win32 calls; the handle is checked before it is owned, `info` is the struct this
+        // information class takes, with its size.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return Err(Error::last_os_error());
+            }
+            let job = OwnedHandle::from_raw_handle(job);
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            let set = SetInformationJobObject(
+                job.as_raw_handle(),
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                size_of_val(&info) as u32,
+            );
+            if set == 0 { Err(Error::last_os_error()) } else { Ok(job) }
+        }
+    }
+
+    fn assign(job: &OwnedHandle, child: &Child) -> Result<()> {
+        // Already ended: nothing to tie.
+        let Some(process) = child.raw_handle() else { return Ok(()) };
+        // SAFETY: both handles are open while they are borrowed.
+        let done = unsafe { AssignProcessToJobObject(job.as_raw_handle(), process) };
+        if done == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// Closing the job is what Windows does when Listen ends, however it ends.
+        #[tokio::test]
+        async fn a_player_ends_with_the_job() {
+            let mut child = tokio::process::Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let job = create().unwrap();
+            assign(&job, &child).unwrap();
+            assert!(child.try_wait().unwrap().is_none());
+            drop(job);
+            let ended = tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
+            assert!(ended.is_ok(), "the player outlived its job");
+        }
+    }
 }
 
 fn ipc_path() -> PathBuf {
@@ -400,31 +511,58 @@ fn lock_tail(tail: &StderrTail) -> std::sync::MutexGuard<'_, std::collections::V
     tail.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Reads mpv's stderr until it closes, logging each line. It must be read: `--terminal=no` keeps
-/// mpv's own messages off it, but user extra parameters can turn them back on and audio libraries
-/// (ALSA, PipeWire) write there regardless, and a full pipe blocks the writing thread inside mpv.
-fn drain_stderr(stderr: ChildStderr) -> (StderrTail, tokio::task::JoinHandle<()>) {
+/// Reads mpv's stderr until it closes, logging each line; the receiver ends with it. It must be read:
+/// `--terminal=no` keeps mpv's own messages off it, but user extra parameters can turn them back on and audio
+/// libraries (ALSA, PipeWire) write there regardless, and a full pipe blocks the writing thread inside mpv.
+fn drain_stderr(stderr: ChildStderr) -> (StderrTail, oneshot::Receiver<()>) {
     let tail = StderrTail::default();
     let keep = tail.clone();
-    let task = tokio::spawn(async move {
+    let (closed, wait) = oneshot::channel::<()>();
+    #[cfg(not(windows))]
+    tokio::spawn(async move {
+        let _closed = closed;
         let mut reader = BufReader::new(stderr);
         let mut buf = Vec::new();
         while matches!(reader.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
-            let line: String =
-                String::from_utf8_lossy(&buf).trim_end().chars().take(STDERR_LINE_CHARS).collect();
-            buf.clear();
-            if line.is_empty() {
-                continue;
-            }
-            tracing::debug!("mpv stderr: {line}");
-            let mut tail = lock_tail(&keep);
-            if tail.len() == STDERR_TAIL_LINES {
-                tail.pop_front();
-            }
-            tail.push_back(line);
+            keep_line(&keep, &mut buf);
         }
     });
-    (tail, task)
+    // Not in the runtime: tokio reads a Windows pipe on a blocking thread, and a runtime that ends waits for
+    // those. mpv says nothing until it is ended, which happens after that, so Listen hung on every quit.
+    #[cfg(windows)]
+    match stderr.into_owned_handle() {
+        Ok(pipe) => {
+            let started = std::thread::Builder::new().name("mpv-stderr".into()).spawn(move || {
+                use std::io::BufRead;
+                let _closed = closed;
+                let mut reader = std::io::BufReader::new(std::fs::File::from(pipe));
+                let mut buf = Vec::new();
+                while matches!(reader.read_until(b'\n', &mut buf), Ok(n) if n > 0) {
+                    keep_line(&keep, &mut buf);
+                }
+            });
+            if let Err(e) = started {
+                tracing::warn!("mpv's messages are not read: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("mpv's messages are not read: {e}"),
+    }
+    (tail, wait)
+}
+
+/// Logs the line in `buf`, keeps it in the tail and empties `buf`.
+fn keep_line(tail: &StderrTail, buf: &mut Vec<u8>) {
+    let line: String = String::from_utf8_lossy(buf).trim_end().chars().take(STDERR_LINE_CHARS).collect();
+    buf.clear();
+    if line.is_empty() {
+        return;
+    }
+    tracing::debug!("mpv stderr: {line}");
+    let mut tail = lock_tail(tail);
+    if tail.len() == STDERR_TAIL_LINES {
+        tail.pop_front();
+    }
+    tail.push_back(line);
 }
 
 /// mpv creates the socket asynchronously after start; retry for a while, but give up at once when
@@ -534,6 +672,46 @@ mod tests {
         assert_eq!(socket_pid("other.sock"), None);
     }
 
+    /// The players of a dead Listen are told to quit; one of a running process is left alone.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_players_of_a_dead_listen_are_ended() {
+        let mut gone = std::process::Command::new("true").spawn().unwrap();
+        let dead = gone.id();
+        gone.wait().unwrap();
+        let dir = std::env::temp_dir().join(format!("listen-player-leftover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |pid: u32, n: u32| dir.join(format!("listen-mpv-{pid}-{n}.sock"));
+        // This process plays the player: it answers on the socket like mpv.
+        let leftover = tokio::net::UnixListener::bind(path(dead, 0)).unwrap();
+        let running = tokio::net::UnixListener::bind(path(1, 0)).unwrap();
+        std::fs::write(path(dead, 1), "").unwrap();
+        let heard = tokio::spawn(async move {
+            let (player, _) = leftover.accept().await.unwrap();
+            let mut line = String::new();
+            BufReader::new(player).read_line(&mut line).await.unwrap();
+            line
+        });
+        end_leftover_players(&dir).await;
+        let line = tokio::time::timeout(Duration::from_secs(2), heard).await.expect("left alone").unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), json!({"command": ["quit"]}));
+        assert!(!path(dead, 0).exists() && !path(dead, 1).exists(), "stale sockets go");
+        assert!(path(1, 0).exists());
+        let touched = tokio::time::timeout(Duration::from_millis(100), running.accept()).await;
+        assert!(touched.is_err(), "a running Listen's player was contacted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_is_its_home_and_folders() {
+        let me = b"PATH=/bin\0HOME=/home/a\0XDG_CONFIG_HOME=/x\0";
+        assert!(same_profile(b"HOME=/home/a\0XDG_CONFIG_HOME=/x\0LANG=C\0", me));
+        assert!(!same_profile(b"HOME=/home/a\0", me));
+        assert!(!same_profile(b"HOME=/home/b\0XDG_CONFIG_HOME=/x\0", me));
+        assert!(!same_profile(b"", b""), "unreadable is not the same");
+    }
+
     /// mpv must accept the buffer option (a typo would make every start fail); skipped without mpv.
     #[test]
     fn mpv_accepts_the_stream_buffer_option() {
@@ -601,6 +779,32 @@ mod tests {
         };
         let _ = std::fs::remove_file(&path);
         err
+    }
+
+    /// Quitting drops the runtime first and the players after it.
+    #[cfg(windows)]
+    #[test]
+    fn a_silent_player_does_not_hold_up_quitting() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (_player, tail) = runtime.block_on(async {
+            let mut player = Command::new("ping")
+                .args(["-n", "30", "127.0.0.1"])
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let tail = drain_stderr(player.stderr.take().unwrap());
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            (player, tail)
+        });
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            drop(runtime);
+            let _ = done.send(());
+        });
+        assert!(wait.recv_timeout(Duration::from_secs(5)).is_ok(), "the runtime waits for the player");
+        drop(tail);
     }
 
     /// 256 KiB on stderr is four times the pipe buffer: the script only gets to exit when it is read.

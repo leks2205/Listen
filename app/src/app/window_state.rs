@@ -2,13 +2,15 @@
 //! the sleep inhibitor.
 
 use super::*;
-use listen_core::settings::{Rect, Restored, WindowState};
+#[cfg(any(not(windows), test))]
+use listen_core::settings::Rect;
+use listen_core::settings::{Restored, WindowState};
 
 /// Messages of the window-state tracking.
 #[derive(Debug, Clone)]
 pub enum WindowStateMsg {
     /// Asked after a resize or move: the window's mode right now.
-    Probe { maximized: bool, fullscreen: bool },
+    Probe { maximized: bool, fullscreen: bool, minimized: bool },
     /// The debounce timer of that generation ran out (each resize or move starts a new generation;
     /// only the newest one saves).
     Flush(u64),
@@ -25,7 +27,7 @@ pub enum WindowSetting {
     PreventSystemSleep(bool),
 }
 
-/// What is known about the main window's geometry.
+/// What is known about the main window's geometry, without the zoom of the interface.
 #[derive(Debug, Default)]
 pub struct WinTrack {
     last_size: Option<iced::Size>,
@@ -50,6 +52,7 @@ pub fn is_wayland() -> bool {
 }
 
 /// `xrandr --listmonitors` lines such as ` 0: +*DP-1 2560/597x1440/336+1920+0  DP-1`.
+#[cfg(any(not(windows), test))]
 pub fn parse_monitors(output: &str) -> Vec<Rect> {
     output
         .lines()
@@ -64,7 +67,8 @@ pub fn parse_monitors(output: &str) -> Vec<Rect> {
         .collect()
 }
 
-/// The displays (X11 only; elsewhere nothing is placed anyway).
+/// The displays (X11; Wayland places nothing, Windows has `displays_win`).
+#[cfg(not(windows))]
 fn displays() -> Vec<Rect> {
     std::process::Command::new("xrandr")
         .arg("--listmonitors")
@@ -91,6 +95,37 @@ pub fn format_title(
     format!("{paused}({} / {}) {title}{artist} — Listen{suffix}", position.0, position.1)
 }
 
+/// What a new main window is asked once it is open. On Windows it is also put exactly where it belongs: it
+/// can first appear on another monitor than the primary one, whose scale then turned the position into another.
+pub(super) fn opened(id: window::Id, open: Restored) -> Task<Message> {
+    #[cfg(windows)]
+    let place = match open.position {
+        Some((x, y)) if !open.maximized && !open.fullscreen => window::scale_factor(id).then(move |scale| {
+            let to = crate::displays_win::primary_scale() / scale;
+            window::move_to(id, iced::Point::new(x * to, y * to))
+        }),
+        _ => Task::none(),
+    };
+    #[cfg(not(windows))]
+    let place = {
+        let _ = open;
+        Task::none()
+    };
+    Task::batch([
+        window::scale_factor(id).map(Message::ScaleFactor),
+        window::size(id).map(Message::WindowResized),
+        place,
+    ])
+}
+
+impl WinTrack {
+    /// A new window follows: what the last one reported (minimised on Windows: -32000) says nothing about it.
+    pub(super) fn forget_reported(&mut self) {
+        self.last_size = None;
+        self.last_pos = None;
+    }
+}
+
 impl Listen {
     /// Reads the saved window state at start (not for demos, tests and
     /// explicit `--size`) and applies it to the first window.
@@ -99,12 +134,18 @@ impl Listen {
             return;
         }
         let Some(saved) = self.config.settings.window.state else { return };
-        let wayland = is_wayland();
-        // Displays also for a never-placed window: restore fits its size to one.
-        let displays = if wayland { Vec::new() } else { displays() };
-        let restored = saved.restore(&displays, MIN_SIZE, !wayland);
+        let zoom = self.zoom();
+        #[cfg(windows)]
+        let restored = crate::displays_win::restore(&saved, &crate::displays_win::monitors(), MIN_SIZE, zoom);
+        #[cfg(not(windows))]
+        let restored = {
+            let wayland = is_wayland();
+            // Displays also for a never-placed window: restore fits its size to one.
+            let displays = if wayland { Vec::new() } else { displays() };
+            saved.restore_scaled(&displays, MIN_SIZE, !wayland, 1.0, 1.0, zoom)
+        };
         self.window_size = iced::Size::new(restored.size.0, restored.size.1);
-        self.win.normal_size = Some(self.window_size);
+        self.win.normal_size = Some(self.window_size * zoom);
         self.win.normal_pos = restored.position.map(|(x, y)| iced::Point::new(x, y));
         self.win.maximized = restored.maximized;
         self.win.fullscreen = restored.fullscreen;
@@ -113,7 +154,8 @@ impl Listen {
 
     /// How the next window opens: the state of the last one.
     pub(super) fn win_open_state(&self) -> Restored {
-        let size = self.win.normal_size.unwrap_or(self.window_size);
+        // iced takes a size in the interface's pixels, but a place without the zoom.
+        let size = self.win.normal_size.map_or(self.window_size, |size| size / self.zoom());
         Restored {
             size: (size.width, size.height),
             position: self.win.normal_pos.map(|p| (p.x, p.y)),
@@ -122,12 +164,27 @@ impl Listen {
         }
     }
 
+    fn zoom(&self) -> f32 {
+        self.config.settings.appearance.scale_factor()
+    }
+
+    /// Whether the window reports the size of a minimised one (Windows).
+    pub(super) fn is_iconic(&self, size: iced::Size) -> bool {
+        let size = size * self.zoom();
+        WindowState::is_iconic(size.width, size.height)
+    }
+
     /// A resize or move of the main window: ask for its mode and start the
     /// save timer (each change restarts it).
     pub(super) fn win_event(&mut self, id: window::Id, event: &window::Event) -> Task<Message> {
         match event {
-            window::Event::Resized(size) => self.win.last_size = Some(*size),
-            window::Event::Moved(p) => self.win.last_pos = Some(*p),
+            // The size of a minimised window on Windows; not one to keep.
+            window::Event::Resized(size) if self.is_iconic(*size) => {}
+            // Reported divided by the zoom.
+            window::Event::Resized(size) => self.win.last_size = Some(*size * self.zoom()),
+            window::Event::Moved(p) => {
+                self.win.last_pos = Some(iced::Point::new(p.x * self.zoom(), p.y * self.zoom()));
+            }
             _ => return Task::none(),
         }
         if self.ephemeral {
@@ -136,10 +193,13 @@ impl Listen {
         self.win.generation += 1;
         let generation = self.win.generation;
         let probe = window::is_maximized(id).then(move |maximized| {
-            window::mode(id).map(move |mode| {
-                Message::WindowState(WindowStateMsg::Probe {
-                    maximized,
-                    fullscreen: mode == window::Mode::Fullscreen,
+            window::mode(id).then(move |mode| {
+                window::is_minimized(id).map(move |minimized| {
+                    Message::WindowState(WindowStateMsg::Probe {
+                        maximized,
+                        fullscreen: mode == window::Mode::Fullscreen,
+                        minimized: minimized.unwrap_or(false),
+                    })
                 })
             })
         });
@@ -158,12 +218,21 @@ impl Listen {
 
     pub(super) fn on_window_state(&mut self, msg: WindowStateMsg) -> Task<Message> {
         match msg {
-            WindowStateMsg::Probe { maximized, fullscreen } => {
+            // A minimised window has no place, size or mode of its own (Windows moves it to -32000 and
+            // drops the maximised flag): keep what it had, so it comes back like that.
+            WindowStateMsg::Probe { minimized: true, .. } => {}
+            WindowStateMsg::Probe { maximized, fullscreen, .. } => {
                 self.win.maximized = maximized;
                 self.win.fullscreen = fullscreen;
                 if !maximized && !fullscreen {
                     self.win.normal_size = self.win.last_size.or(self.win.normal_size);
-                    self.win.normal_pos = self.win.last_pos.or(self.win.normal_pos);
+                    // Windows: in the primary monitor's logical pixels (`displays_win`).
+                    #[cfg(windows)]
+                    let scale = self.scale_factor / crate::displays_win::primary_scale();
+                    #[cfg(not(windows))]
+                    let scale = 1.0;
+                    let at = self.win.last_pos.map(|p| iced::Point::new(p.x * scale, p.y * scale));
+                    self.win.normal_pos = at.or(self.win.normal_pos);
                 }
             }
             WindowStateMsg::Flush(generation) => {
@@ -295,6 +364,88 @@ mod tests {
             "(3 / 40) Song — Artist — Listen (Private mode)"
         );
         assert_eq!(t(None, false, true, true), "Listen (Private mode)");
+    }
+
+    /// Windows reports a minimised window as a 160x28 strip at -32000 and no longer maximised.
+    #[test]
+    fn a_minimised_window_keeps_its_size_place_and_mode() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        let id = s.main_window.expect("main window");
+        let resized = |w, h| Message::WindowEvent(id, window::Event::Resized(iced::Size::new(w, h)));
+        let moved = |x, y| Message::WindowEvent(id, window::Event::Moved(iced::Point::new(x, y)));
+        let probe = |maximized, minimized| {
+            Message::WindowState(WindowStateMsg::Probe { maximized, fullscreen: false, minimized })
+        };
+        for m in [resized(1234.0, 777.0), moved(50.0, 60.0), probe(false, false)] {
+            let _ = s.update(m);
+        }
+        for m in [resized(2560.0, 1400.0), probe(true, false)] {
+            let _ = s.update(m);
+        }
+        let open = s.win_open_state();
+        assert_eq!((open.size, open.position, open.maximized), ((1234.0, 777.0), Some((50.0, 60.0)), true));
+        for m in [moved(-32000.0, -32000.0), resized(0.0, 0.0), resized(160.0, 28.0), probe(false, true)] {
+            let _ = s.update(m);
+        }
+        assert_eq!(s.win_open_state(), open);
+        assert_eq!(s.window_size, iced::Size::new(2560.0, 1400.0), "the page keeps its layout");
+    }
+
+    /// iced reports places and sizes divided by the zoom, but opens windows at places that are not.
+    #[test]
+    fn the_zoom_does_not_move_the_window() {
+        for zoom in [0.75, 1.5] {
+            let (mut s, _) =
+                Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+            s.config.settings.appearance.zoom = (zoom * 100.0) as u16;
+            let id = s.main_window.expect("main window");
+            let at = iced::Point::new(600.0 / zoom, 300.0 / zoom);
+            for m in [
+                Message::WindowEvent(id, window::Event::Resized(iced::Size::new(800.0, 500.0))),
+                Message::WindowEvent(id, window::Event::Moved(at)),
+                Message::WindowState(WindowStateMsg::Probe {
+                    maximized: false,
+                    fullscreen: false,
+                    minimized: false,
+                }),
+            ] {
+                let _ = s.update(m);
+            }
+            let open = s.win_open_state();
+            assert_eq!((open.size, open.position), ((800.0, 500.0), Some((600.0, 300.0))), "zoom {zoom}");
+            // Another zoom leaves the window alone; iced doesn't report it.
+            s.config.settings.appearance.zoom = 100;
+            let open = s.win_open_state();
+            let same = (800.0 * zoom, 500.0 * zoom);
+            assert_eq!((open.size, open.position), (same, Some((600.0, 300.0))), "from zoom {zoom}");
+        }
+    }
+
+    /// Minimised to the tray and shown again: the new window doesn't take over where the old one was then.
+    #[test]
+    fn a_window_reopened_from_the_tray_is_where_it_was() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        let resized = |id| Message::WindowEvent(id, window::Event::Resized(iced::Size::new(1234.0, 777.0)));
+        let moved = |id, x, y| Message::WindowEvent(id, window::Event::Moved(iced::Point::new(x, y)));
+        let probe = || {
+            Message::WindowState(WindowStateMsg::Probe {
+                maximized: false,
+                fullscreen: false,
+                minimized: false,
+            })
+        };
+        let id = s.main_window.expect("main window");
+        for m in [resized(id), moved(id, 50.0, 60.0), probe(), moved(id, -32000.0, -32000.0)] {
+            let _ = s.update(m);
+        }
+        // Hidden before the minimised window was asked for its mode.
+        s.main_window = None;
+        let _ = s.reveal_main_window();
+        let id = s.main_window.expect("a new window");
+        for m in [resized(id), probe()] {
+            let _ = s.update(m);
+        }
+        assert_eq!(s.win_open_state().position, Some((50.0, 60.0)));
     }
 
     #[test]

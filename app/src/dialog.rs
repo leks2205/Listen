@@ -76,6 +76,8 @@ async fn portal(pick: &Pick<'_>, folder: bool) -> Portal {
 async fn run(commands: Vec<Command>) -> Option<PathBuf> {
     for mut cmd in commands {
         listen_core::platform::no_window(cmd.as_std_mut());
+        // A dialog still open when Listen quits goes with it; on Windows the quit would wait for it.
+        cmd.kill_on_drop(true);
         match cmd.output().await {
             Ok(out) => {
                 let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
@@ -111,14 +113,31 @@ fn commands(pick: &Pick<'_>, folder: bool) -> Vec<Command> {
 #[cfg(windows)]
 fn commands(pick: &Pick<'_>, folder: bool) -> Vec<Command> {
     let mut ps = Command::new("powershell");
-    ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(powershell_script(pick, folder));
+    ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(utf8(&powershell_script(pick, folder)));
     vec![ps]
+}
+
+/// `script` with its output in UTF-8, which [`run`] reads: PowerShell would write it in the console's old code
+/// page, which has no Korean, say, and other bytes for umlauts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn utf8(script: &str) -> String {
+    format!("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {script}")
 }
 
 /// The PowerShell snippet for a Windows Forms dialog; prints the chosen path.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn powershell_script(pick: &Pick<'_>, folder: bool) -> String {
-    let q = |s: &str| s.replace('\'', "''");
+    // PowerShell takes the typographic single quotes for the plain one: each ends the string unless doubled.
+    let q = |s: &str| {
+        let mut quoted = String::with_capacity(s.len());
+        for c in s.chars() {
+            if matches!(c, '\'' | '\u{2018}'..='\u{201b}') {
+                quoted.push(c);
+            }
+            quoted.push(c);
+        }
+        quoted
+    };
     let start = pick.start.as_deref().filter(|p| Path::new(p).is_dir()).map(|p| q(&p.display().to_string()));
     if folder {
         let mut s = format!(
@@ -163,5 +182,35 @@ mod tests {
         assert!(file.contains("Cookie exports (*.json;*.txt)|*.json;*.txt|All files|*.*"));
         let folder = powershell_script(&pick, true);
         assert!(folder.contains("FolderBrowserDialog") && folder.ends_with("$d.SelectedPath }"));
+        // PowerShell ends a string at typographic single quotes too.
+        let pick = Pick { title: "a\u{2018}b\u{2019}c\u{201a}d\u{201b}e", ..pick };
+        assert!(powershell_script(&pick, true).contains(
+            "$d.Description = 'a\u{2018}\u{2018}b\u{2019}\u{2019}c\u{201a}\u{201a}d\u{201b}\u{201b}e'"
+        ));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_picked_path_keeps_its_umlauts_and_korean() {
+        let path = "C:\\J\u{fc}rgen \u{c74c}\u{c545}";
+        let mut ps = Command::new("powershell");
+        ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(utf8(&format!("'{path}'")));
+        assert_eq!(run(vec![ps]).await, Some(PathBuf::from(path)));
+    }
+
+    /// The real script, but it prints the start folder instead of showing the dialog.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_start_folder_keeps_its_quotes() {
+        let folder = std::env::temp_dir().join("Guns N\u{2019} Roses '\u{2018}\u{201a}\u{201b}");
+        std::fs::create_dir_all(&folder).unwrap();
+        let pick = Pick { title: "Folder", start: Some(folder.clone()), filter_name: "", patterns: &[] };
+        let script = powershell_script(&pick, true);
+        let (before, _) = script.split_once("if ($d.ShowDialog()").unwrap();
+        let mut ps = Command::new("powershell");
+        ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(utf8(&format!("{before}$d.SelectedPath")));
+        let got = run(vec![ps]).await;
+        let _ = std::fs::remove_dir(&folder);
+        assert_eq!(got, Some(folder));
     }
 }

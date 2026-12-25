@@ -31,7 +31,7 @@ Lists your music sources with the buttons **Switch** (shown as **Browsing** for 
 | Scrobble minimum mode | When a play counts: **Percentage or seconds** (whichever comes first), **Percentage**, or **Seconds**. Skipping ahead does not count as listening. | Percentage or seconds | `settings.integrations.scrobble_mode` (`"both"`, `"percentage"`, `"seconds"`) |
 | Minimum scrobble percentage | The share of the song that has to be played, 25 to 90 %. Hidden in **Seconds** mode. | 75 | `settings.playback.scrobble_at_percent` |
 | Minimum scrobble seconds | The time that has to be played, 0 to 1200 s in steps of 5. Hidden in **Percentage** mode. | 240 | `settings.playback.scrobble_at_secs` |
-| Song change notifications | Shows a desktop notification with the song, artists, album and cover when the song changes. | Off | `settings.integrations.notify_song_change` |
+| Song change notifications | Linux only. Shows a desktop notification with the song, artists, album and cover when the song changes. | Off | `settings.integrations.notify_song_change` |
 
 ### Appearance
 

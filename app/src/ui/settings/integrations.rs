@@ -86,12 +86,15 @@ pub(super) fn scrobble(state: &Listen) -> Element<'_, Message> {
         ));
     }
     rows.extend(lastfm_rows(state));
-    rows.push(line(
-        state,
-        "Song change notifications",
-        "Show a desktop notification with the song, its artists, album and cover when the song changes.",
-        switch(ig.notify_song_change, |v| Setting::Integrations(I::Notify(v))),
-    ));
+    // Sent through the desktop's notification service (`notify`), which only Linux has.
+    if cfg!(target_os = "linux") {
+        rows.push(line(
+            state,
+            "Song change notifications",
+            "Show a desktop notification with the song, its artists, album and cover when the song changes.",
+            switch(ig.notify_song_change, |v| Setting::Integrations(I::Notify(v))),
+        ));
+    }
     section(state, "Scrobble", rows)
 }
 

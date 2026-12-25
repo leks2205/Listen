@@ -119,12 +119,18 @@ pub fn plan(songs: &[(Song, String)], base: &Path) -> Vec<Job> {
         .collect()
 }
 
+/// What Explorer wants to open the folder of `path` and select it. It reads its command line itself: the quotes
+/// belong around the path only, and quoted as a whole (what `Command::arg` does with a space) it opens another
+/// folder.
+#[cfg(any(windows, test))]
+fn explorer_select(path: &Path) -> String {
+    format!("/select,\"{}\"", path.display())
+}
+
 /// Commands that show `path` in the file manager, best first.
+#[cfg(not(windows))]
 pub fn file_manager_commands(path: &Path) -> Vec<Vec<String>> {
     let p = path.display().to_string();
-    if cfg!(target_os = "windows") {
-        return vec![vec!["explorer".into(), format!("/select,{p}")]];
-    }
     if cfg!(target_os = "macos") {
         return vec![vec!["open".into(), "-R".into(), p]];
     }
@@ -148,6 +154,20 @@ pub fn file_manager_commands(path: &Path) -> Vec<Vec<String>> {
 
 /// Shows `path` in the file manager (selecting it where the desktop can).
 pub fn show_in_file_manager(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer's exit code says nothing, so nobody waits for it.
+        if let Err(e) = std::process::Command::new("explorer").raw_arg(explorer_select(path)).spawn() {
+            tracing::warn!("Explorer did not open for {}: {e}", path.display());
+        }
+    }
+    #[cfg(not(windows))]
+    show_with_commands(path);
+}
+
+#[cfg(not(windows))]
+fn show_with_commands(path: &Path) {
     for cmd in file_manager_commands(path) {
         let (program, args) = cmd.split_first().expect("a program");
         let mut command = std::process::Command::new(program);
@@ -424,5 +444,11 @@ mod tests {
         assert_eq!(cmds[0][0], "dbus-send");
         assert!(cmds[0].contains(&"array:string:file:///music/a%20b/x.flac".to_string()));
         assert_eq!(cmds[1], ["xdg-open", "/music/a b"]);
+    }
+
+    #[test]
+    fn explorer_gets_quotes_around_the_path_only() {
+        let path = Path::new("C:\\Music\\A, B\\01 x.flac");
+        assert_eq!(explorer_select(path), "/select,\"C:\\Music\\A, B\\01 x.flac\"");
     }
 }

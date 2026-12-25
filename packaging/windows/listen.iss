@@ -85,7 +85,7 @@ begin
       Result := True;
 end;
 
-// Ids of the processes running from the install folder; ListenRunning: listen.exe is one of them.
+// Ids of the processes running from the install folder, except the uninstaller; ListenRunning: listen.exe is one of them.
 function AppProcesses(var ListenRunning: Boolean): TArrayOfString;
 var
   Locator, Service, Procs, P, Path: Variant;
@@ -108,7 +108,7 @@ begin
       begin
         Exe := Path;
         Exe := Lowercase(Exe);
-        if Pos(Dir, Exe) = 1 then
+        if (Pos(Dir, Exe) = 1) and (Pos(Dir + 'unins', Exe) = 0) then
         begin
           Pid := P.ProcessId;
           SetArrayLength(Result, N + 1);
@@ -124,13 +124,37 @@ begin
   end;
 end;
 
+procedure EndProcesses(Pids: TArrayOfString);
+var
+  I, Code: Integer;
+begin
+  for I := 0 to GetArrayLength(Pids) - 1 do
+  begin
+    Log('Listen: ending process ' + Pids[I]);
+    // Not the whole tree (/T): listen.exe started this setup, which would end itself.
+    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /PID ' + Pids[I], '', SW_HIDE,
+      ewWaitUntilTerminated, Code);
+  end;
+  if GetArrayLength(Pids) > 0 then
+    Sleep(1000);
+end;
+
+// Uninstall: a Listen that still runs (hidden in the tray, say) and its players would keep their files.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ListenRunning: Boolean;
+begin
+  if CurUninstallStep = usUninstall then
+    EndProcesses(AppProcesses(ListenRunning));
+end;
+
 // Silent update: the Restart Manager cannot close a Listen that hangs on exit, so wait for it,
 // then end whatever still runs from the install folder (including orphaned mpv players).
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Pids: TArrayOfString;
   ListenRunning: Boolean;
-  Waited, I, Code: Integer;
+  Waited: Integer;
   Start: DWORD;
 begin
   Result := '';
@@ -147,12 +171,5 @@ begin
   end;
   // Kept on one line: a line starting with "[" opens a new section.
   Log(Format('Listen: waited %d ms; listen.exe still running: %d; processes left: %d', [Waited, Ord(ListenRunning), GetArrayLength(Pids)]));
-  for I := 0 to GetArrayLength(Pids) - 1 do
-  begin
-    Log('Listen: ending process ' + Pids[I]);
-    Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /PID ' + Pids[I], '', SW_HIDE,
-      ewWaitUntilTerminated, Code);
-  end;
-  if GetArrayLength(Pids) > 0 then
-    Sleep(1000);
+  EndProcesses(Pids);
 end;

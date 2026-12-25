@@ -1,6 +1,6 @@
 //! Keeps the screen on / the system awake while music plays (Feishin's
 //! `preventSleepOnPlayback` and `preventSuspendOnPlayback`), through the
-//! desktop's Inhibit portal. One inhibitor at a time: taken when playback
+//! desktop's Inhibit portal, or a thread's execution state on Windows. One inhibitor at a time: taken when playback
 //! starts, released when it pauses or stops.
 
 /// What to hold off.
@@ -54,11 +54,13 @@ impl Inhibitor {
         Self::new(Box::new(Disabled))
     }
 
-    /// The desktop's portal where there is one.
+    /// The desktop's portal, or Windows' execution state.
     pub fn system() -> Self {
         #[cfg(target_os = "linux")]
         return Self::new(Box::new(portal::Portal));
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(windows)]
+        return Self::new(Box::new(execution_state::ExecutionState));
+        #[cfg(not(any(target_os = "linux", windows)))]
         Self::disabled()
     }
 
@@ -150,6 +152,77 @@ mod portal {
                 let _ = request.close().await;
             });
             Some(Box::new(Guard(Some(tx))))
+        }
+    }
+}
+
+#[cfg(windows)]
+mod execution_state {
+    use super::{Backend, Level};
+    use std::sync::mpsc;
+    use windows_sys::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    };
+
+    pub(super) struct ExecutionState;
+
+    /// Dropping it ends the thread, and Windows takes the request back with it.
+    struct Guard(#[allow(dead_code)] mpsc::Sender<()>);
+
+    impl Backend for ExecutionState {
+        /// The request belongs to the thread that made it, so it gets one of its own.
+        fn acquire(&mut self, level: Level) -> Option<Box<dyn Send>> {
+            let hold = match level {
+                Level::None => return None,
+                Level::System => ES_SYSTEM_REQUIRED,
+                Level::Display => ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED,
+            };
+            let (tx, rx) = mpsc::channel::<()>();
+            let spawned = std::thread::Builder::new().name("inhibit".into()).spawn(move || {
+                // SAFETY: plain Win32 call without pointers.
+                if unsafe { SetThreadExecutionState(ES_CONTINUOUS | hold) } == 0 {
+                    tracing::warn!("sleep inhibit refused by Windows");
+                }
+                let _ = rx.recv();
+                // SAFETY: as above.
+                unsafe { SetThreadExecutionState(ES_CONTINUOUS) };
+            });
+            if let Err(e) = spawned {
+                tracing::warn!("sleep inhibit unavailable: {e}");
+                return None;
+            }
+            Some(Box::new(Guard(tx)))
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use windows_sys::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState};
+
+        /// What all programs together hold off right now.
+        fn held() -> u32 {
+            let mut state = 0u32;
+            // SAFETY: this information class takes no input and writes one u32.
+            let status = unsafe {
+                CallNtPowerInformation(SystemExecutionState, std::ptr::null(), 0, (&raw mut state).cast(), 4)
+            };
+            assert_eq!(status, 0);
+            state
+        }
+
+        #[test]
+        fn windows_is_told_to_keep_the_screen_on() {
+            let want = ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED;
+            let _guard = ExecutionState.acquire(Level::Display).expect("a guard");
+            // The thread needs a moment.
+            for _ in 0..50 {
+                if held() & want == want {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            panic!("held: {:#x}", held());
         }
     }
 }
