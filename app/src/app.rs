@@ -2980,6 +2980,9 @@ impl Listen {
         if self.queue.current().is_none() || self.mock_playback() || self.dj_airing() || self.dlna_casting() {
             return Task::none();
         }
+        if self.radio_active() {
+            return Task::none(); // nothing follows a station; the queue rests
+        }
         if self.mix.owns_next() {
             // The second deck brings the next song in; mpv must not advance by itself.
             return Task::perform(

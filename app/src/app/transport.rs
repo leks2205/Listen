@@ -483,6 +483,32 @@ mod tests {
         assert!(s.radio.active.is_some() && s.playback.playing);
     }
 
+    /// The station has played for this long.
+    fn station_at(s: &mut Listen, at: Duration) {
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Position(at))));
+    }
+
+    #[test]
+    fn a_station_plays_longer_than_the_song_resting_under_it() {
+        let mut s = live();
+        play_station(&mut s);
+        let song = s.queue.current().unwrap().song.duration;
+        station_at(&mut s, song + Duration::from_secs(5));
+        assert_eq!(s.effective_volume(), f32::from(s.playback.volume));
+        s.fader.last_sent = Some(s.effective_volume());
+        s.config.settings.playback.levelling = listen_core::settings::Levelling::Off;
+        assert!(!s.fade_active(), "nothing fades");
+    }
+
+    #[test]
+    fn a_station_started_while_a_song_is_paused_is_heard() {
+        let mut s = live();
+        faded_out(&mut s);
+        play_station(&mut s);
+        station_at(&mut s, Duration::from_secs(20));
+        assert_eq!(s.effective_volume(), f32::from(s.playback.volume));
+    }
+
     #[test]
     fn play_after_a_station_goes_back_to_the_queue() {
         for failed in [false, true] {

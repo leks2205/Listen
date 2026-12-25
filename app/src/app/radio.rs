@@ -515,7 +515,15 @@ impl Listen {
         if self.mock_playback() {
             return cancel;
         }
-        Task::batch([cancel, self.player_task(move |p| async move { p.play(&track, None).await })])
+        // A song that was paused with a fade must not leave the station silent.
+        self.reset_pause_fade();
+        let volume = self.effective_volume();
+        self.fader.last_sent = Some(volume);
+        let play = self.player_task(move |p| async move {
+            p.set_volume(volume).await?;
+            p.play(&track, None).await
+        });
+        Task::batch([cancel, play])
     }
 
     pub(super) fn radio_stop(&mut self) -> Task<Message> {

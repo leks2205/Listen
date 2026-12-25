@@ -78,6 +78,11 @@ impl Listen {
         self.fader.duck_target < 0.0
     }
 
+    /// How long the thing playing here is. A radio station has no end: the queue's song only rests under it.
+    fn track_length(&self) -> Duration {
+        if self.radio_active() { Duration::ZERO } else { self.duration() }
+    }
+
     /// The playback position now, extrapolated since mpv's last report. Not at position 0:
     /// after a gapless switch mpv holds 0 until the previous song's buffer has played.
     pub(super) fn est_position(&self) -> Duration {
@@ -89,7 +94,7 @@ impl Listen {
         {
             pos += at.elapsed().min(Duration::from_millis(150));
         }
-        let total = self.duration();
+        let total = self.track_length();
         if total > Duration::ZERO { pos.min(total) } else { pos }
     }
 
@@ -104,7 +109,7 @@ impl Listen {
         let mixed_in = self.mix.entered_uid == Some(current.uid);
         let mixed_out = self.mix.owns_next();
         let pos = self.est_position().as_secs_f32();
-        let total = self.duration().as_secs_f32();
+        let total = self.track_length().as_secs_f32();
         // Very short tracks fade over at most a third of their length.
         let fade = if total > 0.0 { fade.min(total / 3.0) } else { fade };
         let fade_in = if mixed_in { 1.0 } else { (pos / fade).min(1.0) };
@@ -149,7 +154,7 @@ impl Listen {
         let fade = self.track_fade_secs();
         if fade > 0.0 && self.playback.playing && self.queue.current().is_some() {
             let pos = self.est_position().as_secs_f32();
-            let total = self.duration().as_secs_f32();
+            let total = self.track_length().as_secs_f32();
             if pos < fade + 0.3 || (total > 0.0 && total - pos < fade + 0.6) {
                 return true;
             }
