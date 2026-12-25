@@ -39,7 +39,11 @@ use tokio::sync::Mutex;
 use ytmapi_rs::YtMusic;
 use ytmapi_rs::common::{AlbumID, ArtistChannelID, Explicit, LikeStatus, Thumbnail, VideoID, YoutubeID};
 use ytmapi_rs::parse::{GetAlbum, ParsedSongAlbum, ParsedSongArtist};
-use ytmapi_rs::query::GetAlbumQuery;
+use ytmapi_rs::query::search::{AlbumsFilter, ArtistsFilter, FilteredSearch, PlaylistsFilter, SongsFilter};
+use ytmapi_rs::query::{
+    AddHistoryItemQuery, GetAlbumQuery, GetArtistQuery, GetHistoryQuery, GetLyricsIDQuery, GetLyricsQuery,
+    GetSongTrackingUrlQuery, GetWatchPlaylistQuery, Query, RateSongQuery, SearchQuery,
+};
 
 /// Library > Albums.
 const LIBRARY_ALBUMS: &str = "FEmusic_liked_albums";
@@ -66,35 +70,6 @@ struct Cached<T> {
 struct CachedSongs {
     at: Instant,
     list: std::sync::Arc<clientside::SongList>,
-}
-
-/// Runs a ytmapi-rs call: `yt!(self, yt => yt.get_album(id).await)` →
-/// `Result<_, SourceError>`. Typed queries only: raw JSON goes through `YouTubeMusic::raw_json`,
-/// because `raw_json_query` hands back YouTube's signed-out page as a success.
-macro_rules! yt {
-    ($self:ident, $yt:ident => $call:expr) => {{
-        let $yt = &$self.yt;
-        token::GUEST.scope($self.guest, async { $call }).await.map_err(source_err)
-    }};
-}
-
-/// Like [`yt!`] for read-only calls, retried twice: YouTube occasionally
-/// breaks off a response or answers with a different page layout.
-macro_rules! yt_retry {
-    ($self:ident, $yt:ident => $call:expr) => {{
-        let mut attempt = 0;
-        loop {
-            let $yt = &$self.yt;
-            match token::GUEST.scope($self.guest, async { $call }).await.map_err(source_err) {
-                Err(e) if attempt < 2 && !matches!(e, SourceError::Auth(_)) => {
-                    attempt += 1;
-                    tracing::debug!("retrying after: {e}");
-                    tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
-                }
-                other => break other,
-            }
-        }
-    }};
 }
 
 /// One entry of a playlist as YouTube Music edits it: the song and the id of
@@ -127,6 +102,9 @@ pub struct YouTubeMusic {
     /// related artists all come from the same response. It also holds `subscribed` (the
     /// user's state), so subscribing and unsubscribing forget it.
     artist_page: std::sync::Mutex<Option<(String, std::time::Instant, std::sync::Arc<artist::ArtistData>)>>,
+    /// The answers of a unit test, which never reaches YouTube.
+    #[cfg(test)]
+    fake: std::sync::Mutex<std::collections::VecDeque<Result<String>>>,
     /// `StreamQuality` as a `u8` (see `to_u8`).
     quality: std::sync::atomic::AtomicU8,
 }
@@ -211,9 +189,17 @@ fn fill_years(albums: &mut [Album], library: &[Album]) {
 }
 
 /// Whether a raw InnerTube answer counts as signed in: every page a guest gets has the sign-in
-/// button, and no page an account gets has it.
+/// button, and no page an account gets has it. What has no page (a like, an edit) is refused with
+/// error 401 instead.
 fn signed_in_answer(guest: bool, text: &str) -> bool {
-    guest || !token::signed_out_page(text)
+    guest || !(token::signed_out_page(text) || unauthenticated(text))
+}
+
+/// InnerTube's error 401 (a short JSON object; no page is parsed for this).
+fn unauthenticated(text: &str) -> bool {
+    text.len() < 8192
+        && serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|json| json.pointer("/error/code").and_then(serde_json::Value::as_u64) == Some(401))
 }
 
 /// Every song of Liked Music is a favourite, whether or not its row has a like button: the heart,
@@ -350,6 +336,8 @@ impl YouTubeMusic {
             playlist_partial: Mutex::default(),
             playlist_items: std::sync::Mutex::default(),
             artist_page: std::sync::Mutex::default(),
+            #[cfg(test)]
+            fake: std::sync::Mutex::default(),
             guest,
         })
     }
@@ -632,8 +620,8 @@ impl YouTubeMusic {
         Ok(items)
     }
 
-    /// An album page and whether the album is saved to the library, from one answer. Retried like
-    /// [`yt_retry!`].
+    /// An album page and whether the album is saved to the library, from one answer. Asked again (twice)
+    /// also when the page can't be read: YouTube sometimes answers with a different layout.
     async fn album_page(&self, id: &str) -> Result<(GetAlbum, bool)> {
         let query = GetAlbumQuery::new(AlbumID::from_raw(id.to_string()));
         let mut attempt = 0;
@@ -671,8 +659,8 @@ impl YouTubeMusic {
         }
         let page = load_artist(
             || async {
-                yt!(self, yt => yt.get_artist(&ArtistChannelID::from_raw(id.to_string())).await)
-                    .map(|a| artist::ArtistData::from(&a))
+                let page = self.query(&GetArtistQuery::new(ArtistChannelID::from_raw(id.to_string()))).await;
+                page.map(|a| artist::ArtistData::from(&a))
             },
             || async { artist::parse(&self.raw_browse(id).await?).map_err(SourceError::Other) },
         )
@@ -718,7 +706,7 @@ impl YouTubeMusic {
         if self.guest {
             return Ok(vec![]);
         }
-        let history = yt!(self, yt => yt.get_history().await)?;
+        let history = self.query(&GetHistoryQuery).await?;
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for item in history.iter().flat_map(|p| &p.items) {
@@ -785,7 +773,7 @@ impl MusicSource for YouTubeMusic {
 
     async fn ping(&self) -> Result<()> {
         if self.guest {
-            return yt!(self, yt => yt.search_songs("music").await).map(|_| ());
+            return self.query(&SearchQuery::<FilteredSearch<SongsFilter>>::from("music")).await.map(|_| ());
         }
         let q = home::BrowseQuery { browse_id: Some(LIBRARY_PLAYLISTS.to_string()), continuation: None };
         // Through raw_json: stale cookies get a 2xx answer too, YouTube's signed-out page.
@@ -1087,8 +1075,8 @@ impl MusicSource for YouTubeMusic {
             Ok(_) => tracing::debug!("song radio for {} was empty; using the watch playlist", song.id),
             Err(e) => tracing::debug!("song radio for {}: {e}; using the watch playlist", song.id),
         }
-        let radio =
-            yt!(self, yt => yt.get_watch_playlist_from_video_id(VideoID::from_raw(song.id.clone())).await)?;
+        let seed = VideoID::from_raw(song.id.clone());
+        let radio = self.query(&GetWatchPlaylistQuery::new_from_video_id(seed)).await?;
         Ok(radio
             .iter()
             .filter(|t| t.video_id.get_raw() != song.id)
@@ -1109,11 +1097,15 @@ impl MusicSource for YouTubeMusic {
     }
 
     async fn search(&self, text: &str, limit: usize) -> Result<SearchResults> {
+        let songs = SearchQuery::<FilteredSearch<SongsFilter>>::from(text);
+        let albums = SearchQuery::<FilteredSearch<AlbumsFilter>>::from(text);
+        let artists = SearchQuery::<FilteredSearch<ArtistsFilter>>::from(text);
+        let playlists = SearchQuery::<FilteredSearch<PlaylistsFilter>>::from(text);
         let (songs, albums, artists, playlists) = tokio::join!(
-            async { yt!(self, yt => yt.search_songs(text).await) },
-            async { yt!(self, yt => yt.search_albums(text).await) },
-            async { yt!(self, yt => yt.search_artists(text).await) },
-            async { yt!(self, yt => yt.search_playlists(text).await) },
+            self.query(&songs),
+            self.query(&albums),
+            self.query(&artists),
+            self.query(&playlists),
         );
         let songs = songs?;
         Ok(SearchResults {
@@ -1488,7 +1480,7 @@ impl MusicSource for YouTubeMusic {
         self.forget_playlist(LIKED_PLAYLIST).await;
         *self.songs.lock().await = None;
         for id in song_ids {
-            yt!(self, yt => yt.rate_song(VideoID::from_raw(id.clone()), status.clone()).await)?;
+            self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
         }
         Ok(())
     }
@@ -1502,7 +1494,7 @@ impl MusicSource for YouTubeMusic {
         self.forget_playlist(LIKED_PLAYLIST).await;
         *self.songs.lock().await = None;
         for id in song_ids {
-            yt!(self, yt => yt.rate_song(VideoID::from_raw(id.clone()), status.clone()).await)?;
+            self.query(&RateSongQuery::new(VideoID::from_raw(id.clone()), status.clone())).await?;
         }
         Ok(())
     }
@@ -1517,13 +1509,12 @@ impl MusicSource for YouTubeMusic {
             ItemKind::Song => self.set_favorite(ids, favorite).await,
             ItemKind::Album => {
                 for id in ids {
-                    let album = yt_retry!(self, yt => yt.get_album(AlbumID::from_raw(id.clone())).await)?;
+                    let (album, _) = self.album_page(id).await?;
                     let playlist = album
                         .audio_playlist_id
                         .as_ref()
                         .ok_or_else(|| SourceError::Other("this album has no library playlist".into()))?;
-                    let query = favorites::album_library(playlist.get_raw(), favorite);
-                    yt!(self, yt => yt.query::<ytmapi_rs::query::RatePlaylistQuery>(query).await)?;
+                    self.query(&favorites::album_library(playlist.get_raw(), favorite)).await?;
                 }
                 *self.albums.lock().await = None;
                 Ok(())
@@ -1532,12 +1523,10 @@ impl MusicSource for YouTubeMusic {
                 let sent: Result<()> = async {
                     if favorite {
                         for id in ids {
-                            let query = favorites::subscribe(id);
-                            yt!(self, yt => yt.query::<ytmapi_rs::query::SubscribeArtistQuery>(query).await)?;
+                            self.query(&favorites::subscribe(id)).await?;
                         }
                     } else {
-                        let query = favorites::unsubscribe(ids);
-                        yt!(self, yt => yt.query::<ytmapi_rs::query::UnsubscribeArtistsQuery>(query).await)?;
+                        self.query(&favorites::unsubscribe(ids)).await?;
                     }
                     Ok(())
                 }
@@ -1569,8 +1558,9 @@ impl MusicSource for YouTubeMusic {
     async fn scrobble(&self, song: &Song, event: ScrobbleEvent) -> Result<()> {
         // Report plays so YouTube Music history and recommendations stay current.
         if event == ScrobbleEvent::NowPlaying && !self.guest {
-            let url = yt!(self, yt => yt.get_song_tracking_url(VideoID::from_raw(song.id.clone())).await)?;
-            yt!(self, yt => yt.add_history_item(url.clone()).await)?;
+            let id = VideoID::from_raw(song.id.clone());
+            let url = self.query(&GetSongTrackingUrlQuery::new(id).map_err(source_err)?).await?;
+            self.query(&AddHistoryItemQuery::new(url)).await?;
         }
         Ok(())
     }
@@ -1664,10 +1654,9 @@ impl MusicSource for YouTubeMusic {
     }
 
     async fn lyrics(&self, song: &Song) -> Result<Option<Lyrics>> {
-        let Ok(id) = yt!(self, yt => yt.get_lyrics_id(VideoID::from_raw(song.id.clone())).await) else {
-            return Ok(None);
-        };
-        let Ok(l) = yt!(self, yt => yt.get_lyrics(id.clone()).await) else { return Ok(None) };
+        let query = GetLyricsIDQuery::new(VideoID::from_raw(song.id.clone()));
+        let Ok(id) = self.query(&query).await else { return Ok(None) };
+        let Ok(l) = self.query(&GetLyricsQuery::new(id)).await else { return Ok(None) };
         Ok(Some(Lyrics {
             provider: l.source.clone(),
             synced: false,
@@ -1719,17 +1708,37 @@ impl YouTubeMusic {
         Ok(shelves)
     }
 
-    /// Raw InnerTube JSON. YouTube answers *signed out* once it has rotated the session cookie in
-    /// the browser: the cookies are then read again and the request repeated, because the page
-    /// itself parses into an empty library rather than an error.
-    async fn raw_json<Q>(&self, q: &Q) -> Result<String>
-    where
-        Q: ytmapi_rs::query::Query<token::CookieToken>,
-    {
-        let mut retries = 0;
+    /// Raw InnerTube JSON for reading: asked again when YouTube breaks off a response.
+    async fn raw_json<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<String> {
+        self.send(q, 2).await
+    }
+
+    /// Runs a ytmapi-rs query and parses its answer.
+    async fn query<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<Q::Output> {
+        let text = self.send(q, 0).await?;
+        token::GUEST
+            .sync_scope(self.guest, || ytmapi_rs::process_json::<Q, token::CookieToken>(text, q))
+            .map_err(source_err)
+    }
+
+    /// One request to YouTube Music (a unit test answers it).
+    async fn ask<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<String> {
+        #[cfg(test)]
+        if let Some(answer) = self.fake.lock().unwrap().pop_front() {
+            return answer;
+        }
+        self.yt.raw_json_query::<Q>(q).await.map_err(source_err)
+    }
+
+    /// Every request goes through here. YouTube answers *signed out* once it has rotated the session
+    /// cookie in the browser: the cookies are then read again and the request repeated once, because the
+    /// page itself parses into an empty library rather than an error, and a like would be lost.
+    /// `retries`: how often a request that failed on the way is repeated.
+    async fn send<Q: Query<token::CookieToken>>(&self, q: &Q, retries: u64) -> Result<String> {
+        let mut failed = 0;
         let mut refreshed = false;
         loop {
-            match self.yt.raw_json_query::<Q>(q).await.map_err(source_err) {
+            match self.ask(q).await {
                 Ok(text) if signed_in_answer(self.guest, &text) => {
                     if let Some(session) = &self.session {
                         session.clear_stale();
@@ -1752,10 +1761,10 @@ impl YouTubeMusic {
                     refreshed = true;
                 }
                 Err(SourceError::Auth(e)) => return Err(SourceError::Auth(e)),
-                Err(e) if retries < 2 => {
-                    retries += 1;
+                Err(e) if failed < retries => {
+                    failed += 1;
                     tracing::debug!("retrying after: {e}");
-                    tokio::time::sleep(Duration::from_millis(400 * retries)).await;
+                    tokio::time::sleep(Duration::from_millis(400 * failed)).await;
                 }
                 Err(e) => return Err(e),
             }
@@ -2039,6 +2048,50 @@ mod tests {
         // ping and every other raw request share raw_json, the one place that checks the answer.
         let code = include_str!("lib.rs").split_once("\nmod tests {").expect("lib.rs has tests").0;
         assert_eq!(code.matches(".raw_json_query::<").count(), 1, "raw JSON goes through raw_json");
+    }
+
+    const SIGNED_OUT: &str =
+        r#"{"error":{"code":401,"message":"Request is missing required authentication credential"}}"#;
+
+    /// An account whose cookies can be read again (`reads` counts it), with these answers to come.
+    fn account(answers: &[&str]) -> (YouTubeMusic, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let token = token::CookieToken::offline_browser("SAPISID=old", {
+            let reads = reads.clone();
+            move || {
+                reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok("SAPISID=new".to_string())
+            }
+        });
+        let yt = YouTubeMusic::with_token(ServerId("yt".into()), token.unwrap(), false).unwrap();
+        yt.fake.lock().unwrap().extend(answers.iter().map(|a| Ok(a.to_string())));
+        (yt, reads)
+    }
+
+    /// The answer to a change of what is followed or saved.
+    const DONE: &str = r#"{"actions":[{"addToToastAction":{"item":{"notificationTextRenderer":
+        {"successResponseText":{"runs":[{"text":"Done"}]}}}}}]}"#;
+
+    fn left(yt: &YouTubeMusic) -> usize {
+        yt.fake.lock().unwrap().len()
+    }
+
+    #[tokio::test]
+    async fn a_like_refused_as_signed_out_is_repeated_with_new_cookies() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (yt, reads) = account(&[SIGNED_OUT, "{}"]);
+        yt.set_favorite(&["vidA".into()], true).await.unwrap();
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // The signed-out page (what reading gets) counts the same.
+        let page = r#"{"contents":{"messageRenderer":{"button":{"signInEndpoint":{}}}}}"#;
+        let (yt, reads) = account(&[page, DONE]);
+        yt.set_favorite_items(ItemKind::Artist, &["UC1".into()], true).await.unwrap();
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // Still signed out with the new cookies: a sign-in error, not asked a third time.
+        let (yt, reads) = account(&[SIGNED_OUT, SIGNED_OUT, "{}"]);
+        let refused = yt.set_favorite(&["vidA".into()], true).await;
+        assert!(matches!(refused, Err(SourceError::Auth(_))), "{refused:?}");
+        assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
     }
 
     #[tokio::test]

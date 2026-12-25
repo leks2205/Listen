@@ -291,6 +291,16 @@ impl CookieToken {
         Ok(Self { client_version: fallback_version(), session, page_id: None })
     }
 
+    /// As [`CookieToken::offline`], with cookies that `reader` can read again.
+    #[cfg(test)]
+    pub(crate) fn offline_browser(
+        cookies: &str,
+        reader: impl Fn() -> Result<String, String> + Send + Sync + 'static,
+    ) -> Result<Self, String> {
+        let session = Session::with_reader(cookies, Some(Arc::new(reader)))?;
+        Ok(Self { client_version: fallback_version(), session, page_id: None })
+    }
+
     /// The cookies in use, to ask for them to be read again (see [`Session::mark_stale`]).
     pub fn session(&self) -> Session {
         self.session.clone()
