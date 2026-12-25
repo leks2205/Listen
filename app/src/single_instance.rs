@@ -379,36 +379,39 @@ pub fn subscription() -> Subscription<Message> {
     Subscription::run(worker)
 }
 
+#[cfg(unix)]
+type AsyncListener = tokio::net::UnixListener;
+#[cfg(windows)]
+type AsyncListener = tokio::net::TcpListener;
+
+/// Answers the launches that hand something over; `leaving`: hears that this Listen is on its way out.
+async fn serve(listener: AsyncListener, leaving: fn() -> bool, mut out: mpsc::Sender<Message>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    while let Ok((mut stream, _)) = listener.accept().await {
+        let mut buf = vec![0u8; 512];
+        let read = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await;
+        let Ok(Ok(n)) = read else { continue };
+        if leaving() {
+            continue; // no answer: that launch waits for the end and starts
+        }
+        let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+        if let Some(f) = text.lines().next().and_then(Forward::decode) {
+            let _ = tokio::time::timeout(Duration::from_millis(500), stream.write_all(b"ok\n")).await;
+            let _ = out.send(Message::SingleInstance(f)).await;
+        }
+    }
+}
+
 fn worker() -> impl Stream<Item = Message> {
-    iced::stream::channel(8, async move |mut out: mpsc::Sender<Message>| {
+    iced::stream::channel(8, async move |out: mpsc::Sender<Message>| {
         // The lock itself stays in `LISTENER` for the life of the process: dropped with this
         // subscription it would be released while a stalled shutdown keeps the process alive.
         let clone =
             LISTENER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.listener.try_clone());
         if let Some(Ok(clone)) = clone
-            && let Ok(listener) = {
-                #[cfg(unix)]
-                {
-                    tokio::net::UnixListener::from_std(clone)
-                }
-                #[cfg(windows)]
-                {
-                    tokio::net::TcpListener::from_std(clone)
-                }
-            }
+            && let Ok(listener) = AsyncListener::from_std(clone)
         {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                use tokio::io::AsyncReadExt;
-                let mut buf = vec![0u8; 512];
-                let read = tokio::time::timeout(Duration::from_millis(500), stream.read(&mut buf)).await;
-                let Ok(Ok(n)) = read else { continue };
-                let text = String::from_utf8_lossy(&buf[..n]).into_owned();
-                if let Some(f) = text.lines().next().and_then(Forward::decode) {
-                    use tokio::io::AsyncWriteExt;
-                    let _ = tokio::time::timeout(Duration::from_millis(500), stream.write_all(b"ok\n")).await;
-                    let _ = out.send(Message::SingleInstance(f)).await;
-                }
-            }
+            serve(listener, crate::shutdown::leaving, out).await;
         }
         std::future::pending::<()>().await;
     })
@@ -417,6 +420,7 @@ fn worker() -> impl Stream<Item = Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use iced::futures::StreamExt;
 
     #[cfg(unix)]
     #[test]
@@ -502,6 +506,32 @@ mod tests {
         assert!(matches!(second, Instance::Stuck { pid: None }));
         drop(first);
         assert!(matches!(acquire(&dir, &Forward::Show).unwrap(), Instance::Primary(_)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Quitting takes a moment: a launch in that time waits for the end and starts, instead of handing
+    /// over to a Listen that is about to be gone.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_listen_that_leaves_takes_nothing_over() {
+        let dir = temp_dir("leaving");
+        let Instance::Primary(first) = acquire(&dir, &Forward::Show).unwrap() else {
+            panic!("first is primary")
+        };
+        for leaving in [false, true] {
+            let listener = AsyncListener::from_std(first.listener.try_clone().unwrap()).unwrap();
+            let (out, mut got) = mpsc::channel(8);
+            let running = tokio::spawn(serve(listener, if leaving { || true } else { || false }, out));
+            let (d, started) = (dir.clone(), Instant::now());
+            let second = tokio::task::spawn_blocking(move || acquire(&d, &Forward::Show).unwrap());
+            let second = second.await.unwrap();
+            assert_eq!(matches!(second, Instance::Stuck { .. }), leaving, "{second:?}");
+            let heard =
+                tokio::time::timeout(Duration::from_millis(if leaving { 100 } else { 5000 }), got.next());
+            assert_eq!(heard.await.is_ok(), !leaving);
+            assert!(started.elapsed() < ACK_TIMEOUT, "it learns at once");
+            running.abort();
+            let _ = running.await;
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

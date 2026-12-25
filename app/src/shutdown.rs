@@ -21,6 +21,11 @@ pub enum Leave {
 
 static ARMED: AtomicBool = AtomicBool::new(false);
 
+/// Whether this process is on its way out.
+pub fn leaving() -> bool {
+    ARMED.load(Ordering::SeqCst)
+}
+
 /// Ends the process after `after` unless it has left by then. Only the first call counts.
 pub fn watchdog(after: Duration, how: Leave, why: &'static str) {
     if ARMED.swap(true, Ordering::SeqCst) {
