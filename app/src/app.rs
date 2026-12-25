@@ -1475,6 +1475,7 @@ impl Listen {
             self.main_window = None;
             close = window::close(id);
         }
+        self.win.forget_reported();
         let (id, open) = window::open(self.main_window_settings());
         self.main_window = Some(id);
         let at = self.win_open_state();

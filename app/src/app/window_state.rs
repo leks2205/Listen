@@ -118,6 +118,14 @@ pub(super) fn opened(id: window::Id, open: Restored) -> Task<Message> {
     ])
 }
 
+impl WinTrack {
+    /// A new window follows: what the last one reported (minimised on Windows: -32000) says nothing about it.
+    pub(super) fn forget_reported(&mut self) {
+        self.last_size = None;
+        self.last_pos = None;
+    }
+}
+
 impl Listen {
     /// Reads the saved window state at start (not for demos, tests and
     /// explicit `--size`) and applies it to the first window.
@@ -366,6 +374,33 @@ mod tests {
         }
         assert_eq!(s.win_open_state(), open);
         assert_eq!(s.window_size, iced::Size::new(2560.0, 1400.0), "the page keeps its layout");
+    }
+
+    /// Minimised to the tray and shown again: the new window doesn't take over where the old one was then.
+    #[test]
+    fn a_window_reopened_from_the_tray_is_where_it_was() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        let resized = |id| Message::WindowEvent(id, window::Event::Resized(iced::Size::new(1234.0, 777.0)));
+        let moved = |id, x, y| Message::WindowEvent(id, window::Event::Moved(iced::Point::new(x, y)));
+        let probe = || {
+            Message::WindowState(WindowStateMsg::Probe {
+                maximized: false,
+                fullscreen: false,
+                minimized: false,
+            })
+        };
+        let id = s.main_window.expect("main window");
+        for m in [resized(id), moved(id, 50.0, 60.0), probe(), moved(id, -32000.0, -32000.0)] {
+            let _ = s.update(m);
+        }
+        // Hidden before the minimised window was asked for its mode.
+        s.main_window = None;
+        let _ = s.reveal_main_window();
+        let id = s.main_window.expect("a new window");
+        for m in [resized(id), probe()] {
+            let _ = s.update(m);
+        }
+        assert_eq!(s.win_open_state().position, Some((50.0, 60.0)));
     }
 
     #[test]
