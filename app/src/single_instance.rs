@@ -384,6 +384,16 @@ type AsyncListener = tokio::net::UnixListener;
 #[cfg(windows)]
 type AsyncListener = tokio::net::TcpListener;
 
+impl Lock {
+    /// The socket for the runtime. A copy does not take over "don't wait" on Windows, and one that waits
+    /// blocks the runtime.
+    fn listener(&self) -> std::io::Result<AsyncListener> {
+        let copy = self.listener.try_clone()?;
+        copy.set_nonblocking(true)?;
+        AsyncListener::from_std(copy)
+    }
+}
+
 /// Answers the launches that hand something over; `leaving`: hears that this Listen is on its way out.
 async fn serve(listener: AsyncListener, leaving: fn() -> bool, mut out: mpsc::Sender<Message>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -406,11 +416,8 @@ fn worker() -> impl Stream<Item = Message> {
     iced::stream::channel(8, async move |out: mpsc::Sender<Message>| {
         // The lock itself stays in `LISTENER` for the life of the process: dropped with this
         // subscription it would be released while a stalled shutdown keeps the process alive.
-        let clone =
-            LISTENER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.listener.try_clone());
-        if let Some(Ok(clone)) = clone
-            && let Ok(listener) = AsyncListener::from_std(clone)
-        {
+        let listener = LISTENER.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|l| l.listener());
+        if let Some(Ok(listener)) = listener {
             serve(listener, crate::shutdown::leaving, out).await;
         }
         std::future::pending::<()>().await;
@@ -518,7 +525,7 @@ mod tests {
             panic!("first is primary")
         };
         for leaving in [false, true] {
-            let listener = AsyncListener::from_std(first.listener.try_clone().unwrap()).unwrap();
+            let listener = first.listener().unwrap();
             let (out, mut got) = mpsc::channel(8);
             let running = tokio::spawn(serve(listener, if leaving { || true } else { || false }, out));
             let (d, started) = (dir.clone(), Instant::now());
@@ -532,6 +539,28 @@ mod tests {
             running.abort();
             let _ = running.await;
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Windows hands out a copy of the socket that waits: the second look for a launch then held up the
+    /// first one's message and the app's timers for good.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_socket_never_blocks_the_runtime() {
+        let dir = temp_dir("blocking");
+        let Instance::Primary(first) = acquire(&dir, &Forward::Show).unwrap() else {
+            panic!("first is primary")
+        };
+        first.listener.set_nonblocking(false).unwrap();
+        let listener = first.listener().unwrap();
+        // Elsewhere both share the setting.
+        let copy = listener.into_std().unwrap();
+        let (done, accepted) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(copy.accept().map(|_| ()).map_err(|e| e.kind())));
+        assert_eq!(
+            accepted.recv_timeout(Duration::from_secs(5)),
+            Ok(Err(std::io::ErrorKind::WouldBlock)),
+            "waits for a launch"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
