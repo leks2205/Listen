@@ -448,6 +448,15 @@ mod tests {
         assert!(iced_runtime::task::into_stream(play).is_some(), "mpv is told");
     }
 
+    #[test]
+    fn play_after_stop_during_a_dj_break_plays_the_song_shown() {
+        let mut s = live();
+        s.dj.brk = super::super::dj::Break::Airing { clip: "clip.wav".into() };
+        let _ = s.update(Message::Stop);
+        assert!(!s.dj_airing());
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO), "the clip is gone: the song is loaded");
+    }
+
     /// Paused with the fade; it is over.
     fn faded_out(s: &mut Listen) {
         let _ = s.update(Message::TogglePlay);

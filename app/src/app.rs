@@ -3792,6 +3792,9 @@ impl Listen {
                 self.playback.playing = false;
                 let cancel = self.mix_cancel("stopped");
                 self.reset_pause_fade();
+                if self.dj_airing() {
+                    self.restored = Some(Duration::ZERO); // mpv holds the DJ's clip, not the song shown
+                }
                 self.dj_interrupt();
                 if self.is_loading() {
                     self.held = true;
