@@ -62,7 +62,7 @@ impl Listen {
             }
             Message::PreviousAlbum => {
                 // Like Previous: more than 10 s in restarts the song.
-                if self.playback.position > Duration::from_secs(10) {
+                if self.queue.current().is_some() && self.playback.position > Duration::from_secs(10) {
                     return self.update(Message::Seek(0.0));
                 }
                 self.step_skipping(|q| {
@@ -558,6 +558,21 @@ mod tests {
     }
 
     // ---- a queue that ran past its end ----------------------------------------------------
+
+    #[test]
+    fn play_and_previous_in_a_finished_queue_start_the_last_song() {
+        for message in [Message::TogglePlay, Message::Previous, Message::PreviousAlbum] {
+            let mut s = live_on_the_last_song();
+            let last = title(&s);
+            let _ = s.update(Message::Next);
+            assert!(s.queue.current().is_none());
+            let token = s.play_token;
+            let _ = s.update(message);
+            assert_eq!(title(&s), last);
+            assert_ne!(s.play_token, token, "it is started");
+            assert!(s.overlay.toasts.is_empty(), "the queue is not empty");
+        }
+    }
 
     // ---- the server is gone -----------------------------------------------------------------
 

@@ -3707,8 +3707,12 @@ impl Listen {
                     return task;
                 }
                 if self.queue.current().is_none() {
-                    // The queue ran past its end and songs were added since: play goes on with them.
+                    // The queue ran past its end: play goes on with the songs added since, or starts the
+                    // one that played last.
                     if self.queue.peek_next().is_none() {
+                        if self.queue.skip_previous().is_some() {
+                            return self.start_current();
+                        }
                         self.toast_info("The queue is empty.".into());
                         return Task::none();
                     }
@@ -3798,7 +3802,7 @@ impl Listen {
             }
             Message::Previous => {
                 // Like Feishin: restart the song if more than 10s in.
-                if self.playback.position > Duration::from_secs(10) {
+                if self.queue.current().is_some() && self.playback.position > Duration::from_secs(10) {
                     return self.update(Message::Seek(0.0));
                 }
                 self.step_skipping(|q| {

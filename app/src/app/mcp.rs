@@ -546,7 +546,7 @@ impl Listen {
                     "pause" => Some(false),
                     _ => None,
                 };
-                if self.queue.current().is_none() {
+                if self.queue.is_empty() {
                     return Err("The queue is empty.".into());
                 }
                 // Read before the toggle: `TogglePlay` flips `playback.playing` at once.

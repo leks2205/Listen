@@ -529,10 +529,15 @@ impl Queue {
 
     /// User pressed "previous" (the app handles "restart if > 10 s in").
     /// On the first track only repeat-all wraps to the last one; otherwise it
-    /// stays on track 0, like Feishin.
+    /// stays on track 0, like Feishin. After the queue ran past its end it goes back to the song that
+    /// played last.
     pub fn skip_previous(&mut self) -> Option<&QueueItem> {
-        let p = self.position?;
-        self.position = Some(self.previous_position(p));
+        let p = match self.position {
+            Some(p) => self.previous_position(p),
+            None => self.ended_pos()?,
+        };
+        self.position = Some(p);
+        self.ended_after = None;
         self.current()
     }
 
@@ -607,8 +612,12 @@ impl Queue {
         }
     }
 
-    /// Alt+Previous: jumps to the previous album.
+    /// Alt+Previous: jumps to the previous album. After the queue ran past its end it behaves like
+    /// `skip_previous`.
     pub fn skip_previous_album(&mut self) -> Option<&QueueItem> {
+        if self.position.is_none() {
+            return self.skip_previous();
+        }
         self.position = self.prev_album_index().or(self.position);
         self.current()
     }
@@ -1166,6 +1175,21 @@ mod tests {
         )
         .unwrap();
         assert!(!item.ai);
+    }
+
+    #[test]
+    fn previous_in_a_finished_queue_is_the_song_that_played_last() {
+        for album in [false, true] {
+            let mut q = Queue::default();
+            q.set(vec![song("a"), song("b")], 1);
+            assert!(q.skip_next().is_none(), "ran past the end");
+            let back = if album { q.skip_previous_album() } else { q.skip_previous() };
+            assert_eq!(back.map(|i| i.song.id.clone()).as_deref(), Some("b"));
+            assert_eq!(q.upcoming(), 0);
+            // From there on it is an ordinary queue again.
+            assert_eq!(q.skip_previous().map(|i| i.song.id.clone()).as_deref(), Some("a"));
+        }
+        assert!(Queue::default().skip_previous().is_none());
     }
 
     fn song(id: &str) -> Song {
