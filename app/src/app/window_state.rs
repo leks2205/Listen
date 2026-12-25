@@ -2,7 +2,9 @@
 //! the sleep inhibitor.
 
 use super::*;
-use listen_core::settings::{Rect, Restored, WindowState};
+#[cfg(any(not(windows), test))]
+use listen_core::settings::Rect;
+use listen_core::settings::{Restored, WindowState};
 
 /// Messages of the window-state tracking.
 #[derive(Debug, Clone)]
@@ -50,6 +52,7 @@ pub fn is_wayland() -> bool {
 }
 
 /// `xrandr --listmonitors` lines such as ` 0: +*DP-1 2560/597x1440/336+1920+0  DP-1`.
+#[cfg(any(not(windows), test))]
 pub fn parse_monitors(output: &str) -> Vec<Rect> {
     output
         .lines()
@@ -64,7 +67,8 @@ pub fn parse_monitors(output: &str) -> Vec<Rect> {
         .collect()
 }
 
-/// The displays (X11 only; elsewhere nothing is placed anyway).
+/// The displays (X11; Wayland places nothing, Windows has `displays_win`).
+#[cfg(not(windows))]
 fn displays() -> Vec<Rect> {
     std::process::Command::new("xrandr")
         .arg("--listmonitors")
@@ -91,6 +95,29 @@ pub fn format_title(
     format!("{paused}({} / {}) {title}{artist} — Listen{suffix}", position.0, position.1)
 }
 
+/// What a new main window is asked once it is open. On Windows it is also put exactly where it belongs: it
+/// can first appear on another monitor than the primary one, whose scale then turned the position into another.
+pub(super) fn opened(id: window::Id, open: Restored) -> Task<Message> {
+    #[cfg(windows)]
+    let place = match open.position {
+        Some((x, y)) if !open.maximized && !open.fullscreen => window::scale_factor(id).then(move |scale| {
+            let to = crate::displays_win::primary_scale() / scale;
+            window::move_to(id, iced::Point::new(x * to, y * to))
+        }),
+        _ => Task::none(),
+    };
+    #[cfg(not(windows))]
+    let place = {
+        let _ = open;
+        Task::none()
+    };
+    Task::batch([
+        window::scale_factor(id).map(Message::ScaleFactor),
+        window::size(id).map(Message::WindowResized),
+        place,
+    ])
+}
+
 impl Listen {
     /// Reads the saved window state at start (not for demos, tests and
     /// explicit `--size`) and applies it to the first window.
@@ -99,10 +126,15 @@ impl Listen {
             return;
         }
         let Some(saved) = self.config.settings.window.state else { return };
-        let wayland = is_wayland();
-        // Displays also for a never-placed window: restore fits its size to one.
-        let displays = if wayland { Vec::new() } else { displays() };
-        let restored = saved.restore(&displays, MIN_SIZE, !wayland);
+        #[cfg(windows)]
+        let restored = crate::displays_win::restore(&saved, &crate::displays_win::monitors(), MIN_SIZE);
+        #[cfg(not(windows))]
+        let restored = {
+            let wayland = is_wayland();
+            // Displays also for a never-placed window: restore fits its size to one.
+            let displays = if wayland { Vec::new() } else { displays() };
+            saved.restore(&displays, MIN_SIZE, !wayland)
+        };
         self.window_size = iced::Size::new(restored.size.0, restored.size.1);
         self.win.normal_size = Some(self.window_size);
         self.win.normal_pos = restored.position.map(|(x, y)| iced::Point::new(x, y));
@@ -163,7 +195,13 @@ impl Listen {
                 self.win.fullscreen = fullscreen;
                 if !maximized && !fullscreen {
                     self.win.normal_size = self.win.last_size.or(self.win.normal_size);
-                    self.win.normal_pos = self.win.last_pos.or(self.win.normal_pos);
+                    // Windows: in the primary monitor's logical pixels (`displays_win`).
+                    #[cfg(windows)]
+                    let scale = self.scale_factor / crate::displays_win::primary_scale();
+                    #[cfg(not(windows))]
+                    let scale = 1.0;
+                    let at = self.win.last_pos.map(|p| iced::Point::new(p.x * scale, p.y * scale));
+                    self.win.normal_pos = at.or(self.win.normal_pos);
                 }
             }
             WindowStateMsg::Flush(generation) => {

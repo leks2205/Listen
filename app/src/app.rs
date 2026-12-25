@@ -1389,12 +1389,8 @@ impl Listen {
             let (id, open_main) = window::open(state.main_window_settings());
             state.main_window = Some(id);
             main_id = Some(id);
-            tasks.push(open_main.then(|id| {
-                Task::batch([
-                    window::scale_factor(id).map(Message::ScaleFactor),
-                    window::size(id).map(Message::WindowResized),
-                ])
-            }));
+            let at = state.win_open_state();
+            tasks.push(open_main.then(move |id| window_state::opened(id, at)));
         }
         if let Some((url, user)) = &args.login {
             state.login.url = url.clone();
@@ -1481,15 +1477,8 @@ impl Listen {
         }
         let (id, open) = window::open(self.main_window_settings());
         self.main_window = Some(id);
-        Task::batch([
-            close,
-            open.then(|id| {
-                Task::batch([
-                    window::scale_factor(id).map(Message::ScaleFactor),
-                    window::size(id).map(Message::WindowResized),
-                ])
-            }),
-        ])
+        let at = self.win_open_state();
+        Task::batch([close, open.then(move |id| window_state::opened(id, at))])
     }
 
     pub fn theme(&self) -> Theme {
