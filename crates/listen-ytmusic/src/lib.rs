@@ -153,7 +153,7 @@ pub struct YouTubeMusic {
 
 /// Reads an artist page with ytmapi-rs; when that fails (typically a page with
 /// a visual header instead of the immersive one) the raw response is read once
-/// with Listen's own parser. Auth errors are not retried through the fallback.
+/// with Listen's own parser. Only after [`worth_another_try`].
 async fn load_artist<F1, Fut1, F2, Fut2>(primary: F1, fallback: F2) -> Result<artist::ArtistData>
 where
     F1: FnOnce() -> Fut1,
@@ -162,12 +162,18 @@ where
     Fut2: std::future::Future<Output = Result<artist::ArtistData>>,
 {
     match primary().await {
-        Err(e) if !matches!(e, SourceError::Auth(_)) => {
+        Err(e) if worth_another_try(&e) => {
             tracing::debug!("artist page: {e}; reading the raw response");
             fallback().await
         }
         other => other,
     }
+}
+
+/// Whether another request can still give a page that failed with `e`: not without a sign-in, and a request
+/// that failed on the way was repeated by [`YouTubeMusic::send`] already.
+fn worth_another_try(e: &SourceError) -> bool {
+    !matches!(e, SourceError::Auth(_) | SourceError::Network(_))
 }
 
 /// Whether a request that failed on the way after `waited` is repeated. Not after the full silence: the
@@ -711,7 +717,7 @@ impl YouTubeMusic {
                 })
                 .await;
             match read {
-                Err(e) if attempt < 2 && !matches!(e, SourceError::Auth(_)) => {
+                Err(e) if attempt < 2 && worth_another_try(&e) => {
                     attempt += 1;
                     tracing::debug!("retrying after: {e}");
                     tokio::time::sleep(Duration::from_millis(400 * attempt)).await;
@@ -734,8 +740,9 @@ impl YouTubeMusic {
         }
         let page = load_artist(
             || async {
-                let page = self.query(&GetArtistQuery::new(ArtistChannelID::from_raw(id.to_string()))).await;
-                page.map(|a| artist::ArtistData::from(&a))
+                let query = GetArtistQuery::new(ArtistChannelID::from_raw(id.to_string()));
+                let page = self.parse(self.raw_json(&query).await?, &query)?;
+                Ok(artist::ArtistData::from(&page))
             },
             || async { artist::parse(&self.raw_browse(id).await?).map_err(SourceError::Other) },
         )
@@ -1561,6 +1568,7 @@ impl MusicSource for YouTubeMusic {
                         .collect());
                 }
                 Ok(_) => tracing::warn!("save-to-playlist list was empty (attempt {})", attempt + 1),
+                Err(e) if !worth_another_try(&e) => return Err(e),
                 Err(e) => tracing::warn!("save-to-playlist list: {e} (attempt {})", attempt + 1),
             }
         }
@@ -1849,7 +1857,10 @@ impl YouTubeMusic {
 
     /// Runs a ytmapi-rs query and parses its answer.
     async fn query<Q: Query<token::CookieToken>>(&self, q: &Q) -> Result<Q::Output> {
-        let text = self.send(q, 0).await?;
+        self.parse(self.send(q, 0).await?, q)
+    }
+
+    fn parse<Q: Query<token::CookieToken>>(&self, text: String, q: &Q) -> Result<Q::Output> {
         token::GUEST
             .sync_scope(self.guest, || ytmapi_rs::process_json::<Q, token::CookieToken>(text, q))
             .map_err(source_err)
@@ -2406,6 +2417,29 @@ mod tests {
         yt.fake.lock().unwrap().push_front(lost());
         yt.raw(&library::RawPost::new("next", serde_json::json!({}))).await.unwrap();
         assert_eq!(left(&yt), 0);
+    }
+
+    #[tokio::test]
+    async fn a_lost_connection_is_not_repeated_a_second_time_by_the_page() {
+        // `send` has asked three times when the error arrives.
+        let asked = |yt: &YouTubeMusic| 12 - left(yt);
+        let lost = || {
+            let (yt, _) = account(&[]);
+            let answers = std::iter::repeat_with(|| Err(SourceError::Network("connection reset".into())));
+            yt.fake.lock().unwrap().extend(answers.take(12));
+            yt
+        };
+        let (album, artist, add) = (lost(), lost(), lost());
+        let songs = ["a".to_string()];
+        let (a, b, c) = tokio::join!(
+            album.album_page("MPREb_1"),
+            artist.artist_data("UC1"),
+            add.playlists_for_adding(&songs)
+        );
+        assert!(matches!(a.unwrap_err(), SourceError::Network(_)));
+        assert!(matches!(b.unwrap_err(), SourceError::Network(_)));
+        assert!(matches!(c.unwrap_err(), SourceError::Network(_)));
+        assert_eq!((asked(&album), asked(&artist), asked(&add)), (3, 3, 3));
     }
 
     #[test]

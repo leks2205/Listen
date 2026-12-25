@@ -33,6 +33,10 @@ static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 /// How long YouTube Music may send nothing before a request counts as failed.
 pub(crate) const SILENCE: Duration = Duration::from_secs(30);
 
+/// While a request waits, the connection is asked this often whether it is still there, and has as long to
+/// answer.
+const PING: Duration = Duration::from_secs(10);
+
 /// How long a refresh forced by a signed-out answer waits before it tries again: the browser may
 /// need a moment to store the rotated token, and a locked keyring is not asked on every request.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(2);
@@ -356,16 +360,18 @@ impl CookieToken {
 /// The HTTP client of every request to YouTube Music: ytmapi-rs's own has no time limit at all. The limit
 /// is on silence and not on the whole request: a long answer on a slow connection arrives in full.
 pub(crate) fn client() -> ytmapi_rs::Result<ytmapi_rs::Client> {
-    client_with(SILENCE)
+    Ok(ytmapi_rs::Client::new_from_reqwest_client(limited(SILENCE, PING).build()?))
 }
 
-fn client_with(silence: Duration) -> ytmapi_rs::Result<ytmapi_rs::Client> {
-    let client = reqwest013::Client::builder()
+fn limited(silence: Duration, ping: Duration) -> reqwest013::ClientBuilder {
+    reqwest013::Client::builder()
         .use_rustls_tls()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(silence)
-        .build()?;
-    Ok(ytmapi_rs::Client::new_from_reqwest_client(client))
+        // Only while a request waits. Otherwise the first request after the computer slept waits out the
+        // silence on a connection that is long dead.
+        .http2_keep_alive_interval(ping)
+        .http2_keep_alive_timeout(ping)
 }
 
 /// The web client version from the page (like ytmapi-rs), or ytmusicapi's
@@ -622,9 +628,12 @@ mod tests {
     }
 
     async fn ask(url: &str, silence: Duration) -> ytmapi_rs::Result<String> {
+        post(&ytmapi_rs::Client::new_from_reqwest_client(limited(silence, PING).build()?), url).await
+    }
+
+    async fn post(client: &ytmapi_rs::Client, url: &str) -> ytmapi_rs::Result<String> {
         let headers = [("Accept", Cow::from("*/*"))];
-        let answer = client_with(silence)?.post_json_query(url, headers, &serde_json::json!({}), &()).await?;
-        Ok(answer.text)
+        Ok(client.post_json_query(url, headers, &serde_json::json!({}), &()).await?.text)
     }
 
     #[tokio::test]
@@ -646,5 +655,40 @@ mod tests {
         let url = server(pieces, Duration::from_millis(300)).await;
         // It takes 1.8 s in all.
         assert_eq!(ask(&url, Duration::from_millis(1500)).await.unwrap(), "abcde");
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_died_while_idle_is_given_up_before_the_silence() {
+        // An HTTP/2 server: every connection answers one request with its own number and is dead from then
+        // on, but never closed. This is what the computer sees after it slept.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let mut number = 0;
+            while let Ok((socket, _)) = listener.accept().await {
+                number += 1;
+                tokio::spawn(async move {
+                    let mut connection = h2::server::handshake(socket).await.unwrap();
+                    let (_, mut answer) = connection.accept().await.unwrap().unwrap();
+                    let mut body = answer.send_response(http::Response::new(()), false).unwrap();
+                    body.send_data(format!("connection {number}").into(), true).unwrap();
+                    // The connection has to run for a moment to send it.
+                    let _ = tokio::time::timeout(Duration::from_millis(100), connection.accept()).await;
+                    std::future::pending::<()>().await;
+                    drop(connection);
+                });
+            }
+        });
+        let silence = Duration::from_secs(5);
+        let builder = limited(silence, Duration::from_millis(200)).http2_prior_knowledge();
+        let client = ytmapi_rs::Client::new_from_reqwest_client(builder.build().unwrap());
+        assert_eq!(post(&client, &url).await.unwrap(), "connection 1");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let asked = Instant::now();
+        let error = crate::source_err(post(&client, &url).await.unwrap_err());
+        assert!(matches!(error, listen_source::SourceError::Network(_)));
+        // So a read is repeated, and on a new connection.
+        assert!(asked.elapsed() < silence, "{:?}", asked.elapsed());
+        assert_eq!(post(&client, &url).await.unwrap(), "connection 2");
     }
 }

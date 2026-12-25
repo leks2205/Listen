@@ -148,13 +148,15 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     for attempt in 1..=2 {
+        let asked = std::time::Instant::now();
         match probe().await {
             Ok(v) => return parse_library_size(&v),
             Err(e) => tracing::warn!("library size of {name} (attempt {attempt}): {e}"),
         }
-        if attempt == 1 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if !crate::ask_again(attempt, 2, asked.elapsed()) {
+            break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     (0, false)
 }
