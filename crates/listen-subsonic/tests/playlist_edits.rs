@@ -54,6 +54,14 @@ async fn answer(songs: Songs, line: String) -> String {
 }
 
 async fn fake(songs: &[&str]) -> (Subsonic, Songs) {
+    fake_with(songs, |_| None).await
+}
+
+/// `other` may answer a path in the server's place: status and body.
+async fn fake_with(
+    songs: &[&str],
+    other: impl Fn(&str) -> Option<(&'static str, &'static str)> + Copy + Send + 'static,
+) -> (Subsonic, Songs) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}/", listener.local_addr().unwrap());
     let state: Songs = Arc::new(Mutex::new(songs.iter().map(|s| s.to_string()).collect()));
@@ -66,9 +74,14 @@ async fn fake(songs: &[&str]) -> (Subsonic, Songs) {
                 let mut buf = vec![0u8; 8192];
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&buf[..n]).to_string();
-                let text = answer(songs, head.lines().next().unwrap_or("").to_string()).await;
+                let line = head.lines().next().unwrap_or("").to_string();
+                let path = line.split([' ', '?']).nth(1).unwrap_or("");
+                let (status, text) = match other(path) {
+                    Some((status, text)) => (status, text.to_string()),
+                    None => ("200 OK", answer(songs, line).await),
+                };
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
                 let _ = sock.write_all(resp.as_bytes()).await;
@@ -163,4 +176,80 @@ async fn a_song_whose_file_is_missing_stays_in_the_playlist_when_it_is_sorted() 
     assert_eq!(*list.lock().unwrap(), ["4", "missing 2", "1", "3", "missing 5"]);
     s.set_playlist_order("p", &[1, 2, 0]).await.unwrap();
     assert_eq!(*list.lock().unwrap(), ["1", "missing 2", "3", "4", "missing 5"]);
+}
+
+/// Moves the last of the songs 1, 3, 4 to the top, with "missing 2" hidden, on a server where `other`
+/// answers in Navidrome's place. Whether it worked, and the playlist afterwards.
+async fn move_with(
+    other: impl Fn(&str) -> Option<(&'static str, &'static str)> + Copy + Send + 'static,
+    paused: bool,
+) -> (Result<(usize, usize), SourceError>, Vec<String>) {
+    let (s, list) = fake_with(&["1", "missing 2", "3", "4"], other).await;
+    if paused {
+        // A failed native list turns the native lists off for a minute.
+        let _ = s.artists_query(&Default::default()).await;
+    }
+    let seen = ids(&["1", "3", "4"]);
+    let moved = s.move_playlist_entry("p", PlaylistView::whole(&seen), 2, 0).await;
+    let now = list.lock().unwrap().clone();
+    (moved, now)
+}
+
+#[tokio::test]
+async fn nothing_is_written_when_the_missing_songs_cannot_be_asked_for() {
+    const BUSY: (&str, &str) = ("502 Bad Gateway", "<html>");
+    const CUT: (&str, &str) = ("200 OK", "[{");
+    let before = ids(&["1", "missing 2", "3", "4"]);
+    for paused in [false, true] {
+        let (moved, list) = move_with(|path| path.contains("/api/").then_some(BUSY), paused).await;
+        assert!(matches!(moved, Err(SourceError::Server { code: 502, .. })), "{moved:?}");
+        assert_eq!(list, before);
+        let (moved, list) = move_with(|path| path.ends_with("login").then_some(BUSY), paused).await;
+        assert!(matches!(moved, Err(SourceError::Server { code: 502, .. })), "{moved:?}");
+        assert_eq!(list, before);
+        let (moved, list) = move_with(|path| path.ends_with("ping").then_some(BUSY), paused).await;
+        assert!(moved.is_err());
+        assert_eq!(list, before);
+        // Cut off in the middle.
+        let (moved, list) = move_with(|path| path.ends_with("tracks").then_some(CUT), paused).await;
+        assert!(moved.is_err());
+        assert_eq!(list, before);
+    }
+    // Only a list failed, before or for good: the playlist is asked for all the same.
+    for failed in [BUSY, ("404 Not Found", "<html>")] {
+        let (moved, list) = move_with(move |path| path.ends_with("artist").then_some(failed), true).await;
+        assert_eq!(moved.unwrap(), (2, 0));
+        assert_eq!(list, ids(&["4", "missing 2", "1", "3"]));
+    }
+}
+
+#[tokio::test]
+async fn moving_works_where_a_proxy_blocks_navidromes_own_api() {
+    let refuse = [("403 Forbidden", "<html>"), ("404 Not Found", "<html>"), ("401 Unauthorized", "")];
+    for paused in [false, true] {
+        for answer in refuse {
+            let (moved, _) = move_with(move |path| path.contains("/api/").then_some(answer), paused).await;
+            assert_eq!(moved.unwrap(), (2, 0), "{answer:?} {paused}");
+        }
+        // Every address but the Subsonic API shows the proxy's sign-in page.
+        let page = ("200 OK", "<!DOCTYPE html><html>Sign in</html>");
+        let (moved, _) = move_with(move |path| (!path.contains("/rest/")).then_some(page), paused).await;
+        assert_eq!(moved.unwrap(), (2, 0));
+    }
+}
+
+#[tokio::test]
+async fn a_change_while_the_missing_songs_are_asked_for_is_not_overwritten() {
+    // Just now the file of "missing 2" came back, that of "3" went, or another device removed "1".
+    const NOW: [&str; 3] = [
+        r#"[{"mediaFileId":"1","missing":false},{"mediaFileId":"2","missing":false},{"mediaFileId":"3","missing":false},{"mediaFileId":"4","missing":false}]"#,
+        r#"[{"mediaFileId":"1","missing":false},{"mediaFileId":"3","missing":true},{"mediaFileId":"4","missing":false}]"#,
+        r#"[{"mediaFileId":"3","missing":false},{"mediaFileId":"4","missing":false}]"#,
+    ];
+    for now in NOW {
+        let (moved, list) =
+            move_with(move |path| path.ends_with("tracks").then_some(("200 OK", now)), false).await;
+        assert!(moved.is_err_and(|e| listen_source::is_playlist_changed(&e)));
+        assert_eq!(list, ids(&["1", "missing 2", "3", "4"]));
+    }
 }

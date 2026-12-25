@@ -102,6 +102,8 @@ struct NativeState {
     login: tokio::sync::Mutex<()>,
     /// After a rate-limited login or a failed native list, Subsonic is used until this time.
     pause_until: std::sync::Mutex<Option<std::time::Instant>>,
+    /// The login was refused for coming too often: no other one before this time.
+    limited_until: std::sync::Mutex<Option<std::time::Instant>>,
     genre_ids: std::sync::Mutex<Option<std::collections::HashMap<String, String>>>,
 }
 
@@ -162,6 +164,16 @@ fn redirect_policy() -> reqwest::redirect::Policy {
 /// A request that got no answer, with the reason.
 fn net(e: reqwest::Error) -> SourceError {
     SourceError::Network(listen_source::error_text(&e.without_url()))
+}
+
+/// An answer that is not JSON, or that broke off.
+fn unreadable(e: reqwest::Error) -> SourceError {
+    let e = e.without_url();
+    let json = std::error::Error::source(&e).and_then(|cause| cause.downcast_ref::<serde_json::Error>());
+    match json {
+        Some(json) if !json.is_eof() => SourceError::Parse(e.to_string()),
+        _ => net(e),
+    }
 }
 
 /// Auth query parameters: token + salt, or the hex-encoded password.
@@ -283,7 +295,7 @@ impl Subsonic {
             return Ok(token);
         }
         // ...or was refused for logging in too often.
-        if self.native.paused() {
+        if self.native.limited_until.lock().unwrap().is_some_and(|t| std::time::Instant::now() < t) {
             return Err(SourceError::RateLimited);
         }
         let url = self.base.join("auth/login").map_err(|e| SourceError::Other(e.to_string()))?;
@@ -296,12 +308,18 @@ impl Subsonic {
             .map_err(net)?;
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             self.native.pause_a_minute();
+            *self.native.limited_until.lock().unwrap() = *self.native.pause_until.lock().unwrap();
             return Err(SourceError::RateLimited);
+        }
+        if resp.status().is_server_error() {
+            // A proxy whose server restarts, not a refused login.
+            let code = resp.status().as_u16().into();
+            return Err(SourceError::Server { code, message: "auth/login".into() });
         }
         if !resp.status().is_success() {
             return Err(SourceError::Auth(format!("HTTP {}", resp.status())));
         }
-        let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.without_url().to_string()))?;
+        let body: Value = resp.json().await.map_err(unreadable)?;
         let token = body["token"].as_str().ok_or_else(|| SourceError::Parse("no token".into()))?.to_string();
         *self.native.token.lock().unwrap() = Some(token.clone());
         Ok(token)
@@ -340,8 +358,7 @@ impl Subsonic {
                 .get("x-total-count")
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse::<usize>().ok());
-            let rows: Vec<Value> =
-                resp.json().await.map_err(|e| SourceError::Parse(e.without_url().to_string()))?;
+            let rows: Vec<Value> = resp.json().await.map_err(unreadable)?;
             return Ok((rows, total));
         }
         Err(SourceError::Auth("native login refused".into()))
