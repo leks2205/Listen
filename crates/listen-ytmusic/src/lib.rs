@@ -31,7 +31,8 @@ use listen_core::model::{
 use listen_core::settings::StreamQuality;
 use listen_source::{
     AlbumQuery, AlbumSort, AnalysisSource, AudioInput, Capabilities, HomeShelf, ItemKind, ListQuery,
-    MusicSource, Result, ScrobbleEvent, SongQuery, SourceError, StreamSource, Urgency, clientside,
+    MusicSource, PlaylistView, Result, ScrobbleEvent, SongQuery, SourceError, StreamSource, Urgency,
+    clientside,
 };
 use rand::seq::SliceRandom;
 use std::time::{Duration, Instant};
@@ -81,9 +82,35 @@ pub struct PlaylistEntry {
 }
 
 /// The entries of a playlist read so far, all from one load.
+#[derive(Clone, Default)]
 struct Entries {
     load: u64,
     list: Vec<PlaylistEntry>,
+    /// The last page is read: there are no more entries.
+    complete: bool,
+}
+
+impl Entries {
+    /// The view `seen` as one [`listen_source::locate_entries`] can compare with these entries: they must be
+    /// all of the playlist, or, while the view still loads, start with it and come from the load its pages
+    /// come from. A song that goes on right behind the view could be another copy of its last row.
+    fn comparable<'a>(&self, seen: PlaylistView<'a>) -> Option<PlaylistView<'a>> {
+        let Some(cursor) = seen.more else {
+            return self.complete.then_some(seen);
+        };
+        let of_this_load = decode_cursor(cursor).is_some_and(|(load, _)| load == self.load);
+        let mut now = self.list.iter().map(|e| e.video_id.as_str());
+        let starts_like_it = seen.songs.iter().all(|s| now.next() == Some(s.as_str()));
+        let goes_on = now.next().is_some_and(|next| seen.songs.last().is_some_and(|s| s == next));
+        (of_this_load && starts_like_it && !goes_on).then(|| PlaylistView::whole(seen.songs))
+    }
+
+    /// Whether the entries on hand say what a move from `from` to `to` needs: an entry moved down goes
+    /// before the one that follows its new place, and "none follows" is true only for the whole list.
+    fn shows_move(&self, from: usize, to: usize) -> bool {
+        let last = from.max(to);
+        last + 1 < self.list.len() || (self.complete && last < self.list.len())
+    }
 }
 
 pub struct YouTubeMusic {
@@ -117,6 +144,9 @@ pub struct YouTubeMusic {
     /// The answers of a unit test, which never reaches YouTube.
     #[cfg(test)]
     fake: std::sync::Mutex<std::collections::VecDeque<Result<String>>>,
+    /// The playlist edits a unit test sent.
+    #[cfg(test)]
+    edits: std::sync::Mutex<Vec<serde_json::Value>>,
     /// `StreamQuality` as a `u8` (see `to_u8`).
     quality: std::sync::atomic::AtomicU8,
 }
@@ -364,6 +394,8 @@ impl YouTubeMusic {
             known: std::sync::Mutex::default(),
             #[cfg(test)]
             fake: std::sync::Mutex::default(),
+            #[cfg(test)]
+            edits: std::sync::Mutex::default(),
             guest,
         })
     }
@@ -1389,28 +1421,20 @@ impl MusicSource for YouTubeMusic {
         self.remove_entries(id, &entries, indices).await
     }
 
-    async fn remove_playlist_entries(&self, id: &str, entries: &[(usize, String)]) -> Result<Vec<usize>> {
+    async fn remove_playlist_entries(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        indices: &[usize],
+    ) -> Result<Vec<usize>> {
         if self.guest {
             return Err(SourceError::Unsupported);
         }
-        let Some(need) = entries.iter().map(|(i, _)| i + 1).max() else { return Ok(vec![]) };
-        let locate = |list: &[PlaylistEntry]| {
-            let now: Vec<&str> = list.iter().map(|e| e.video_id.as_str()).collect();
-            listen_source::locate_entries(&now, entries)
-        };
-        // Entries are removed by their own ids, so the list on hand will do as long as it reaches as far
-        // as the user's view and has the songs: an old one can't name another song.
-        let browse_id = playlist_browse_id(id);
-        let mut list = self.known_entries(&browse_id);
-        let at = match locate(&list).filter(|_| list.len() >= need) {
-            Some(at) => at,
-            None => {
-                self.browse_songs(&browse_id).await?;
-                list = self.known_entries(&browse_id);
-                locate(&list).ok_or_else(listen_source::playlist_changed)?
-            }
-        };
-        self.remove_entries(id, &list, &at).await?;
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_entries(now, seen, indices);
+        let (known, at) = self.locate_in(id, seen, locate).await?;
+        if !at.is_empty() {
+            self.remove_entries(id, &known.list, &at).await?;
+        }
         Ok(at)
     }
 
@@ -1421,22 +1445,69 @@ impl MusicSource for YouTubeMusic {
         if from == to {
             return Ok(());
         }
-        let entries = self.entries_of(id, from.max(to) + 1).await?;
-        let set = |i: usize| entries[i].set_video_id.clone();
-        let moved = set(from)
-            .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
-        // The entry goes before the one now at `to` (moving up), or before the one after it (down).
-        let before =
-            if from > to { set(to) } else { entries.get(to + 1).and_then(|e| e.set_video_id.clone()) };
         let browse_id = playlist_browse_id(id);
-        self.forget_cache(&browse_id).await;
-        self.edit_playlist(id, vec![library::move_action(&moved, before.as_deref())]).await?;
-        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) =
-            all.get_mut(&browse_id).map(|k| &mut k.list).filter(|l| from < l.len() && to < l.len())
-        {
-            let entry = list.remove(from);
-            list.insert(to, entry);
+        let mut known = self.known_playlist(&browse_id);
+        if !known.shows_move(from, to) {
+            self.browse_songs(&browse_id).await?;
+            known = self.known_playlist(&browse_id);
+        }
+        if from.max(to) >= known.list.len() {
+            return Err(listen_source::playlist_changed());
+        }
+        self.move_entry(id, &mut known.list, from, to).await
+    }
+
+    async fn move_playlist_entry(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize)> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
+        }
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_move(now, seen, from, to);
+        let (mut known, mut at) = self.locate_in(id, seen, locate).await?;
+        if !known.shows_move(at.0, at.1) {
+            // The last row of a view that still loads: what follows it is needed. The two entries keep
+            // their ids in the whole list.
+            let browse_id = playlist_browse_id(id);
+            self.browse_songs(&browse_id).await?;
+            let whole = self.known_playlist(&browse_id);
+            let find = |i: usize| {
+                let set = known.list.get(i)?.set_video_id.as_deref()?;
+                whole.list.iter().position(|e| e.set_video_id.as_deref() == Some(set))
+            };
+            at = find(from)
+                .zip(find(to))
+                .filter(|_| whole.complete)
+                .map(|(entry, other)| (entry, listen_source::place_beside(entry, other, to > from)))
+                .ok_or_else(listen_source::playlist_changed)?;
+            known = whole;
+        }
+        if at.0 != at.1 {
+            self.move_entry(id, &mut known.list, at.0, at.1).await?;
+        }
+        Ok(at)
+    }
+
+    async fn set_playlist_entries_order(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        order: &[usize],
+    ) -> Result<()> {
+        if self.guest {
+            return Err(SourceError::Unsupported);
+        }
+        if seen.more.is_some() {
+            return Err(listen_source::playlist_changed());
+        }
+        let locate = |now: &[&str], seen: PlaylistView<'_>| listen_source::locate_order(now, seen, order);
+        let (mut known, order) = self.locate_in(id, seen, locate).await?;
+        for (from, to) in listen_source::reorder_moves(&order) {
+            self.move_entry(id, &mut known.list, from, to).await?;
         }
         Ok(())
     }
@@ -1907,7 +1978,7 @@ impl YouTubeMusic {
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| SourceError::Other(format!("{browse_id}: {e}")))?;
         let (page, next) = home::song_page(&json);
-        self.note_entries(browse_id, load, first, &page);
+        self.note_entries(browse_id, load, first, &page, next.is_none());
         if page.is_empty() && browse_id == UPLOADS_PLAYLIST {
             let keys: Vec<&str> =
                 json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -1965,7 +2036,7 @@ impl YouTubeMusic {
 
     /// Keeps the entry ids of a page of a playlist. The first page of a load starts the list again; the
     /// pages of an older one that is still under way are ignored from then on.
-    fn note_entries(&self, browse_id: &str, load: u64, first: bool, page: &[home::Item]) {
+    fn note_entries(&self, browse_id: &str, load: u64, first: bool, page: &[home::Item], complete: bool) {
         let entries = page.iter().filter_map(|i| match i {
             home::Item::Song { video_id, set_video_id, .. } => {
                 Some(PlaylistEntry { video_id: video_id.clone(), set_video_id: set_video_id.clone() })
@@ -1976,16 +2047,21 @@ impl YouTubeMusic {
         let known = all.get_mut(browse_id);
         if first {
             if known.is_none_or(|k| k.load < load) {
-                all.insert(browse_id.to_string(), Entries { load, list: entries.collect() });
+                all.insert(browse_id.to_string(), Entries { load, list: entries.collect(), complete });
             }
         } else if let Some(known) = known.filter(|k| k.load == load) {
             known.list.extend(entries);
+            known.complete = complete;
         }
     }
 
-    fn known_entries(&self, browse_id: &str) -> Vec<PlaylistEntry> {
+    fn known_playlist(&self, browse_id: &str) -> Entries {
         let all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        all.get(browse_id).map(|k| k.list.clone()).unwrap_or_default()
+        all.get(browse_id).cloned().unwrap_or_default()
+    }
+
+    fn known_entries(&self, browse_id: &str) -> Vec<PlaylistEntry> {
+        self.known_playlist(browse_id).list
     }
 
     /// The entries of a playlist, at least `need` of them: those read earlier, else the
@@ -2001,6 +2077,29 @@ impl YouTubeMusic {
             return Err(listen_source::playlist_changed());
         }
         Ok(list)
+    }
+
+    /// What `locate` finds of the view `seen` in the playlist's entries. They are removed and moved by their
+    /// own ids, so the list on hand will do if it has them; else the playlist is read again, unless the view
+    /// still loads: entries of another load can't be compared with a part.
+    async fn locate_in<T: Send>(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        locate: impl Fn(&[&str], PlaylistView<'_>) -> Option<T> + Send + Sync,
+    ) -> Result<(Entries, T)> {
+        let browse_id = playlist_browse_id(id);
+        for again in [false, true] {
+            if again && seen.more.is_none() {
+                self.browse_songs(&browse_id).await?;
+            }
+            let known = self.known_playlist(&browse_id);
+            let now: Vec<&str> = known.list.iter().map(|e| e.video_id.as_str()).collect();
+            if let Some(found) = known.comparable(seen).and_then(|seen| locate(&now, seen)) {
+                return Ok((known, found));
+            }
+        }
+        Err(listen_source::playlist_changed())
     }
 
     /// Removes the entries at `indices` of `entries`, which are the playlist's as far as Listen knows.
@@ -2025,8 +2124,44 @@ impl YouTubeMusic {
         Ok(())
     }
 
+    /// Moves the entry at `from` of `list` (the playlist's entries, see [`Entries::shows_move`]) to `to`, in
+    /// `list` too.
+    async fn move_entry(
+        &self,
+        id: &str,
+        list: &mut Vec<PlaylistEntry>,
+        from: usize,
+        to: usize,
+    ) -> Result<()> {
+        let set = |i: usize| list.get(i).and_then(|e| e.set_video_id.clone());
+        let moved = set(from)
+            .ok_or_else(|| SourceError::Other("YouTube Music did not say which entry this is".into()))?;
+        // The entry goes before the one now at `to` (moving up), or before the one after it (down).
+        let before = set(if from > to { to } else { to + 1 });
+        let browse_id = playlist_browse_id(id);
+        self.forget_cache(&browse_id).await;
+        self.edit_playlist(id, vec![library::move_action(&moved, before.as_deref())]).await?;
+        let entry = list.remove(from);
+        list.insert(to, entry);
+        // The kept list may have been read again meanwhile: the entries are found by their ids.
+        let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = all.get_mut(&browse_id).map(|k| &mut k.list) {
+            let at = |list: &[PlaylistEntry], set: &str| {
+                list.iter().position(|e| e.set_video_id.as_deref() == Some(set))
+            };
+            if let Some(from) = at(list, &moved) {
+                let entry = list.remove(from);
+                let to = before.and_then(|b| at(list, &b)).unwrap_or(list.len());
+                list.insert(to, entry);
+            }
+        }
+        Ok(())
+    }
+
     /// Sends `actions` to `browse/edit_playlist`.
     async fn edit_playlist(&self, id: &str, actions: Vec<serde_json::Value>) -> Result<()> {
+        #[cfg(test)]
+        self.edits.lock().unwrap().extend(actions.iter().cloned());
         let q = library::RawPost::new("browse/edit_playlist", library::edit_body(id, actions));
         match library::edit_failure(&self.raw(&q).await?) {
             None => Ok(()),
@@ -2208,15 +2343,18 @@ mod tests {
         assert_eq!(left(&yt), 0);
     }
 
-    /// A page of a playlist: its songs, each entry with an id of its own ("a" is entry "S-a"), and the
-    /// token of the next page.
+    /// A page of a playlist: its songs, each entry with an id of its own ("a" is entry "S-a", its second
+    /// copy "S-a2"), and the token of the next page.
     fn page(first: bool, songs: &[&str], next: Option<&str>) -> String {
         let mut items: Vec<serde_json::Value> = songs
             .iter()
-            .map(|s| {
+            .enumerate()
+            .map(|(i, s)| {
+                let copy = songs[..=i].iter().filter(|x| *x == s).count();
+                let set = if copy == 1 { format!("S-{s}") } else { format!("S-{s}{copy}") };
                 let title = serde_json::json!({"text": {"runs": [{"text": s}]}});
                 serde_json::json!({"musicResponsiveListItemRenderer": {
-                    "playlistItemData": {"videoId": s, "playlistSetVideoId": format!("S-{s}")},
+                    "playlistItemData": {"videoId": s, "playlistSetVideoId": set},
                     "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": title}],
                 }})
             })
@@ -2274,25 +2412,131 @@ mod tests {
         assert_eq!(yt.cached_playlist("VLPL1").await.unwrap().len(), 4);
     }
 
+    fn ids(songs: &[&str]) -> Vec<String> {
+        songs.iter().map(|s| s.to_string()).collect()
+    }
+
+    const EDITED: &str = r#"{"status":"STATUS_SUCCEEDED"}"#;
+
     #[tokio::test]
     async fn removing_a_song_from_a_changed_playlist_takes_that_song() {
-        let row = |i: usize, song: &str| (i, song.to_string());
-        let done = r#"{"status":"STATUS_SUCCEEDED"}"#.to_string();
         let (yt, _) = account(&[]);
-        answers(&yt, &[page(true, &["a", "b", "c", "d"], None), done.clone(), done.clone()]);
+        answers(&yt, &[page(true, &["a", "b", "c", "d"], None), EDITED.into(), EDITED.into()]);
         yt.playlist_songs("PL1").await.unwrap();
-        // Two removals with the positions of the view that has all four, the second after the first.
-        assert_eq!(yt.remove_playlist_entries("PL1", &[row(0, "a")]).await.unwrap(), [0]);
-        assert_eq!(yt.remove_playlist_entries("PL1", &[row(2, "c")]).await.unwrap(), [1]);
-        assert_eq!((entries(&yt), left(&yt)), (vec!["b".to_string(), "d".to_string()], 0));
+        // Two removals from the view that has all four, the second after the first.
+        let seen = ids(&["a", "b", "c", "d"]);
+        let seen = PlaylistView::whole(&seen);
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[0]).await.unwrap(), [0]);
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["b", "d"]), 0));
         // Another device added "x" and "y" at the top; the user sees them, this list does not have them.
-        answers(&yt, &[page(true, &["x", "y", "b", "d"], None), done.clone()]);
-        assert_eq!(yt.remove_playlist_entries("PL1", &[row(1, "y")]).await.unwrap(), [1]);
-        assert_eq!((entries(&yt), left(&yt)), (vec!["x".into(), "b".into(), "d".to_string()], 0));
+        answers(&yt, &[page(true, &["x", "y", "b", "d"], None), EDITED.into()]);
+        let newer = ids(&["x", "y", "b", "d"]);
+        assert_eq!(yt.remove_playlist_entries("PL1", PlaylistView::whole(&newer), &[1]).await.unwrap(), [1]);
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["x", "b", "d"]), 0));
         // A song that is gone: nothing is removed in its place.
-        answers(&yt, &[page(true, &["b", "d"], None), done]);
-        assert!(yt.remove_playlist_entries("PL1", &[row(0, "x"), row(9, "q")]).await.is_err());
+        answers(&yt, &[page(true, &["b", "d"], None), EDITED.into()]);
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0, 1]).await.is_err());
         assert_eq!((entries(&yt).len(), left(&yt)), (2, 1));
+    }
+
+    #[tokio::test]
+    async fn the_copy_of_a_song_the_user_chose_is_removed() {
+        let seen = ids(&["a", "b", "a"]);
+        let seen = PlaylistView::whole(&seen);
+        let removed = |yt: &YouTubeMusic| -> Vec<String> {
+            let edits = yt.edits.lock().unwrap();
+            edits.iter().map(|e| e["setVideoId"].as_str().unwrap().to_string()).collect()
+        };
+        // Both copies, one after the other from the same view.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "a"], None), EDITED.into(), page(true, &["b", "a"], None)]);
+        yt.playlist_songs("PL1").await.unwrap();
+        yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap();
+        // One copy left where the view has two: it can't be told which one it is.
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0]).await.is_err());
+        assert_eq!((removed(&yt), left(&yt)), (ids(&["S-a2"]), 0));
+        // The answer to a removal gets lost: the same entry again, not the other copy.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["a", "b", "a"], None)]);
+        yt.playlist_songs("PL1").await.unwrap();
+        yt.fake.lock().unwrap().push_back(Err(SourceError::Network("timed out".into())));
+        answers(&yt, &[EDITED.into()]);
+        assert!(yt.remove_playlist_entries("PL1", seen, &[0]).await.is_err());
+        yt.remove_playlist_entries("PL1", seen, &[0]).await.unwrap();
+        assert_eq!((removed(&yt), left(&yt)), (ids(&["S-a", "S-a"]), 0));
+        // A song on top since: the second copy is still the second.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["z", "a", "b", "a"], None), EDITED.into()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        assert_eq!(yt.remove_playlist_entries("PL1", seen, &[2]).await.unwrap(), [3]);
+        assert_eq!(removed(&yt), ["S-a2"]);
+    }
+
+    #[tokio::test]
+    async fn a_view_that_still_loads_is_edited_only_with_its_own_pages() {
+        let first = || page(true, &["a"], Some("T2"));
+        let (yt, _) = account(&[]);
+        answers(&yt, &[first(), EDITED.into(), first()]);
+        let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+        let seen = ids(&["a"]);
+        let part = PlaylistView { songs: &seen, more: next.as_deref() };
+        assert_eq!(yt.remove_playlist_entries("PL1", part, &[0]).await.unwrap(), [0]);
+        // Read again elsewhere meanwhile: this "a" can be a later copy moved up. Nothing is sent.
+        let (_, newer) = yt.playlist_page("PL1", None).await.unwrap();
+        assert!(newer.is_some());
+        assert!(yt.remove_playlist_entries("PL1", part, &[0]).await.is_err());
+        assert!(yt.move_playlist_entry("PL1", part, 0, 0).await.is_err());
+        assert_eq!((yt.edits.lock().unwrap().len(), left(&yt)), (1, 0));
+    }
+
+    #[tokio::test]
+    async fn a_move_in_a_partly_read_playlist_goes_to_its_place_not_to_the_end() {
+        let done = r#"{"status":"STATUS_SUCCEEDED"}"#.to_string();
+        let (one, two) = (page(true, &["a", "b"], Some("T2")), page(false, &["c", "d"], None));
+        for by_song in [false, true] {
+            // Only the first page is read; "a" goes to its last place.
+            let (yt, _) = account(&[]);
+            answers(&yt, &[one.clone(), one.clone(), two.clone(), done.clone(), done.clone()]);
+            let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+            if by_song {
+                let seen = ids(&["a", "b"]);
+                let part = PlaylistView { songs: &seen, more: next.as_deref() };
+                assert_eq!(yt.move_playlist_entry("PL1", part, 0, 1).await.unwrap(), (0, 1));
+            } else {
+                yt.move_in_playlist("PL1", 0, 1).await.unwrap();
+            }
+            assert_eq!(*yt.edits.lock().unwrap(), [library::move_action("S-a", Some("S-c"))]);
+            assert_eq!(entries(&yt), ["b", "a", "c", "d"]);
+            // The whole list is known now: the last place is the end, without reading it again.
+            yt.move_in_playlist("PL1", 0, 3).await.unwrap();
+            assert_eq!(yt.edits.lock().unwrap()[1], library::move_action("S-b", None));
+            assert_eq!((entries(&yt), left(&yt)), (["a", "c", "d", "b"].map(String::from).to_vec(), 0));
+        }
+    }
+
+    #[tokio::test]
+    async fn moving_in_a_changed_playlist_moves_the_chosen_song() {
+        let (yt, _) = account(&[]);
+        answers(&yt, &[page(true, &["b", "c", "d"], None), EDITED.into()]);
+        yt.playlist_songs("PL1").await.unwrap();
+        // The user's view still has "a" at the top.
+        let seen = ids(&["a", "b", "c", "d"]);
+        let moved = yt.move_playlist_entry("PL1", PlaylistView::whole(&seen), 3, 2).await.unwrap();
+        assert_eq!(moved, (2, 1));
+        assert_eq!(*yt.edits.lock().unwrap(), [library::move_action("S-d", Some("S-c"))]);
+        // The whole order, from a view with the songs in the old order: d, c, b.
+        answers(&yt, &[EDITED.into(), EDITED.into()]);
+        let old = ids(&["b", "c", "d"]);
+        yt.set_playlist_entries_order("PL1", PlaylistView::whole(&old), &[2, 1, 0]).await.unwrap();
+        assert_eq!((entries(&yt), left(&yt)), (ids(&["d", "c", "b"]), 0));
+        // The user's view has another song (the list is read again): the order is not saved.
+        answers(&yt, &[page(true, &["d", "c", "b", "x"], None)]);
+        let sent = yt.edits.lock().unwrap().len();
+        let other = ids(&["d", "c", "b", "gone"]);
+        let other = PlaylistView::whole(&other);
+        assert!(yt.set_playlist_entries_order("PL1", other, &[3, 2, 1, 0]).await.is_err());
+        assert_eq!((yt.edits.lock().unwrap().len(), left(&yt)), (sent, 0));
     }
 
     #[tokio::test]

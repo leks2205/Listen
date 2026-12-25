@@ -2,7 +2,7 @@
 //! playlist and answers changes late.
 
 use listen_core::model::ServerId;
-use listen_source::{MusicSource, SourceError};
+use listen_source::{MusicSource, PlaylistView, SourceError};
 use listen_subsonic::Subsonic;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -67,30 +67,43 @@ async fn fake(songs: &[&str]) -> (Subsonic, Songs) {
     (Subsonic::new(ServerId("t".into()), &base, "alice", "pw").unwrap(), state)
 }
 
-fn row(index: usize, id: &str) -> (usize, String) {
-    (index, id.to_string())
+fn ids(songs: &[&str]) -> Vec<String> {
+    songs.iter().map(|s| s.to_string()).collect()
 }
 
 #[tokio::test]
 async fn a_song_removed_elsewhere_does_not_shift_the_removal() {
-    // The user sees 1 2 3 4 5; another device removed 1 since.
+    let seen = ids(&["1", "2", "3", "4", "5"]);
+    let seen = PlaylistView::whole(&seen);
+    // Another device removed 1 since.
     let (s, list) = fake(&["2", "3", "4", "5"]).await;
-    assert_eq!(s.remove_playlist_entries("p", &[row(2, "3")]).await.unwrap(), [1]);
+    assert_eq!(s.remove_playlist_entries("p", seen, &[2]).await.unwrap(), [1]);
     assert_eq!(*list.lock().unwrap(), ["2", "4", "5"]);
     // The song itself is gone: an error, and the playlist stays as it is.
-    let gone = s.remove_playlist_entries("p", &[row(2, "3")]).await;
+    let gone = s.remove_playlist_entries("p", seen, &[2]).await;
     assert!(matches!(gone, Err(SourceError::Other(_))), "{gone:?}");
     assert_eq!(*list.lock().unwrap(), ["2", "4", "5"]);
+}
+
+#[tokio::test]
+async fn the_last_copy_of_a_song_is_not_removed_for_one_that_is_gone() {
+    // The first "1" was removed, but the answer got lost and the user tries again.
+    let seen = ids(&["1", "2", "1"]);
+    let (s, list) = fake(&["2", "1"]).await;
+    let again = s.remove_playlist_entries("p", PlaylistView::whole(&seen), &[0]).await;
+    assert!(matches!(again, Err(SourceError::Other(_))), "{again:?}");
+    assert_eq!(*list.lock().unwrap(), ["2", "1"]);
 }
 
 #[tokio::test]
 async fn a_second_removal_before_the_first_answer_takes_its_own_song() {
     let (s, list) = fake(&["1", "2", "3", "4", "5"]).await;
     // Both positions are of the view with all five songs.
-    let (first, chosen) = ([row(0, "1")], [row(2, "3")]);
-    let (a, b) = tokio::join!(s.remove_playlist_entries("p", &first), async {
+    let seen = ids(&["1", "2", "3", "4", "5"]);
+    let seen = PlaylistView::whole(&seen);
+    let (a, b) = tokio::join!(s.remove_playlist_entries("p", seen, &[0]), async {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        s.remove_playlist_entries("p", &chosen).await
+        s.remove_playlist_entries("p", seen, &[2]).await
     });
     a.unwrap();
     b.unwrap();
@@ -105,4 +118,27 @@ async fn a_song_added_during_a_move_stays() {
     a.unwrap();
     b.unwrap();
     assert_eq!(*list.lock().unwrap(), ["3", "1", "2", "4"]);
+}
+
+#[tokio::test]
+async fn a_move_from_an_old_view_moves_the_chosen_song() {
+    // The user sees 1 2 3 4 5; another device removed 1 since. "4" goes one up.
+    let seen = ids(&["1", "2", "3", "4", "5"]);
+    let seen = PlaylistView::whole(&seen);
+    let (s, list) = fake(&["2", "3", "4", "5"]).await;
+    assert_eq!(s.move_playlist_entry("p", seen, 3, 2).await.unwrap(), (2, 1));
+    assert_eq!(*list.lock().unwrap(), ["2", "4", "3", "5"]);
+    assert!(s.move_playlist_entry("p", seen, 0, 1).await.is_err());
+}
+
+#[tokio::test]
+async fn an_order_for_an_old_view_is_saved_only_when_the_songs_are_the_same() {
+    let seen = ids(&["1", "2", "3"]);
+    let seen = PlaylistView::whole(&seen);
+    let (s, list) = fake(&["2", "1", "3"]).await;
+    s.set_playlist_entries_order("p", seen, &[2, 0, 1]).await.unwrap();
+    assert_eq!(*list.lock().unwrap(), ["3", "1", "2"]);
+    let (s, list) = fake(&["1", "2", "3", "4"]).await;
+    assert!(s.set_playlist_entries_order("p", seen, &[2, 0, 1]).await.is_err());
+    assert_eq!(*list.lock().unwrap(), ["1", "2", "3", "4"]);
 }

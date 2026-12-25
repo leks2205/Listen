@@ -117,9 +117,14 @@ impl Subsonic {
         self.native_image(id, None).await
     }
 
-    /// `updatePlaylist` removing the entries at `indices`; the caller holds `playlist_edits`.
+    /// `updatePlaylist` removing the entries at `indices`; the caller holds `edit_playlist`.
     pub(super) async fn remove_songs(&self, id: &str, indices: &[usize]) -> Result<()> {
         self.call::<Value>("updatePlaylist", "", &remove_params(id, indices)).await.map(|_| ())
+    }
+
+    /// `createPlaylist` with the songs the playlist `id` should have; the caller holds `edit_playlist`.
+    pub(super) async fn replace_songs(&self, id: &str, songs: &[String]) -> Result<()> {
+        self.call::<Value>("createPlaylist", "", &replace_params(id, songs)).await.map(|_| ())
     }
 
     /// `updatePlaylist` with `update`.

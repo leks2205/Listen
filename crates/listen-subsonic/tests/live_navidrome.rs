@@ -4,7 +4,7 @@
 //! It flips the star of one song and puts it back: use a test account.
 
 use listen_core::model::ServerId;
-use listen_source::{AlbumQuery, AlbumSort, ListQuery, MusicSource, SongQuery, SourceError};
+use listen_source::{AlbumQuery, AlbumSort, ListQuery, MusicSource, PlaylistView, SongQuery, SourceError};
 use listen_subsonic::Subsonic;
 
 fn client() -> Option<Subsonic> {
@@ -77,12 +77,12 @@ async fn removing_from_a_playlist_changed_elsewhere() {
     // Another client takes the first song out; the user still sees all five and removes the third,
     // then the fourth before the first answer is there.
     let other = client().unwrap();
-    let (third, fourth) = ([(2, ids[2].clone())], [(3, ids[3].clone())]);
+    let seen = PlaylistView::whole(&ids);
     let left = async {
         other.remove_from_playlist(&list.id, &[0]).await?;
         let (a, b) = tokio::join!(
-            nd.remove_playlist_entries(&list.id, &third),
-            nd.remove_playlist_entries(&list.id, &fourth),
+            nd.remove_playlist_entries(&list.id, seen, &[2]),
+            nd.remove_playlist_entries(&list.id, seen, &[3]),
         );
         a.and(b)?;
         nd.playlist_songs(&list.id).await

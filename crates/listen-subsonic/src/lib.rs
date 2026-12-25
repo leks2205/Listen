@@ -16,12 +16,15 @@ use listen_core::model::{
 use listen_core::settings::StreamQuality;
 use listen_source::{
     AlbumQuery, AlbumSort, ArtistQuery, ArtistSort, Capabilities, FolderNode, ItemKind, ListQuery,
-    MusicSource, QueryFilters, Result, ScanStatus, ScrobbleEvent, SmartPlaylistDef, SongQuery, SongSort,
-    SortOption, SortOrder, SourceError, StreamSource, clientside, sorting,
+    MusicSource, PlaylistView, QueryFilters, Result, ScanStatus, ScrobbleEvent, SmartPlaylistDef, SongQuery,
+    SongSort, SortOption, SortOrder, SourceError, StreamSource, clientside, locate_entries, locate_move,
+    locate_order, playlist_changed, sorting,
 };
 use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -46,9 +49,8 @@ pub struct Subsonic {
     lists: ListCache,
     /// Whether the server takes form POSTs (OpenSubsonic `formPost`): 0 unknown, 1 yes, 2 no.
     form_post: std::sync::atomic::AtomicU8,
-    /// Held by every change of a playlist's songs: Subsonic addresses them by position, so an edit that
-    /// reads the playlist first must not have another one between its read and its write.
-    playlist_edits: tokio::sync::Mutex<()>,
+    /// One lock per playlist (see [`Subsonic::edit_playlist`]).
+    playlist_edits: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 /// Longer queries go out as a form POST where the server allows it: proxies cap the request line
@@ -194,6 +196,13 @@ impl Subsonic {
             form_post: std::sync::atomic::AtomicU8::new(0),
             playlist_edits: Default::default(),
         })
+    }
+
+    /// Held by every change of the songs of playlist `id`: Subsonic addresses them by position, so an edit
+    /// that reads the playlist first must not have another one between its read and its write.
+    async fn edit_playlist(&self, id: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let lock = self.playlist_edits.lock().unwrap().entry(id.to_string()).or_default().clone();
+        lock.lock_owned().await
     }
 
     /// Reads `type` / `serverVersion` of a ping response.
@@ -1323,22 +1332,27 @@ impl MusicSource for Subsonic {
     }
 
     async fn add_to_playlist(&self, id: &str, songs: &[String]) -> Result<()> {
-        let _one = self.playlist_edits.lock().await;
+        let _one = self.edit_playlist(id).await;
         let mut params = vec![("playlistId", id.to_string())];
         params.extend(songs.iter().map(|s| ("songIdToAdd", s.clone())));
         self.call::<Value>("updatePlaylist", "", &params).await.map(|_| ())
     }
 
     async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> Result<()> {
-        let _one = self.playlist_edits.lock().await;
+        let _one = self.edit_playlist(id).await;
         self.remove_songs(id, indices).await
     }
 
-    async fn remove_playlist_entries(&self, id: &str, entries: &[(usize, String)]) -> Result<Vec<usize>> {
-        let _one = self.playlist_edits.lock().await;
+    async fn remove_playlist_entries(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        indices: &[usize],
+    ) -> Result<Vec<usize>> {
+        let _one = self.edit_playlist(id).await;
         let songs = self.playlist_songs(id).await?;
         let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
-        let at = listen_source::locate_entries(&now, entries).ok_or_else(listen_source::playlist_changed)?;
+        let at = locate_entries(&now, seen, indices).ok_or_else(playlist_changed)?;
         self.remove_songs(id, &at).await?;
         Ok(at)
     }
@@ -1348,10 +1362,10 @@ impl MusicSource for Subsonic {
     }
 
     async fn set_playlist_order(&self, id: &str, order: &[usize]) -> Result<()> {
-        let _one = self.playlist_edits.lock().await;
+        let _one = self.edit_playlist(id).await;
         let ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
-        let ordered = playlists::apply_order(&ids, order).ok_or_else(listen_source::playlist_changed)?;
-        self.call::<Value>("createPlaylist", "", &playlists::replace_params(id, &ordered)).await.map(|_| ())
+        let ordered = playlists::apply_order(&ids, order).ok_or_else(playlist_changed)?;
+        self.replace_songs(id, &ordered).await
     }
 
     async fn upload_playlist_image(&self, id: &str, image: &[u8], mime: &str) -> Result<()> {
@@ -1372,16 +1386,44 @@ impl MusicSource for Subsonic {
     }
 
     async fn move_in_playlist(&self, id: &str, from: usize, to: usize) -> Result<()> {
-        let _one = self.playlist_edits.lock().await;
+        let _one = self.edit_playlist(id).await;
         // Subsonic has no "move": createPlaylist with an existing id replaces its songs.
         let mut ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
-        let order = reorder(&mut ids, from, to);
-        if !order {
+        if !reorder(&mut ids, from, to) {
             return Ok(());
         }
-        let mut params = vec![("playlistId", id.to_string())];
-        params.extend(ids.into_iter().map(|s| ("songId", s)));
-        self.call::<Value>("createPlaylist", "", &params).await.map(|_| ())
+        self.replace_songs(id, &ids).await
+    }
+
+    async fn move_playlist_entry(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        from: usize,
+        to: usize,
+    ) -> Result<(usize, usize)> {
+        let _one = self.edit_playlist(id).await;
+        let mut ids: Vec<String> = self.playlist_songs(id).await?.into_iter().map(|s| s.id).collect();
+        let now: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let (from, to) = locate_move(&now, seen, from, to).ok_or_else(playlist_changed)?;
+        if reorder(&mut ids, from, to) {
+            self.replace_songs(id, &ids).await?;
+        }
+        Ok((from, to))
+    }
+
+    async fn set_playlist_entries_order(
+        &self,
+        id: &str,
+        seen: PlaylistView<'_>,
+        order: &[usize],
+    ) -> Result<()> {
+        let _one = self.edit_playlist(id).await;
+        let songs = self.playlist_songs(id).await?;
+        let now: Vec<&str> = songs.iter().map(|s| s.id.as_str()).collect();
+        let order = locate_order(&now, seen, order).ok_or_else(playlist_changed)?;
+        let ordered: Vec<String> = order.iter().map(|i| now[*i].to_string()).collect();
+        self.replace_songs(id, &ordered).await
     }
 
     async fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<()> {
