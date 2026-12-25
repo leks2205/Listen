@@ -114,7 +114,7 @@ pub enum Delivery {
 }
 
 /// How to hand a resolved stream to a renderer: renderers rarely do TLS and
-/// cannot send headers, so only a bare `http://` URL goes out directly.
+/// cannot send headers, so only a bare `http://` URL goes out directly, and only one they can reach.
 pub fn delivery(url: &str, headers: &[(String, String)]) -> Delivery {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         // Local folders hand out `file://` addresses, in which characters are encoded; offline copies come as
@@ -123,7 +123,13 @@ pub fn delivery(url: &str, headers: &[(String, String)]) -> Delivery {
             url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
         return Delivery::File(path.unwrap_or_else(|| url.into()));
     }
-    if url.starts_with("http://") && headers.is_empty() {
+    let own = match url::Url::parse(url).ok().as_ref().and_then(|u| u.host()) {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if url.starts_with("http://") && headers.is_empty() && !own {
         return Delivery::Direct(url.to_string());
     }
     Delivery::Remote { url: url.to_string(), headers: headers.to_vec() }
@@ -769,6 +775,10 @@ mod tests {
             Delivery::Direct("http://nas/stream?id=1".into())
         );
         assert!(matches!(delivery("https://nas/stream?id=1", &[]), Delivery::Remote { .. }));
+        // This computer's own address means the device itself over there.
+        for own in ["http://localhost:4533/a", "http://127.0.0.1/a", "http://[::1]:4533/a"] {
+            assert!(matches!(delivery(own, &[]), Delivery::Remote { .. }), "{own}");
+        }
         let h = vec![("User-Agent".to_string(), "x".to_string())];
         assert!(matches!(delivery("http://x/a", &h), Delivery::Remote { .. }));
         assert_eq!(delivery("/home/me/a.flac", &[]), Delivery::File("/home/me/a.flac".into()));
