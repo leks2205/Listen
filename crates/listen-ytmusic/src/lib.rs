@@ -2347,7 +2347,9 @@ mod tests {
         // these, too: one read, each part repeated once.
         let (all_asked, wait) = std::sync::mpsc::channel::<()>();
         let wait = std::sync::Mutex::new(wait);
-        let (yt, reads) = account_reading(&[SIGNED_OUT; 8], move || drop(wait.lock().unwrap().recv()));
+        let (yt, reads) = account_reading(&[SIGNED_OUT; 8], move || {
+            let _ = wait.lock().unwrap().recv();
+        });
         let (found, ()) = tokio::join!(yt.search("x", 10), async {
             while left(&yt) > 4 {
                 tokio::task::yield_now().await;
