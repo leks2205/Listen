@@ -205,7 +205,12 @@ fn auth_header(device_id: &str, token: Option<&str>) -> String {
 }
 
 fn net(e: reqwest::Error) -> SourceError {
-    SourceError::Network(e.without_url().to_string())
+    SourceError::Network(listen_source::error_text(&e.without_url()))
+}
+
+/// An answer that can't be read.
+fn unreadable(e: reqwest::Error) -> SourceError {
+    SourceError::Parse(e.without_url().to_string())
 }
 
 /// "2001-03-12T00:00:00.0000000Z" to "2001-03-12".
@@ -258,7 +263,7 @@ impl Jellyfin {
                     message: "sign-in failed".into(),
                 });
             }
-            let me: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+            let me: Value = resp.json().await.map_err(unreadable)?;
             let user_id = me["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
             return Ok(Self {
                 server_id,
@@ -288,7 +293,7 @@ impl Jellyfin {
                 message: "sign-in failed".into(),
             });
         }
-        let body: Value = resp.json().await.map_err(|e| SourceError::Parse(e.to_string()))?;
+        let body: Value = resp.json().await.map_err(unreadable)?;
         let token =
             body["AccessToken"].as_str().ok_or_else(|| SourceError::Parse("no AccessToken".into()))?;
         let user_id = body["User"]["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
@@ -350,7 +355,7 @@ impl Jellyfin {
             }
             _ => {}
         }
-        resp.json().await.map_err(|e| SourceError::Parse(format!("{path}: {e}")))
+        resp.json().await.map_err(|e| SourceError::Parse(format!("{path}: {}", e.without_url())))
     }
 
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<()> {

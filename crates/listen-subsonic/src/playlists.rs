@@ -1,7 +1,7 @@
 //! Playlist writes: request parameters (pure) and Navidrome's native cover upload
 //! (`POST /api/playlist/{id}/image`, Navidrome 0.61+).
 
-use super::{Subsonic, Value};
+use super::{Subsonic, Value, net};
 use listen_source::{PlaylistUpdate, Result, SourceError};
 
 /// Parameters of `updatePlaylist` for a metadata change: only the set fields (an empty comment clears it).
@@ -88,11 +88,8 @@ impl Subsonic {
                 }
                 None => self.http.delete(url),
             };
-            let resp = req
-                .header("x-nd-authorization", format!("Bearer {token}"))
-                .send()
-                .await
-                .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let resp =
+                req.header("x-nd-authorization", format!("Bearer {token}")).send().await.map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;

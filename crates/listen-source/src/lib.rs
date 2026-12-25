@@ -97,6 +97,26 @@ pub enum SourceError {
     Other(String),
 }
 
+/// The text of a failed request for [`SourceError::Network`]: what failed, and why ("error sending request:
+/// Connection refused"). HTTP clients say the reason only in the innermost cause. Never an address: the
+/// caller removes it from `e` itself (reqwest's `without_url`), a cause that names one is left out.
+pub fn error_text(e: &dyn std::error::Error) -> String {
+    let text = e.to_string();
+    let Some(cause) = std::iter::successors(e.source(), |e| e.source()).last() else { return text };
+    let cause = match cause.downcast_ref::<std::io::Error>() {
+        // The same words on every system and in every language of it.
+        Some(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => "Connection refused".to_string(),
+        _ => cause.to_string(),
+    };
+    // A certificate for another address is told with both addresses.
+    let cause = cause.split(" for name ").next().unwrap_or_default();
+    let cause = cause.split(" (os error ").next().unwrap_or_default();
+    if cause.is_empty() || cause.contains("://") || text.contains(cause) {
+        return text;
+    }
+    format!("{text}: {cause}")
+}
+
 pub type Result<T> = std::result::Result<T, SourceError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1380,6 +1400,43 @@ mod tests {
 
     fn ids(songs: &[&str]) -> Vec<String> {
         songs.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An error with a cause.
+    #[derive(Debug, thiserror::Error)]
+    #[error("{0}")]
+    struct Outer(&'static str, #[source] Box<dyn std::error::Error + Send + Sync>);
+
+    #[test]
+    fn a_network_error_says_why_and_never_where() {
+        let text = |cause: Box<dyn std::error::Error + Send + Sync>| {
+            error_text(&Outer("error sending request", Box::new(Outer("client error (Connect)", cause))))
+        };
+        let io = |kind, text: &str| Box::new(std::io::Error::new(kind, text.to_string()));
+        use std::io::ErrorKind::{ConnectionRefused, InvalidData};
+        // Windows says it in its own words and language.
+        assert_eq!(
+            text(io(ConnectionRefused, "No connection could be made")),
+            "error sending request: Connection refused"
+        );
+        assert_eq!(
+            text("Network is unreachable (os error 101)".into()),
+            "error sending request: Network is unreachable"
+        );
+        assert_eq!(
+            text(io(InvalidData, "invalid peer certificate: UnknownIssuer")),
+            "error sending request: invalid peer certificate: UnknownIssuer"
+        );
+        let other_name = "invalid peer certificate: certificate not valid for name \"music.example.com\"; \
+                          certificate is only valid for DnsName(\"nas.example.com\")";
+        assert_eq!(
+            text(io(InvalidData, other_name)),
+            "error sending request: invalid peer certificate: certificate not valid"
+        );
+        // A cause with an address, one that says the same again, and none.
+        assert_eq!(text("no route to http://music.example.com/x?p=1".into()), "error sending request");
+        assert_eq!(text("error sending request".into()), "error sending request");
+        assert_eq!(error_text(&std::fmt::Error), std::fmt::Error.to_string());
     }
 
     #[test]

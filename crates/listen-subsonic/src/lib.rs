@@ -147,6 +147,11 @@ pub fn client_builder(ignore_ssl: bool) -> reqwest::ClientBuilder {
         .danger_accept_invalid_certs(ignore_ssl)
 }
 
+/// A request that got no answer, with the reason.
+fn net(e: reqwest::Error) -> SourceError {
+    SourceError::Network(listen_source::error_text(&e.without_url()))
+}
+
 /// Auth query parameters: token + salt, or the hex-encoded password.
 fn auth_params(username: &str, password: &str, salt: &str, legacy: bool) -> Vec<(String, String)> {
     if legacy {
@@ -276,7 +281,7 @@ impl Subsonic {
             .json(&serde_json::json!({"username": self.username, "password": self.password}))
             .send()
             .await
-            .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            .map_err(net)?;
         if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
             self.native.pause_a_minute();
             return Err(SourceError::RateLimited);
@@ -307,7 +312,7 @@ impl Subsonic {
                 .header("x-nd-authorization", format!("Bearer {token}"))
                 .send()
                 .await
-                .map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+                .map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;
@@ -348,7 +353,7 @@ impl Subsonic {
             if let Some(body) = body {
                 req = req.json(body);
             }
-            let resp = req.send().await.map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let resp = req.send().await.map_err(net)?;
             if resp.status() == reqwest::StatusCode::UNAUTHORIZED && attempt == 0 {
                 *self.native.token.lock().unwrap() = None;
                 continue;
@@ -366,7 +371,7 @@ impl Subsonic {
                     },
                 });
             }
-            let text = resp.text().await.map_err(|e| SourceError::Network(e.without_url().to_string()))?;
+            let text = resp.text().await.map_err(net)?;
             if text.trim().is_empty() {
                 return Ok(Value::Null);
             }
@@ -481,7 +486,6 @@ impl Subsonic {
     /// A non-2xx answer that is not a Subsonic envelope (a proxy's error page) is reported with
     /// its HTTP status, never as a JSON parse error.
     async fn send(&self, mut url: Url, post: bool) -> Result<Value> {
-        let net = |e: reqwest::Error| SourceError::Network(e.without_url().to_string());
         let resp = if post {
             let form = url.query().unwrap_or_default().to_string();
             url.set_query(None);
