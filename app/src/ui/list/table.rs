@@ -18,11 +18,18 @@ use std::rc::Rc;
 pub const PAD: f32 = 12.0;
 const OVERSCAN: usize = 2;
 
+/// The stored scroll offset as far as `content` (px) can really be scrolled in a view of `height`: iced
+/// stops there without a report, e.g. when a list is told to scroll to one of its last rows or gets shorter.
+fn scrolled_to(offset: f32, content: f32, height: f32) -> f32 {
+    offset.min((content - height).max(0.0))
+}
+
 /// `[first, last)` rows intersecting the viewport, with a little overscan.
 pub fn visible_rows(scroll: ScrollState, row_height: f32, total: usize) -> (usize, usize) {
     let height = if scroll.height > 0.0 { scroll.height } else { 1200.0 };
-    let first = (scroll.offset / row_height).floor().max(0.0) as usize;
-    let last = ((scroll.offset + height) / row_height).ceil() as usize + OVERSCAN;
+    let offset = scrolled_to(scroll.offset, total as f32 * row_height, height);
+    let first = (offset / row_height).floor().max(0.0) as usize;
+    let last = ((offset + height) / row_height).ceil() as usize + OVERSCAN;
     (first.saturating_sub(OVERSCAN / 2).min(total), last.min(total))
 }
 
@@ -390,13 +397,18 @@ pub fn view<'a, T: ListItem>(body: &Body<'a, T>) -> Element<'a, Message> {
     let header = || -> Element<'a, Message> {
         container(header::table_header(body, &shape)).padding(Padding::from([0.0, PAD])).into()
     };
+    let before: Vec<(usize, f32)> = groups.iter().map(|g| (g.before, g.height())).collect();
+    let rows_h = count as f32 * row_h + before.iter().map(|g| g.1).sum::<f32>();
     let bar = (shape.split && shape.max_scroll() > 0.0).then(|| hbar(body, &shape));
 
     if inline {
         let lead_h = extras.lead.as_ref().map_or(0.0, |l| l.0);
         let header_h = if table.header { HEADER_BLOCK } else { 0.0 };
         // Where the first row starts, relative to the scroll offset.
-        let top = body.list.scroll.offset - lead_h - header_h;
+        let rows_end = lead_h + header_h + rows_h;
+        let content = rows_end + extras.tail.as_ref().map_or(0.0, |t| t.0);
+        let offset = scrolled_to(body.list.scroll.offset, content, body.size.height);
+        let top = offset - lead_h - header_h;
         let mut rows = Column::new();
         if let Some((_, build)) = &extras.lead {
             rows = rows.push(build());
@@ -404,7 +416,6 @@ pub fn view<'a, T: ListItem>(body: &Body<'a, T>) -> Element<'a, Message> {
         if table.header {
             rows = rows.push(header()).push(divider_h(t));
         }
-        let before: Vec<(usize, f32)> = groups.iter().map(|g| (g.before, g.height())).collect();
         let parts = plan(count, row_h, &before, top, body.size.height, row_h * OVERSCAN as f32);
         rows = rows.push(rows_block(body, &shape, parts, &groups));
         if let Some((_, build)) = &extras.tail {
@@ -420,8 +431,6 @@ pub fn view<'a, T: ListItem>(body: &Body<'a, T>) -> Element<'a, Message> {
         // Once the header has scrolled out of view a copy stays pinned at the top (same widths,
         // same sideways offset, so its cells line up with the rows).
         // Only while rows are under it (not over the tail below the last row).
-        let rows_end = lead_h + header_h + count as f32 * row_h + before.iter().map(|g| g.1).sum::<f32>();
-        let offset = body.list.scroll.offset;
         let pinned = table.header && offset > lead_h && offset + HEADER_BLOCK < rows_end;
         // (Always a stack, so the scrollable keeps its state when the copy appears.)
         let sticky: Element<'a, Message> = if pinned {
@@ -442,8 +451,8 @@ pub fn view<'a, T: ListItem>(body: &Body<'a, T>) -> Element<'a, Message> {
     }
 
     let parts = if generated {
-        let before: Vec<(usize, f32)> = groups.iter().map(|g| (g.before, g.height())).collect();
-        plan(count, row_h, &before, body.list.scroll.offset, body.size.height, row_h * OVERSCAN as f32)
+        let top = scrolled_to(body.list.scroll.offset, rows_h, body.size.height);
+        plan(count, row_h, &before, top, body.size.height, row_h * OVERSCAN as f32)
     } else {
         let scroll_state =
             ScrollState { offset: body.list.scroll.offset, height: body.size.height, width: body.size.width };
@@ -694,6 +703,9 @@ mod tests {
         // Short lists are not over-run.
         assert_eq!(visible_rows(at(0.0), 64.0, 3), (0, 3));
         assert_eq!(visible_rows(at(1e6), 64.0, 3).1, 3);
+        // A stored offset past the end (follow current song on one of the last rows): the rows really in view.
+        assert_eq!(visible_rows(at(64.0 * 4.0), 64.0, 5), (0, 5));
+        assert_eq!(visible_rows(at(64.0 * 29.0), 64.0, 30).0, 19);
         // Rows are smaller in compact mode: more of them are built.
         assert!(visible_rows(at(0.0), 40.0, 1000).1 > last_of(at(0.0)));
     }
