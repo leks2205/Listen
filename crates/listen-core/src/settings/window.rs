@@ -88,7 +88,7 @@ const GRAB: f32 = 80.0;
 
 impl WindowState {
     /// Whether this is the size Windows gives a minimised window: a strip of 160x28 (a little more or less when
-    /// the display is scaled), or nothing at all.
+    /// the display is scaled), or nothing at all. Without the zoom of the interface.
     pub fn is_iconic(width: f32, height: f32) -> bool {
         width < 200.0 && height < 48.0
     }
@@ -98,9 +98,11 @@ impl WindowState {
     /// display shows the title area, else moved fully onto one. `can_place`: false on Wayland. Without
     /// `displays` only `min` applies.
     pub fn restore(&self, displays: &[Rect], min: (f32, f32), can_place: bool) -> Restored {
-        // Nothing to open with: garbage, or a window saved while minimised (older versions on Windows).
-        let iconic = Self::is_iconic(self.width, self.height);
-        let usable = |v: f32, fallback: f32| if v.is_finite() && !iconic { v } else { fallback };
+        self.restore_scaled(displays, min, can_place, 1.0, 1.0, 1.0)
+    }
+
+    fn fit(&self, displays: &[Rect], min: (f32, f32), can_place: bool) -> Restored {
+        let usable = |v: f32, fallback: f32| if v.is_finite() { v } else { fallback };
         let mut w = usable(self.width, 1600.0).max(min.0);
         let mut h = usable(self.height, 950.0).max(min.1);
         let mut position = None;
@@ -129,6 +131,32 @@ impl WindowState {
             position = Some((nx, ny));
         }
         Restored { size: (w, h), position, maximized: self.maximized, fullscreen: self.fullscreen }
+    }
+
+    /// [`Self::restore`] on displays given in real pixels, with a display scale of `scale` and the interface at
+    /// `zoom`. The size counts in the interface's pixels (so scale x zoom); `min` and the position don't know the
+    /// zoom, and the position counts at the scale `placed` (that of the primary display on Windows).
+    pub fn restore_scaled(
+        &self,
+        displays: &[Rect],
+        min: (f32, f32),
+        can_place: bool,
+        placed: f32,
+        scale: f32,
+        zoom: f32,
+    ) -> Restored {
+        let own = scale * zoom;
+        let to = placed / own;
+        let mut here = Self { x: self.x.map(|x| x * to), y: self.y.map(|y| y * to), ..*self };
+        // Saved while minimised (older versions on Windows): nothing to open with.
+        if Self::is_iconic(self.width * zoom, self.height * zoom) {
+            (here.width, here.height) = (f32::NAN, f32::NAN);
+        }
+        let displays: Vec<Rect> =
+            displays.iter().map(|d| Rect::new(d.x / own, d.y / own, d.w / own, d.h / own)).collect();
+        let mut open = here.fit(&displays, (min.0 / zoom, min.1 / zoom), can_place);
+        open.position = open.position.map(|(x, y)| (x / to, y / to));
+        open
     }
 }
 
@@ -316,6 +344,26 @@ mod tests {
         assert!(r.maximized && r.fullscreen);
         // Unknown displays: no position either.
         assert_eq!(s.restore(&[], MIN, true).position, None);
+    }
+
+    #[test]
+    fn the_zoom_counts_for_what_fits_on_a_display() {
+        let open = |width, height, x, zoom| {
+            let saved = WindowState { width, height, x: Some(x), y: Some(0.0), ..Default::default() };
+            let open =
+                saved.restore_scaled(&[Rect::new(0.0, 0.0, 1920.0, 1200.0)], MIN, true, 1.0, 1.0, zoom);
+            (open.size, open.position)
+        };
+        // 1800x900 real pixels.
+        assert_eq!(open(2400.0, 1200.0, 60.0, 0.75), ((2400.0, 1200.0), Some((60.0, 0.0))));
+        // 1200x600 of them in the right half: moved in as far as it needs.
+        assert_eq!(open(800.0, 400.0, 900.0, 1.5), ((800.0, 400.0), Some((720.0, 0.0))));
+        // 2400x1500 of them: no larger than the display.
+        assert_eq!(open(1600.0, 1000.0, 0.0, 1.5), ((1280.0, 800.0), Some((0.0, 0.0))));
+        // 480x120, the smallest there is, and not taken for a minimised one.
+        assert_eq!(open(160.0, 40.0, 0.0, 3.0), ((160.0, 40.0), Some((0.0, 0.0))));
+        // Saved while minimised.
+        assert_eq!(open(320.0, 56.0, -64000.0, 0.5), ((1600.0, 950.0), None));
     }
 
     /// Older versions saved a window closed while minimised like this (Windows).

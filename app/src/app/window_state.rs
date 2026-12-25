@@ -27,7 +27,7 @@ pub enum WindowSetting {
     PreventSystemSleep(bool),
 }
 
-/// What is known about the main window's geometry.
+/// What is known about the main window's geometry, without the zoom of the interface.
 #[derive(Debug, Default)]
 pub struct WinTrack {
     last_size: Option<iced::Size>,
@@ -134,17 +134,18 @@ impl Listen {
             return;
         }
         let Some(saved) = self.config.settings.window.state else { return };
+        let zoom = self.zoom();
         #[cfg(windows)]
-        let restored = crate::displays_win::restore(&saved, &crate::displays_win::monitors(), MIN_SIZE);
+        let restored = crate::displays_win::restore(&saved, &crate::displays_win::monitors(), MIN_SIZE, zoom);
         #[cfg(not(windows))]
         let restored = {
             let wayland = is_wayland();
             // Displays also for a never-placed window: restore fits its size to one.
             let displays = if wayland { Vec::new() } else { displays() };
-            saved.restore(&displays, MIN_SIZE, !wayland)
+            saved.restore_scaled(&displays, MIN_SIZE, !wayland, 1.0, 1.0, zoom)
         };
         self.window_size = iced::Size::new(restored.size.0, restored.size.1);
-        self.win.normal_size = Some(self.window_size);
+        self.win.normal_size = Some(self.window_size * zoom);
         self.win.normal_pos = restored.position.map(|(x, y)| iced::Point::new(x, y));
         self.win.maximized = restored.maximized;
         self.win.fullscreen = restored.fullscreen;
@@ -153,7 +154,8 @@ impl Listen {
 
     /// How the next window opens: the state of the last one.
     pub(super) fn win_open_state(&self) -> Restored {
-        let size = self.win.normal_size.unwrap_or(self.window_size);
+        // iced takes a size in the interface's pixels, but a place without the zoom.
+        let size = self.win.normal_size.map_or(self.window_size, |size| size / self.zoom());
         Restored {
             size: (size.width, size.height),
             position: self.win.normal_pos.map(|p| (p.x, p.y)),
@@ -162,14 +164,27 @@ impl Listen {
         }
     }
 
+    fn zoom(&self) -> f32 {
+        self.config.settings.appearance.scale_factor()
+    }
+
+    /// Whether the window reports the size of a minimised one (Windows).
+    pub(super) fn is_iconic(&self, size: iced::Size) -> bool {
+        let size = size * self.zoom();
+        WindowState::is_iconic(size.width, size.height)
+    }
+
     /// A resize or move of the main window: ask for its mode and start the
     /// save timer (each change restarts it).
     pub(super) fn win_event(&mut self, id: window::Id, event: &window::Event) -> Task<Message> {
         match event {
             // The size of a minimised window on Windows; not one to keep.
-            window::Event::Resized(size) if WindowState::is_iconic(size.width, size.height) => {}
-            window::Event::Resized(size) => self.win.last_size = Some(*size),
-            window::Event::Moved(p) => self.win.last_pos = Some(*p),
+            window::Event::Resized(size) if self.is_iconic(*size) => {}
+            // Reported divided by the zoom.
+            window::Event::Resized(size) => self.win.last_size = Some(*size * self.zoom()),
+            window::Event::Moved(p) => {
+                self.win.last_pos = Some(iced::Point::new(p.x * self.zoom(), p.y * self.zoom()));
+            }
             _ => return Task::none(),
         }
         if self.ephemeral {
@@ -374,6 +389,36 @@ mod tests {
         }
         assert_eq!(s.win_open_state(), open);
         assert_eq!(s.window_size, iced::Size::new(2560.0, 1400.0), "the page keeps its layout");
+    }
+
+    /// iced reports places and sizes divided by the zoom, but opens windows at places that are not.
+    #[test]
+    fn the_zoom_does_not_move_the_window() {
+        for zoom in [0.75, 1.5] {
+            let (mut s, _) =
+                Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+            s.config.settings.appearance.zoom = (zoom * 100.0) as u16;
+            let id = s.main_window.expect("main window");
+            let at = iced::Point::new(600.0 / zoom, 300.0 / zoom);
+            for m in [
+                Message::WindowEvent(id, window::Event::Resized(iced::Size::new(800.0, 500.0))),
+                Message::WindowEvent(id, window::Event::Moved(at)),
+                Message::WindowState(WindowStateMsg::Probe {
+                    maximized: false,
+                    fullscreen: false,
+                    minimized: false,
+                }),
+            ] {
+                let _ = s.update(m);
+            }
+            let open = s.win_open_state();
+            assert_eq!((open.size, open.position), ((800.0, 500.0), Some((600.0, 300.0))), "zoom {zoom}");
+            // Another zoom leaves the window alone; iced doesn't report it.
+            s.config.settings.appearance.zoom = 100;
+            let open = s.win_open_state();
+            let same = (800.0 * zoom, 500.0 * zoom);
+            assert_eq!((open.size, open.position), (same, Some((600.0, 300.0))), "from zoom {zoom}");
+        }
     }
 
     /// Minimised to the tray and shown again: the new window doesn't take over where the old one was then.

@@ -3564,8 +3564,7 @@ impl Listen {
             }
             Message::ScaleFactor(scale) => self.scale_factor = scale,
             // A minimised window on Windows: keep the layout.
-            Message::WindowResized(size)
-                if listen_core::settings::WindowState::is_iconic(size.width, size.height) => {}
+            Message::WindowResized(size) if self.is_iconic(size) => {}
             Message::WindowResized(size) => {
                 self.window_size = size;
                 if self.layout_mode() == ui::LayoutMode::Full {

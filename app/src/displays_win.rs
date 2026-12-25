@@ -11,20 +11,11 @@ pub struct Monitor {
     pub scale: f32,
 }
 
-/// `WindowState::restore` across `monitors` (primary first): the window opens on the one it has to move the
-/// least for, no larger than that one.
-pub fn restore(saved: &WindowState, monitors: &[Monitor], min: (f32, f32)) -> Restored {
+/// `WindowState::restore` across `monitors` (primary first), with the interface at `zoom`: the window opens on
+/// the one it has to move the least for, no larger than that one.
+pub fn restore(saved: &WindowState, monitors: &[Monitor], min: (f32, f32), zoom: f32) -> Restored {
     let Some(primary) = monitors.first() else { return saved.restore(&[], min, true) };
-    let on = |m: &Monitor| {
-        // From the primary monitor's logical pixels to this one's.
-        let to = primary.scale / m.scale;
-        let here = WindowState { x: saved.x.map(|x| x * to), y: saved.y.map(|y| y * to), ..*saved };
-        let a = m.area;
-        let area = Rect::new(a.x / m.scale, a.y / m.scale, a.w / m.scale, a.h / m.scale);
-        let mut open = here.restore(&[area], min, true);
-        open.position = open.position.map(|(x, y)| (x / to, y / to));
-        open
-    };
+    let on = |m: &Monitor| saved.restore_scaled(&[m.area], min, true, primary.scale, m.scale, zoom);
     let moved = |open: &Restored| match (open.position, saved.x, saved.y) {
         (Some((x, y)), Some(sx), Some(sy)) => (x - sx).abs() + (y - sy).abs(),
         _ => f32::MAX,
@@ -103,10 +94,10 @@ mod tests {
     #[test]
     fn one_scaled_monitor_keeps_the_place_and_fits_the_size() {
         let laptop = [monitor(0.0, 0.0, 1920.0, 1032.0, 1.5)];
-        assert_eq!(restore(&at(100.0, 50.0), &laptop, MIN).position, Some((100.0, 50.0)));
+        assert_eq!(restore(&at(100.0, 50.0), &laptop, MIN, 1.0).position, Some((100.0, 50.0)));
         // 1920x1032 at 150 % is 1280x688: a window saved on a larger monitor fits it.
         let big = WindowState { width: 1600.0, height: 950.0, ..at(-32000.0, -32000.0) };
-        let open = restore(&big, &laptop, MIN);
+        let open = restore(&big, &laptop, MIN, 1.0);
         assert_eq!((open.size, open.position), ((1280.0, 688.0), None));
     }
 
@@ -116,16 +107,31 @@ mod tests {
         let two = [monitor(0.0, 0.0, 1920.0, 1032.0, 1.5), monitor(1920.0, 0.0, 1920.0, 1040.0, 1.0)];
         // At physical 2520,60 on the second one: kept, and 1600 wide is not too large there.
         let saved = WindowState { width: 1300.0, height: 950.0, ..at(1680.0, 40.0) };
-        let open = restore(&saved, &two, MIN);
+        let open = restore(&saved, &two, MIN, 1.0);
         assert_eq!((open.size, open.position), ((1300.0, 950.0), Some((1680.0, 40.0))));
         // The same two the other way round: physical 2100,60 on the scaled one.
         let two = [monitor(0.0, 0.0, 1920.0, 1040.0, 1.0), monitor(1920.0, 0.0, 2880.0, 1752.0, 1.5)];
-        assert_eq!(restore(&at(2100.0, 60.0), &two, MIN).position, Some((2100.0, 60.0)));
+        assert_eq!(restore(&at(2100.0, 60.0), &two, MIN, 1.0).position, Some((2100.0, 60.0)));
+    }
+
+    #[test]
+    fn the_zoom_neither_moves_nor_shrinks_the_window() {
+        // 1800x900 real pixels at 900,75: fits a 1920x1032 one at 150 %, moved in as far as it needs.
+        let laptop = [monitor(0.0, 0.0, 1920.0, 1032.0, 1.5)];
+        let saved = WindowState { width: 1600.0, height: 800.0, ..at(600.0, 50.0) };
+        let open = restore(&saved, &laptop, MIN, 0.75);
+        let (x, y) = open.position.expect("a place");
+        assert_eq!((open.size, x.round(), y.round()), ((1600.0, 800.0), 80.0, 50.0));
+        // 1125x675 of them.
+        let saved = WindowState { width: 500.0, height: 300.0, ..at(100.0, 50.0) };
+        let open = restore(&saved, &laptop, MIN, 1.5);
+        let (x, y) = open.position.expect("a place");
+        assert_eq!((open.size, x.round(), y.round()), ((500.0, 300.0), 100.0, 50.0));
     }
 
     #[test]
     fn no_monitors_no_place() {
-        assert_eq!(restore(&at(10.0, 10.0), &[], MIN).position, None);
+        assert_eq!(restore(&at(10.0, 10.0), &[], MIN, 1.0).position, None);
     }
 
     #[cfg(windows)]
@@ -136,6 +142,6 @@ mod tests {
         assert!(first.area.w >= 640.0 && first.area.h >= 480.0 && first.scale >= 1.0, "{found:?}");
         let (x, y) = (first.area.x / first.scale + 20.0, first.area.y / first.scale + 20.0);
         let saved = WindowState { width: 500.0, height: 300.0, ..at(x, y) };
-        assert_eq!(restore(&saved, &found, MIN).position, Some((x, y)));
+        assert_eq!(restore(&saved, &found, MIN, 1.0).position, Some((x, y)));
     }
 }
