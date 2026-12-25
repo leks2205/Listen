@@ -117,6 +117,15 @@ pub fn error_text(e: &dyn std::error::Error) -> String {
     format!("{text}: {cause}")
 }
 
+/// Whether a redirect from `from` to `to` (URLs) leaves the encryption: the password or token of a request
+/// would go on readable, so the clients of the servers don't follow it ([`LEAVES_HTTPS`]).
+pub fn leaves_https(from: &str, to: &str) -> bool {
+    from.starts_with("https:") && !to.starts_with("https:")
+}
+
+/// Why a redirect is not followed ([`leaves_https`]).
+pub const LEAVES_HTTPS: &str = "the server sends on from https to http";
+
 pub type Result<T> = std::result::Result<T, SourceError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1437,6 +1446,13 @@ mod tests {
         assert_eq!(text("no route to http://music.example.com/x?p=1".into()), "error sending request");
         assert_eq!(text("error sending request".into()), "error sending request");
         assert_eq!(error_text(&std::fmt::Error), std::fmt::Error.to_string());
+    }
+
+    #[test]
+    fn only_a_redirect_that_leaves_https_is_refused() {
+        let (http, https) = ("http://music.example.com/a", "https://music.example.com/b");
+        assert!(leaves_https(https, http));
+        assert!(!leaves_https(http, https) && !leaves_https(http, http) && !leaves_https(https, https));
     }
 
     #[test]

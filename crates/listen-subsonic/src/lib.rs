@@ -145,6 +145,18 @@ pub fn client_builder(ignore_ssl: bool) -> reqwest::ClientBuilder {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(30))
         .danger_accept_invalid_certs(ignore_ssl)
+        .redirect(redirect_policy())
+}
+
+/// Follows redirects like reqwest does, except from https to http.
+fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|hop| {
+        let from = hop.previous().last();
+        if from.is_some_and(|from| listen_source::leaves_https(from.as_str(), hop.url().as_str())) {
+            return hop.error(listen_source::LEAVES_HTTPS);
+        }
+        reqwest::redirect::Policy::default().redirect(hop)
+    })
 }
 
 /// A request that got no answer, with the reason.
