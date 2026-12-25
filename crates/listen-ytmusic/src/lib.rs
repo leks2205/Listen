@@ -2291,11 +2291,20 @@ mod tests {
 
     /// An account whose cookies can be read again (`reads` counts it), with these answers to come.
     fn account(answers: &[&str]) -> (YouTubeMusic, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+        account_reading(answers, || {})
+    }
+
+    /// As [`account`]; `reading` runs while the browser's cookies are read again.
+    fn account_reading(
+        answers: &[&str],
+        reading: impl Fn() + Send + Sync + 'static,
+    ) -> (YouTubeMusic, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
         let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let token = token::CookieToken::offline_browser("SAPISID=old", {
             let reads = reads.clone();
             move || {
                 reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                reading();
                 Ok("SAPISID=new".to_string())
             }
         });
@@ -2334,20 +2343,34 @@ mod tests {
     #[tokio::test]
     async fn signed_out_requests_do_not_ask_the_browser_again_and_again() {
         use std::sync::atomic::Ordering::SeqCst;
-        // The four parts of a search at once, all signed out also with the new cookies: one read.
-        let (yt, reads) = account(&[SIGNED_OUT; 8]);
-        assert!(yt.search("x", 10).await.is_err());
+        // The four parts of a search, all under way before the new cookies are there, and signed out with
+        // these, too: one read, each part repeated once.
+        let (all_asked, wait) = std::sync::mpsc::channel::<()>();
+        let wait = std::sync::Mutex::new(wait);
+        let (yt, reads) = account_reading(&[SIGNED_OUT; 8], move || {
+            let _ = wait.lock().unwrap().recv();
+        });
+        let (found, ()) = tokio::join!(yt.search("x", 10), async {
+            while left(&yt) > 4 {
+                tokio::task::yield_now().await;
+            }
+            // Lets the reader go on, now and later.
+            drop(all_asked);
+        });
+        assert!(found.is_err());
         assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
-        // Right after that no other read, and no repeat with the same cookies.
+        // Asked with the new cookies and refused: no other read right after that one, and no repeat.
+        let session = yt.session.clone().unwrap();
+        let hour = Duration::from_secs(3600);
+        session.set_again_at(Instant::now() + hour);
         answers(&yt, &[SIGNED_OUT.into(), "{}".into()]);
         assert!(matches!(yt.set_favorite(&["a".into()], true).await, Err(SourceError::Auth(_))));
         assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
-        // A moment later the browser may have them.
-        tokio::time::sleep(Duration::from_millis(2100)).await;
-        answers(&yt, &["{}".into()]);
+        // A moment later the browser may have others.
+        session.set_again_at(Instant::now() - token::RETRY_AFTER);
         yt.fake.lock().unwrap().push_front(Ok(SIGNED_OUT.into()));
         yt.set_favorite(&["a".into()], true).await.unwrap();
-        assert_eq!(reads.load(SeqCst), 2);
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 2));
     }
 
     #[tokio::test]
