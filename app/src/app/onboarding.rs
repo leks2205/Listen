@@ -77,6 +77,8 @@ impl Listen {
             OnboardMsg::Language(code) => {
                 self.config.settings.appearance.language = code.clone();
                 crate::i18n::set_language(crate::i18n::resolve(&code));
+                #[cfg(any(target_os = "linux", windows))]
+                self.republish_tray();
                 self.save_config();
             }
             OnboardMsg::Finish => {

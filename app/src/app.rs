@@ -3235,6 +3235,13 @@ impl Listen {
         Task::batch([task, self.sync_integrations()])
     }
 
+    /// Makes the next [`Self::sync_tray`] send everything again: a new icon, or another language.
+    #[cfg(any(target_os = "linux", windows))]
+    pub(crate) fn republish_tray(&mut self) {
+        self.tray_published = (false, String::from("\u{0}"));
+        self.published.tray = None;
+    }
+
     #[cfg(any(target_os = "linux", windows))]
     fn sync_tray(&mut self) -> Task<Message> {
         // Switched off: the icon left with its subscription, nothing may be hidden in it any more.
@@ -4449,8 +4456,7 @@ impl Listen {
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Ready(handle)) => {
                 self.tray = Some(handle);
-                self.tray_published = (false, String::from("\u{0}"));
-                self.published.tray = None;
+                self.republish_tray();
             }
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Unavailable) => {
