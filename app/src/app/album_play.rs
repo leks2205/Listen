@@ -183,6 +183,9 @@ impl Listen {
         if reseed || self.ai_dj_on() {
             self.dj_reseed();
         }
+        if self.similar_after.take() == Some(self.album_list_gen) {
+            return Task::batch([start, self.fetch_autodj()]);
+        }
         start
     }
 
@@ -473,6 +476,26 @@ mod tests {
         // The user's own song carries no reason; the album tracks around it say whose album they are.
         assert!(s.queue.iter().all(|i| !i.auto));
         assert!(s.queue.iter().any(|i| i.why.as_ref().is_some_and(|w| w.picker == Picker::Album)));
+    }
+
+    #[test]
+    fn a_radio_with_album_play_is_seeded_by_its_own_song() {
+        let mut s = boot();
+        s.config.settings.auto_dj.enabled = false;
+        s.demo = false;
+        s.queue.set(crate::demo::album_songs(0), 0);
+        let song = crate::demo::album_songs(2)[1].clone();
+        let fake = Counting { playlist: vec![], reads: Default::default(), writes: Default::default() };
+        s.sources.insert(song.server_id.clone(), std::sync::Arc::new(fake));
+        use crate::app::menu::{MenuAction, MenuMsg};
+        let _ = s.update(Message::Menu(MenuMsg::Songs(MenuAction::StartRadio, Ok(vec![song.clone()]))));
+        assert!(!s.autodj_busy, "not yet: the old song still plays");
+        let generation = s.album_list_gen;
+        let first = expanded(user_picks(vec![song.clone()]), &HashSet::new(), 1);
+        let for_first = AlbumPlayFor::ListFirst { generation, list: vec![song], reseed: false, source: None };
+        let _ = s.update(Message::AlbumPlayExpanded(for_first, first));
+        assert_eq!(ids(&s), album_ids(2));
+        assert!(s.autodj_busy, "similar songs are on their way");
     }
 
     /// A list of two albums was started with Play; its first album is there, the second still on its way.

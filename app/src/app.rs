@@ -675,6 +675,8 @@ pub struct Listen {
     album_play_seen: std::collections::HashSet<String>,
     /// Stale guard of a list started with Play while Album Play is on (its albums arrive later).
     album_list_gen: u64,
+    /// "Start radio" with Album Play on: similar songs are asked for once this list (`album_list_gen`) plays.
+    similar_after: Option<u64>,
     /// Tests: the picks the last Auto-DJ fill handed to Album Play (the album task does not run there).
     #[cfg(test)]
     album_play_pending: Option<Vec<(Song, listen_core::queue::Why)>>,
@@ -1306,6 +1308,7 @@ impl Listen {
             session_played: Default::default(),
             album_play_seen: Default::default(),
             album_list_gen: 0,
+            similar_after: None,
             #[cfg(test)]
             album_play_pending: None,
             dj_picks_counted: 0,
