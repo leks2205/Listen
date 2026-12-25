@@ -1773,7 +1773,7 @@ impl YouTubeMusic {
 
     /// Sends a raw InnerTube request and parses the answer.
     async fn raw(&self, q: &library::RawPost) -> Result<serde_json::Value> {
-        let text = self.raw_json(q).await?;
+        let text = if q.only_reads() { self.raw_json(q).await? } else { self.send(q, 0).await? };
         serde_json::from_str(&text).map_err(|e| SourceError::Other(format!("{}: {e}", q.path)))
     }
 
@@ -2092,6 +2092,20 @@ mod tests {
         let refused = yt.set_favorite(&["vidA".into()], true).await;
         assert!(matches!(refused, Err(SourceError::Auth(_))), "{refused:?}");
         assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn a_change_without_an_answer_is_not_sent_again() {
+        let lost = || Err(SourceError::Network("connection reset".into()));
+        let (yt, _) = account(&[]);
+        // YouTube may have made the playlist before the connection broke: a repeat makes a second one.
+        yt.fake.lock().unwrap().extend([lost(), Ok(r#"{"playlistId":"PL2"}"#.into())]);
+        assert!(matches!(yt.create_playlist("Road", &[]).await, Err(SourceError::Network(_))));
+        assert_eq!(left(&yt), 1);
+        // Reading is asked again.
+        yt.fake.lock().unwrap().push_front(lost());
+        yt.raw(&library::RawPost::new("next", serde_json::json!({}))).await.unwrap();
+        assert_eq!(left(&yt), 0);
     }
 
     #[tokio::test]
