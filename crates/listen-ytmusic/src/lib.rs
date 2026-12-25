@@ -80,6 +80,12 @@ pub struct PlaylistEntry {
     pub set_video_id: Option<String>,
 }
 
+/// The entries of a playlist read so far, all from one load.
+struct Entries {
+    load: u64,
+    list: Vec<PlaylistEntry>,
+}
+
 pub struct YouTubeMusic {
     server_id: ServerId,
     yt: YtMusic<token::CookieToken>,
@@ -88,15 +94,19 @@ pub struct YouTubeMusic {
     ytdlp: ytdlp::YtDlp,
     songs: Mutex<Option<CachedSongs>>,
     albums: Mutex<Option<Cached<Album>>>,
-    /// Complete playlists by browse id, and ones being loaded page by page.
+    /// Complete playlists by browse id.
     playlist_cache: Mutex<std::collections::HashMap<String, Cached<Song>>>,
     /// When Listen last edited each playlist. YouTube Music shows its own edits with a delay, so a read
     /// shortly after an edit is not cached.
     edited: std::sync::Mutex<std::collections::HashMap<String, Instant>>,
-    playlist_partial: Mutex<std::collections::HashMap<String, Vec<Song>>>,
+    /// Playlists being loaded page by page: the number of the load and its songs so far.
+    playlist_partial: Mutex<std::collections::HashMap<String, (u64, Vec<Song>)>>,
     /// The entries of the playlists read so far, in list order: the ids that
     /// removing and moving address (see [`PlaylistEntry`]).
-    playlist_items: std::sync::Mutex<std::collections::HashMap<String, Vec<PlaylistEntry>>>,
+    playlist_items: std::sync::Mutex<std::collections::HashMap<String, Entries>>,
+    /// Numbers the loads of playlists: the same list can be read twice at a time (left and opened again,
+    /// or played while its page still loads), and the pages of the two must not mix.
+    loads: std::sync::atomic::AtomicU64,
     guest: bool,
     /// The last artist page fetched: the page, the albums, the top songs and the
     /// related artists all come from the same response. It also holds `subscribed` (the
@@ -223,20 +233,23 @@ fn playlist_browse_id(id: &str) -> String {
     if id.starts_with("VL") || id == UPLOADS_PLAYLIST { id.to_string() } else { format!("VL{id}") }
 }
 
-/// Page cursors for [`MusicSource::playlist_page`]: the continuation style + token.
-fn encode_cursor(c: &home::Continuation) -> String {
+/// Page cursors for [`MusicSource::playlist_page`]: the continuation style, the load the page belongs to
+/// and the token.
+fn encode_cursor(load: u64, c: &home::Continuation) -> String {
     match c {
-        home::Continuation::Body(t) => format!("B|{t}"),
-        home::Continuation::Params(t) => format!("P|{t}"),
+        home::Continuation::Body(t) => format!("B{load}|{t}"),
+        home::Continuation::Params(t) => format!("P{load}|{t}"),
     }
 }
 
-fn decode_cursor(s: &str) -> Option<home::Continuation> {
-    match s.split_once('|')? {
-        ("B", t) => Some(home::Continuation::Body(t.to_string())),
-        ("P", t) => Some(home::Continuation::Params(t.to_string())),
-        _ => None,
-    }
+fn decode_cursor(s: &str) -> Option<(u64, home::Continuation)> {
+    let (head, token) = s.split_once('|')?;
+    let continuation = match head.get(..1)? {
+        "B" => home::Continuation::Body(token.to_string()),
+        "P" => home::Continuation::Params(token.to_string()),
+        _ => return None,
+    };
+    Some((head[1..].parse().ok()?, continuation))
 }
 
 /// Whether a library page is YouTube's "nothing here yet" message.
@@ -344,6 +357,7 @@ impl YouTubeMusic {
             edited: std::sync::Mutex::default(),
             playlist_partial: Mutex::default(),
             playlist_items: std::sync::Mutex::default(),
+            loads: std::sync::atomic::AtomicU64::new(0),
             artist_page: std::sync::Mutex::default(),
             #[cfg(test)]
             fake: std::sync::Mutex::default(),
@@ -1191,7 +1205,7 @@ impl MusicSource for YouTubeMusic {
         let mut out = vec![self.playlist_stub(LIKED_PLAYLIST, "Liked Music", None, &[], None)];
         out[0].editable = false;
         // Uploaded music shows as a list of its own, only if there is any.
-        match self.browse_page(UPLOADS_PLAYLIST, None).await {
+        match self.browse_page(UPLOADS_PLAYLIST, self.next_load(), None).await {
             Ok((songs, _)) if !songs.is_empty() => {
                 let mut uploads = self.playlist_stub(UPLOADS_PLAYLIST, "Uploads", None, &[], None);
                 uploads.editable = false;
@@ -1235,23 +1249,30 @@ impl MusicSource for YouTubeMusic {
         {
             return Ok((songs, None));
         }
-        let continuation = cursor.and_then(decode_cursor);
+        let (load, continuation) = match cursor.and_then(decode_cursor) {
+            Some((load, continuation)) => (load, Some(continuation)),
+            None => (self.next_load(), None),
+        };
         let first = continuation.is_none();
-        let (songs, next) = self.browse_page(&browse_id, continuation).await?;
+        let (songs, next) = self.browse_page(&browse_id, load, continuation).await?;
         let mut partial = self.playlist_partial.lock().await;
-        let so_far = partial.entry(browse_id.clone()).or_default();
-        if first {
-            so_far.clear();
+        match partial.get_mut(&browse_id) {
+            Some((of, so_far)) if *of == load => so_far.extend(songs.iter().cloned()),
+            // A page of an older load that is late changes nothing.
+            Some((of, _)) if !first || *of > load => {}
+            None if !first => {}
+            _ => {
+                partial.insert(browse_id.clone(), (load, songs.clone()));
+            }
         }
-        so_far.extend(songs.iter().cloned());
-        if next.is_none() {
+        if next.is_none() && partial.get(&browse_id).is_some_and(|(of, _)| *of == load) {
             // Complete: later opens (and Tracks/Favorites for Liked Music) use the cache.
-            let all = partial.remove(&browse_id).unwrap_or_default();
+            let (_, all) = partial.remove(&browse_id).unwrap_or_default();
             if self.cacheable(&browse_id) {
                 self.playlist_cache.lock().await.insert(browse_id, Cached { at: Instant::now(), items: all });
             }
         }
-        Ok((songs, next.as_ref().map(encode_cursor)))
+        Ok((songs, next.map(|n| encode_cursor(load, &n))))
     }
 
     async fn add_to_playlist(&self, id: &str, songs: &[String]) -> Result<()> {
@@ -1363,7 +1384,7 @@ impl MusicSource for YouTubeMusic {
         self.edit_playlist(id, library::remove_actions(&chosen)).await?;
         // The entries that are left keep their ids.
         let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = all.get_mut(&browse_id) {
+        if let Some(list) = all.get_mut(&browse_id).map(|k| &mut k.list) {
             let mut drop: Vec<usize> = indices.to_vec();
             drop.sort_unstable_by(|a, b| b.cmp(a));
             drop.dedup();
@@ -1394,7 +1415,9 @@ impl MusicSource for YouTubeMusic {
         self.forget_cache(&browse_id).await;
         self.edit_playlist(id, vec![library::move_action(&moved, before.as_deref())]).await?;
         let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(list) = all.get_mut(&browse_id).filter(|l| from < l.len() && to < l.len()) {
+        if let Some(list) =
+            all.get_mut(&browse_id).map(|k| &mut k.list).filter(|l| from < l.len() && to < l.len())
+        {
             let entry = list.remove(from);
             list.insert(to, entry);
         }
@@ -1832,8 +1855,9 @@ impl YouTubeMusic {
         let mut songs = Vec::new();
         let mut cursor = None;
         let mut seen = std::collections::HashSet::new();
+        let load = self.next_load();
         for _ in 0..1000 {
-            let (page, next) = self.browse_page(browse_id, cursor.take()).await?;
+            let (page, next) = self.browse_page(browse_id, load, cursor.take()).await?;
             songs.extend(page);
             match next {
                 Some(c) if seen.insert(c.token().to_string()) => cursor = Some(c),
@@ -1843,10 +1867,16 @@ impl YouTubeMusic {
         Ok(songs)
     }
 
-    /// One page of a song list.
+    /// The number of a new load of a playlist (newer loads have higher ones).
+    fn next_load(&self) -> u64 {
+        self.loads.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+    }
+
+    /// One page of a song list, as part of `load`.
     async fn browse_page(
         &self,
         browse_id: &str,
+        load: u64,
         continuation: Option<home::Continuation>,
     ) -> Result<(Vec<Song>, Option<home::Continuation>)> {
         let first = continuation.is_none();
@@ -1855,7 +1885,7 @@ impl YouTubeMusic {
         let json: serde_json::Value =
             serde_json::from_str(&raw).map_err(|e| SourceError::Other(format!("{browse_id}: {e}")))?;
         let (page, next) = home::song_page(&json);
-        self.note_entries(browse_id, first, &page);
+        self.note_entries(browse_id, load, first, &page);
         if page.is_empty() && browse_id == UPLOADS_PLAYLIST {
             let keys: Vec<&str> =
                 json.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
@@ -1895,8 +1925,9 @@ impl YouTubeMusic {
         self.playlist_cache.lock().await.remove(browse_id);
     }
 
-    /// Keeps the entry ids of a page of a playlist (the first page starts the list again).
-    fn note_entries(&self, browse_id: &str, first: bool, page: &[home::Item]) {
+    /// Keeps the entry ids of a page of a playlist. The first page of a load starts the list again; the
+    /// pages of an older one that is still under way are ignored from then on.
+    fn note_entries(&self, browse_id: &str, load: u64, first: bool, page: &[home::Item]) {
         let entries = page.iter().filter_map(|i| match i {
             home::Item::Song { video_id, set_video_id, .. } => {
                 Some(PlaylistEntry { video_id: video_id.clone(), set_video_id: set_video_id.clone() })
@@ -1904,35 +1935,34 @@ impl YouTubeMusic {
             _ => None,
         });
         let mut all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
-        let list = all.entry(browse_id.to_string()).or_default();
+        let known = all.get_mut(browse_id);
         if first {
-            list.clear();
+            if known.is_none_or(|k| k.load < load) {
+                all.insert(browse_id.to_string(), Entries { load, list: entries.collect() });
+            }
+        } else if let Some(known) = known.filter(|k| k.load == load) {
+            known.list.extend(entries);
         }
-        list.extend(entries);
+    }
+
+    fn known_entries(&self, browse_id: &str) -> Vec<PlaylistEntry> {
+        let all = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner());
+        all.get(browse_id).map(|k| k.list.clone()).unwrap_or_default()
     }
 
     /// The entries of a playlist, at least `need` of them: those read earlier, else the
     /// playlist is read again.
     async fn entries_of(&self, id: &str, need: usize) -> Result<Vec<PlaylistEntry>> {
         let browse_id = playlist_browse_id(id);
-        let known = self.playlist_items.lock().unwrap_or_else(|e| e.into_inner()).get(&browse_id).cloned();
-        match known {
-            Some(list) if list.len() >= need => Ok(list),
-            _ => {
-                self.browse_songs(&browse_id).await?;
-                let list = self
-                    .playlist_items
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&browse_id)
-                    .cloned()
-                    .unwrap_or_default();
-                if list.len() < need {
-                    return Err(SourceError::Other("the playlist changed; open it again".into()));
-                }
-                Ok(list)
-            }
+        let mut list = self.known_entries(&browse_id);
+        if list.len() < need {
+            self.browse_songs(&browse_id).await?;
+            list = self.known_entries(&browse_id);
         }
+        if list.len() < need {
+            return Err(listen_source::playlist_changed());
+        }
+        Ok(list)
     }
 
     /// Sends `actions` to `browse/edit_playlist`.
@@ -2022,7 +2052,7 @@ mod tests {
         });
         *yt.albums.lock().await = Some(Cached { at: Instant::now(), items: vec![] });
         yt.playlist_cache.lock().await.insert("PL1".into(), Cached { at: Instant::now(), items: vec![] });
-        yt.playlist_partial.lock().await.insert("PL2".into(), vec![]);
+        yt.playlist_partial.lock().await.insert("PL2".into(), (1, vec![]));
         yt.refresh().await;
         assert!(yt.songs.lock().await.is_none() && yt.albums.lock().await.is_none());
         assert!(yt.playlist_cache.lock().await.is_empty() && yt.playlist_partial.lock().await.is_empty());
@@ -2115,6 +2145,72 @@ mod tests {
         yt.fake.lock().unwrap().push_front(lost());
         yt.raw(&library::RawPost::new("next", serde_json::json!({}))).await.unwrap();
         assert_eq!(left(&yt), 0);
+    }
+
+    /// A page of a playlist: its songs, each entry with an id of its own ("a" is entry "S-a"), and the
+    /// token of the next page.
+    fn page(first: bool, songs: &[&str], next: Option<&str>) -> String {
+        let mut items: Vec<serde_json::Value> = songs
+            .iter()
+            .map(|s| {
+                let title = serde_json::json!({"text": {"runs": [{"text": s}]}});
+                serde_json::json!({"musicResponsiveListItemRenderer": {
+                    "playlistItemData": {"videoId": s, "playlistSetVideoId": format!("S-{s}")},
+                    "flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": title}],
+                }})
+            })
+            .collect();
+        items.extend(next.map(|t| {
+            serde_json::json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": t}}}})
+        }));
+        if first {
+            serde_json::json!({"contents": {"musicPlaylistShelfRenderer": {"contents": items}}}).to_string()
+        } else {
+            serde_json::json!({"onResponseReceivedActions": [
+                {"appendContinuationItemsAction": {"continuationItems": items}}
+            ]})
+            .to_string()
+        }
+    }
+
+    fn answers(yt: &YouTubeMusic, answers: &[String]) {
+        yt.fake.lock().unwrap().extend(answers.iter().cloned().map(Ok));
+    }
+
+    fn entries(yt: &YouTubeMusic) -> Vec<String> {
+        yt.known_entries("VLPL1").into_iter().map(|e| e.video_id).collect()
+    }
+
+    #[tokio::test]
+    async fn two_loads_of_a_playlist_do_not_mix() {
+        let (one, two, three) =
+            (page(true, &["a", "b"], Some("T2")), page(false, &["c"], Some("T3")), page(false, &["d"], None));
+        let all = ["a", "b", "c", "d"];
+        // Opened, left while the second page loads, opened again: the old second page comes late.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[one.clone(), one.clone(), two.clone(), two.clone(), three.clone(), three.clone()]);
+        let (_, old) = yt.playlist_page("PL1", None).await.unwrap();
+        let (_, new) = yt.playlist_page("PL1", None).await.unwrap();
+        let (_, old) = yt.playlist_page("PL1", old.as_deref()).await.unwrap();
+        let (_, new) = yt.playlist_page("PL1", new.as_deref()).await.unwrap();
+        // The old load ends first: its list is not the whole playlist's.
+        yt.playlist_page("PL1", old.as_deref()).await.unwrap();
+        assert!(yt.cached_playlist("VLPL1").await.is_none());
+        yt.playlist_page("PL1", new.as_deref()).await.unwrap();
+        assert_eq!(entries(&yt), all);
+        let cached: Vec<String> =
+            yt.cached_playlist("VLPL1").await.unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(cached, all);
+
+        // Played while its page still loads: the page goes on and does not append to the other read.
+        let (yt, _) = account(&[]);
+        answers(&yt, &[one.clone(), one, two.clone(), three.clone(), two, three]);
+        let (_, next) = yt.playlist_page("PL1", None).await.unwrap();
+        assert_eq!(yt.playlist_songs("PL1").await.unwrap().len(), 4);
+        let (_, next) = yt.playlist_page("PL1", next.as_deref()).await.unwrap();
+        yt.playlist_page("PL1", next.as_deref()).await.unwrap();
+        assert_eq!(entries(&yt), all);
+        assert_eq!(yt.cached_playlist("VLPL1").await.unwrap().len(), 4);
     }
 
     #[tokio::test]
