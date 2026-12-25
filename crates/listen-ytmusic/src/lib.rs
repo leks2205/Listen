@@ -170,6 +170,12 @@ where
     }
 }
 
+/// Whether a request that failed on the way after `waited` is repeated. Not after the full silence: the
+/// next one would most likely wait as long, and the error shows only after the last.
+fn ask_again(failed: u64, retries: u64, waited: Duration) -> bool {
+    failed < retries && waited < token::SILENCE
+}
+
 /// An error text without the request's address: ytmapi-rs hands over reqwest's text, " for url (…)"
 /// included, and that is a long line of parameters nobody can use.
 pub(crate) fn without_url(text: &str) -> String {
@@ -375,8 +381,9 @@ impl YouTubeMusic {
 
     fn with_token(server_id: ServerId, token: token::CookieToken, guest: bool) -> Result<Self> {
         let session = token.session().can_refresh().then(|| token.session());
-        let yt =
-            ytmapi_rs::YtMusicBuilder::new_rustls_tls().with_auth_token(token).build().map_err(source_err)?;
+        let yt = token::client()
+            .and_then(|c| ytmapi_rs::YtMusicBuilder::new_with_client(c).with_auth_token(token).build())
+            .map_err(source_err)?;
         Ok(Self {
             session,
             server_id,
@@ -1887,7 +1894,7 @@ impl YouTubeMusic {
                     }
                 }
                 Err(SourceError::Auth(e)) => return Err(SourceError::Auth(e)),
-                Err(e) if failed < retries => {
+                Err(e) if ask_again(failed, retries, asked.elapsed()) => {
                     failed += 1;
                     tracing::debug!("retrying after: {e}");
                     tokio::time::sleep(Duration::from_millis(400 * failed)).await;
@@ -2399,6 +2406,15 @@ mod tests {
         yt.fake.lock().unwrap().push_front(lost());
         yt.raw(&library::RawPost::new("next", serde_json::json!({}))).await.unwrap();
         assert_eq!(left(&yt), 0);
+    }
+
+    #[test]
+    fn youtube_music_is_asked_once_when_it_says_nothing() {
+        let broken_off = Duration::from_secs(1);
+        assert!(ask_again(0, 2, broken_off) && ask_again(1, 2, broken_off));
+        assert!(!ask_again(2, 2, broken_off));
+        assert!(!ask_again(0, 0, broken_off), "a change");
+        assert!(!ask_again(0, 2, token::SILENCE), "two more waits before the error shows");
     }
 
     /// A page of a playlist: its songs, each entry with an id of its own ("a" is entry "S-a", its second

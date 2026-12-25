@@ -24,10 +24,12 @@ tokio = { workspace = true, features = ["fs", "rt"] }
 tracing.workspace = true
 rand.workspace = true
 futures = "0.3"
-ytmapi-rs = { version = "0.3.3", default-features = false, features = ["rustls", "simplified-queries"] }
+ytmapi-rs = { version = "0.3.3", default-features = false, features = ["rustls", "simplified-queries", "reqwest"] }
+# ytmapi-rs's own version of reqwest, to give its client time limits.
+reqwest013 = { package = "reqwest", version = "0.13.5", default-features = false, features = ["rustls"] }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }
 
 
 [target.'cfg(windows)'.dependencies]

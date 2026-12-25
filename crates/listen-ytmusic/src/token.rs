@@ -30,6 +30,9 @@ const SESSION_MAX_AGE: Duration = Duration::from_secs(10 * 60);
 /// again before the next request, whatever their age.
 static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 
+/// How long YouTube Music may send nothing before a request counts as failed.
+pub(crate) const SILENCE: Duration = Duration::from_secs(30);
+
 /// How long a refresh forced by a signed-out answer waits before it tries again: the browser may
 /// need a moment to store the rotated token, and a locked keyring is not asked on every request.
 pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(2);
@@ -350,6 +353,21 @@ impl CookieToken {
     }
 }
 
+/// The HTTP client of every request to YouTube Music: ytmapi-rs's own has no time limit at all. The limit
+/// is on silence and not on the whole request: a long answer on a slow connection arrives in full.
+pub(crate) fn client() -> ytmapi_rs::Result<ytmapi_rs::Client> {
+    client_with(SILENCE)
+}
+
+fn client_with(silence: Duration) -> ytmapi_rs::Result<ytmapi_rs::Client> {
+    let client = reqwest013::Client::builder()
+        .use_rustls_tls()
+        .connect_timeout(Duration::from_secs(10))
+        .read_timeout(silence)
+        .build()?;
+    Ok(ytmapi_rs::Client::new_from_reqwest_client(client))
+}
+
 /// The web client version from the page (like ytmapi-rs), or ytmusicapi's
 /// date-based fallback.
 async fn client_version(cookies: &str) -> String {
@@ -580,5 +598,53 @@ mod tests {
         assert!(session.due(), "after RETRY_AFTER it is tried again");
         session.clear_stale();
         assert!(!session.due());
+    }
+
+    /// A server on this machine that takes requests and answers each with `pieces`, `gap` apart, and then
+    /// keeps the connection open.
+    async fn server(pieces: &'static [&'static str], gap: Duration) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                tokio::spawn(async move {
+                    let _ = socket.read(&mut [0; 4096]).await;
+                    for piece in pieces {
+                        tokio::time::sleep(gap).await;
+                        let _ = socket.write_all(piece.as_bytes()).await;
+                    }
+                    std::future::pending::<()>().await;
+                });
+            }
+        });
+        url
+    }
+
+    async fn ask(url: &str, silence: Duration) -> ytmapi_rs::Result<String> {
+        let headers = [("Accept", Cow::from("*/*"))];
+        let answer = client_with(silence)?.post_json_query(url, headers, &serde_json::json!({}), &()).await?;
+        Ok(answer.text)
+    }
+
+    #[tokio::test]
+    async fn a_request_ends_when_youtube_music_says_nothing() {
+        let limit = Duration::from_millis(300);
+        // Not a word, or half an answer.
+        for pieces in [&[][..], &["HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n", "half"][..]] {
+            let url = server(pieces, Duration::ZERO).await;
+            let asked = tokio::time::timeout(Duration::from_secs(10), ask(&url, limit)).await;
+            let error = asked.expect("the request ends by itself").unwrap_err();
+            // The connection failed, not the sign-in.
+            assert!(matches!(crate::source_err(error), listen_source::SourceError::Network(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_answer_is_not_cut_off() {
+        let pieces = &["HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n", "a", "b", "c", "d", "e"];
+        let url = server(pieces, Duration::from_millis(300)).await;
+        // It takes 1.8 s in all.
+        assert_eq!(ask(&url, Duration::from_millis(1500)).await.unwrap(), "abcde");
     }
 }

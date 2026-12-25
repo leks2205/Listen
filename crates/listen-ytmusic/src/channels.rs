@@ -98,9 +98,8 @@ fn text(v: Option<&Value>) -> String {
 }
 
 async fn raw(token: CookieToken, path: &'static str, body: Map<String, Value>) -> Result<Value, String> {
-    let yt = ytmapi_rs::YtMusicBuilder::new_rustls_tls()
-        .with_auth_token(token)
-        .build()
+    let yt = crate::token::client()
+        .and_then(|c| ytmapi_rs::YtMusicBuilder::new_with_client(c).with_auth_token(token).build())
         .map_err(|e| e.to_string())?;
     let text = yt
         .raw_json_query::<RawQuery>(&RawQuery { path, body })
