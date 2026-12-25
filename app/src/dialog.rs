@@ -113,8 +113,15 @@ fn commands(pick: &Pick<'_>, folder: bool) -> Vec<Command> {
 #[cfg(windows)]
 fn commands(pick: &Pick<'_>, folder: bool) -> Vec<Command> {
     let mut ps = Command::new("powershell");
-    ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(powershell_script(pick, folder));
+    ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(utf8(&powershell_script(pick, folder)));
     vec![ps]
+}
+
+/// `script` with its output in UTF-8, which [`run`] reads: PowerShell would write it in the console's old code
+/// page, which has no Korean, say, and other bytes for umlauts.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn utf8(script: &str) -> String {
+    format!("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; {script}")
 }
 
 /// The PowerShell snippet for a Windows Forms dialog; prints the chosen path.
@@ -165,5 +172,14 @@ mod tests {
         assert!(file.contains("Cookie exports (*.json;*.txt)|*.json;*.txt|All files|*.*"));
         let folder = powershell_script(&pick, true);
         assert!(folder.contains("FolderBrowserDialog") && folder.ends_with("$d.SelectedPath }"));
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_picked_path_keeps_its_umlauts_and_korean() {
+        let path = "C:\\J\u{fc}rgen \u{c74c}\u{c545}";
+        let mut ps = Command::new("powershell");
+        ps.args(["-NoProfile", "-NonInteractive", "-Command"]).arg(utf8(&format!("'{path}'")));
+        assert_eq!(run(vec![ps]).await, Some(PathBuf::from(path)));
     }
 }
