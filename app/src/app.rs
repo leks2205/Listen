@@ -3751,11 +3751,7 @@ impl Listen {
                 if self.config.settings.playback.fade_on_pause {
                     return Task::batch([cancel, self.fade_pause(pause)]);
                 }
-                return Task::batch([
-                    cancel,
-                    self.player_task(move |p| async move { p.set_paused(pause).await }),
-                    self.voice_task(move |v| async move { v.set_paused(pause).await }),
-                ]);
+                return Task::batch([cancel, self.pause_now(pause)]);
             }
             Message::Stop => {
                 self.playback.position = Duration::ZERO;

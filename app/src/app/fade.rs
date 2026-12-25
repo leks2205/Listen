@@ -26,8 +26,6 @@ pub struct Fader {
     pause_target: f32,
     /// Fading out to pause; mpv is paused when it reaches 0.
     pending_pause: bool,
-    /// mpv itself is paused by a finished pause fade.
-    mpv_paused: bool,
     pub(super) last_sent: Option<f32>,
     last_tick: Option<Instant>,
     /// When `playback.position` was last reported (to extrapolate between reports).
@@ -43,7 +41,6 @@ impl Default for Fader {
             pause: 1.0,
             pause_target: 1.0,
             pending_pause: false,
-            mpv_paused: false,
             last_sent: None,
             last_tick: None,
             pos_at: None,
@@ -187,7 +184,6 @@ impl Listen {
         let mut tasks = vec![self.mix_tick(), self.push_volume(false), self.levelling_tick()];
         if self.fader.pending_pause && self.fader.pause <= 0.0 {
             self.fader.pending_pause = false;
-            self.fader.mpv_paused = true;
             tasks.push(self.player_task(|p| async move { p.set_paused(true).await }));
             tasks.push(self.voice_task(|v| async move { v.set_paused(true).await }));
         }
@@ -214,9 +210,7 @@ impl Listen {
         }
         self.fader.pending_pause = false;
         self.fader.pause_target = 1.0;
-        if !std::mem::take(&mut self.fader.mpv_paused) {
-            return Task::none(); // resumed during the fade-out: just fade back in
-        }
+        // Also when resumed during the fade-out: whoever paused mpv (Stop does it without a fade), it plays now.
         let v = self.effective_volume();
         self.fader.last_sent = Some(v);
         Task::batch([
@@ -228,11 +222,29 @@ impl Listen {
         ])
     }
 
+    /// Pause or resume at once.
+    pub(super) fn pause_now(&mut self, pause: bool) -> Task<Message> {
+        // A fade before it (the setting was on then) must not leave the music silent.
+        self.reset_pause_fade();
+        let v = self.effective_volume();
+        if !pause {
+            self.fader.last_sent = Some(v);
+        }
+        Task::batch([
+            self.player_task(move |p| async move {
+                if !pause {
+                    p.set_volume(v).await?;
+                }
+                p.set_paused(pause).await
+            }),
+            self.voice_task(move |v| async move { v.set_paused(pause).await }),
+        ])
+    }
+
     /// Instant pause/resume state (no fade), e.g. after Stop.
     pub(super) fn reset_pause_fade(&mut self) {
         let f = &mut self.fader;
         f.pending_pause = false;
-        f.mpv_paused = false;
         f.pause = 1.0;
         f.pause_target = 1.0;
     }

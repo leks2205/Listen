@@ -439,6 +439,34 @@ mod tests {
         assert_eq!(press_play(&mut s), Some(Duration::ZERO));
     }
 
+    #[test]
+    fn play_after_stop_unpauses_mpv() {
+        let mut s = live();
+        assert!(s.config.settings.playback.fade_on_pause);
+        let _ = s.update(Message::Stop);
+        let play = s.fade_pause(false);
+        assert!(iced_runtime::task::into_stream(play).is_some(), "mpv is told");
+    }
+
+    /// Paused with the fade; it is over.
+    fn faded_out(s: &mut Listen) {
+        let _ = s.update(Message::TogglePlay);
+        for _ in 0..200 {
+            let _ = s.fade_tick();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!s.playback.playing && s.effective_volume() == 0.0);
+    }
+
+    #[test]
+    fn a_song_paused_with_a_fade_is_heard_after_the_fade_was_switched_off() {
+        let mut s = live();
+        faded_out(&mut s);
+        s.config.settings.playback.fade_on_pause = false;
+        let _ = s.update(Message::TogglePlay);
+        assert!(s.playback.playing && s.effective_volume() > 0.0);
+    }
+
     fn station() -> listen_source::InternetRadio {
         listen_source::InternetRadio {
             id: "r".into(),
