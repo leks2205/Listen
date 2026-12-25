@@ -536,6 +536,21 @@ impl Listen {
         Task::perform(async move { renderer.stop().await }, Self::dlna_done)
     }
 
+    /// Asks the device to stop because Listen leaves (a `Task` no longer runs then); the answer comes
+    /// through the receiver.
+    pub(super) fn dlna_leave(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        let cast = self.dlna.cast.take()?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let (done, wait) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            if let Err(e) = cast.renderer.stop().await {
+                tracing::warn!("{} did not stop: {e}", cast.renderer.name);
+            }
+            let _ = done.send(());
+        });
+        Some(wait)
+    }
+
     /// "This computer": the song goes on here at the same position.
     fn dlna_disconnect(&mut self) -> Task<Message> {
         let position = self.playback.position;

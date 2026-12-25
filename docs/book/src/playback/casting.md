@@ -18,7 +18,7 @@ If your device is not listed, make sure it is switched on and on the same networ
 
 If a song was playing, it continues on the device from the same position. If nothing played, the device gets the playing song when you press Play. The queue stays in Listen; the device plays the songs one after another as the queue advances. Pause, stop, seek, next and previous in the player bar control the device.
 
-To go back, open the popover and choose **This computer**. A song that was playing continues here at the same position.
+To go back, open the popover and choose **This computer**. A song that was playing continues here at the same position. When you quit Listen, the device stops too.
 
 ## Volume
 

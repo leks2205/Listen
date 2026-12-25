@@ -4,6 +4,9 @@
 use super::*;
 use crate::shutdown::{Leave, QUIT_GRACE, watchdog};
 
+/// How long leaving waits for the device that is cast to.
+const CAST_GRACE: Duration = Duration::from_millis(1500);
+
 impl Listen {
     /// Quits for good, with the players.
     pub(crate) fn quit(&mut self) -> Task<Message> {
@@ -35,10 +38,15 @@ impl Listen {
         }
     }
 
-    /// Everything outside this process that would go on showing a song of a Listen that is gone.
-    fn leave_others(&mut self) {
+    /// Everything outside this process that would go on showing or playing a song of a Listen that is gone.
+    #[doc(hidden)]
+    pub fn leave_others(&mut self) {
         self.leave_tray();
+        let cast = self.dlna_leave();
         self.leave_discord();
+        if let Some(stopped) = cast {
+            let _ = stopped.recv_timeout(CAST_GRACE);
+        }
     }
 
     /// Clears the Discord status (bounded: the IPC is blocking).
@@ -69,7 +77,7 @@ impl Listen {
 pub(super) fn signals() -> iced::Subscription<Message> {
     iced::Subscription::run(signal_stream).map(|()| {
         // From here on, so that a Listen that hangs still ends.
-        watchdog(QUIT_GRACE, Leave::WithChildren, "signal");
+        watchdog(QUIT_GRACE + CAST_GRACE, Leave::WithChildren, "signal");
         Message::Sidebar(sidebar_state::SidebarMsg::Quit)
     })
 }

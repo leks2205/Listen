@@ -355,6 +355,15 @@ fn a_device_that_vanishes_hands_playback_back() {
     assert!(!s.dlna_casting());
 }
 
+#[test]
+fn leaving_listen_stops_the_device() {
+    let (mut s, fake) = connected(plain());
+    assert_eq!(fake.state().state, "PLAYING");
+    let _runtime = rt().enter();
+    s.leave_others();
+    assert_eq!(fake.state().state, "STOPPED");
+}
+
 fn has_text(s: &Listen, text: &str) -> bool {
     let _gpu = common::gpu();
     let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
