@@ -51,9 +51,13 @@ impl TrayHandle {
     /// Takes the icon out of the tray and waits (briefly) until it is gone: Windows keeps the icon of
     /// a process that ended without removing it until the mouse passes over it.
     pub fn close(&self) {
+        let ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Closed before (quitting does it twice): its id may belong to a thread of another program by now.
+        if ended.try_recv() == Err(std_mpsc::TryRecvError::Disconnected) {
+            return;
+        }
         // SAFETY: plain Win32 call; a thread that is gone just fails.
         unsafe { wm::PostThreadMessageW(self.thread_id, wm::WM_QUIT, 0, 0) };
-        let ended = self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let _ = ended.recv_timeout(Duration::from_millis(500));
     }
 }
