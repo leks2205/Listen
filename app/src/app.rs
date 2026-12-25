@@ -610,6 +610,8 @@ pub struct Listen {
     loading: Option<u64>,
     /// Paused or stopped while it loads: the song waits when its stream arrives.
     held: bool,
+    /// mpv got the song but has not opened it: positions are still those of the song before it.
+    opening: bool,
     /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
     /// the server is back.
     waiting: Option<transport::ServerWait>,
@@ -1256,6 +1258,7 @@ impl Listen {
             restored: None,
             loading: None,
             held: false,
+            opening: false,
             waiting: None,
             queue_saved: None,
             queue_write: Default::default(),
@@ -2794,6 +2797,7 @@ impl Listen {
     fn load_begins(&mut self) {
         self.loading = Some(self.play_token);
         self.held = false;
+        self.opening = false;
         self.playback.playing = true;
     }
 
@@ -3086,6 +3090,9 @@ impl Listen {
     }
 
     fn on_player_event(&mut self, event: PlayerEvent) -> Task<Message> {
+        if matches!(event, PlayerEvent::Duration(_) | PlayerEvent::Restarted | PlayerEvent::Error(_)) {
+            self.opening = false;
+        }
         // A DLNA renderer plays: mpv is parked, its late events mean nothing.
         if self.dlna_casting() {
             return Task::none();
@@ -3105,6 +3112,7 @@ impl Listen {
             | PlayerEvent::Advanced
             | PlayerEvent::Ended
                 if self.is_loading() => {}
+            PlayerEvent::Position(_) if self.opening => {}
             PlayerEvent::Position(pos) => {
                 self.playback.position = pos;
                 self.fader.pos_at = Some(std::time::Instant::now());
@@ -4414,6 +4422,7 @@ impl Listen {
                     }
                     Ok(current) => {
                         self.playback.playing = true;
+                        self.opening = true;
                         self.reset_pause_fade();
                         // Now that it plays: a DJ transition into the next song may be due.
                         let plan = self.mix_consider();

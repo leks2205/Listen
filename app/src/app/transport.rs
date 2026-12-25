@@ -647,6 +647,36 @@ mod tests {
     }
 
     #[test]
+    fn the_song_before_does_not_speak_for_the_one_that_loads() {
+        let mut s = live();
+        let _ = s.update(Message::Next);
+        let song = title(&s);
+        let old = [
+            PlayerEvent::Position(Duration::from_secs(51)),
+            PlayerEvent::Paused(true),
+            PlayerEvent::Advanced,
+            PlayerEvent::Ended,
+        ];
+        for event in old {
+            let _ = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+        }
+        assert_eq!((title(&s), s.playback.position), (song.clone(), Duration::ZERO));
+        assert!(s.playback.playing && !s.playback.idle);
+        // mpv has the new address but still plays the old song, then the new one fails.
+        resolved(&mut s);
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Position(Duration::from_secs(52)))));
+        fail(&mut s);
+        assert_eq!((title(&s), s.playback.position), (song, Duration::ZERO));
+        assert_eq!(s.resume_at, None, "it starts at its beginning");
+        // Once it is open the time is its own.
+        resolved(&mut s);
+        for event in [PlayerEvent::Restarted, PlayerEvent::Position(Duration::from_secs(9))] {
+            let _ = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+        }
+        assert_eq!(s.playback.position, Duration::from_secs(9));
+    }
+
+    #[test]
     fn next_on_the_last_song_while_it_loads_ends_the_queue() {
         let mut s = live_on_the_last_song();
         let _ = s.start_current();
