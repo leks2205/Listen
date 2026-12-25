@@ -555,6 +555,60 @@ mod tests {
         assert!(s.radio.active.is_some() && s.playback.playing);
     }
 
+    fn stream_event(s: &mut Listen, event: PlayerEvent) {
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+    }
+
+    /// The pause before the next try is over.
+    fn reopened(s: &mut Listen) -> bool {
+        let token = s.play_token;
+        let _ = s.update(Message::Radio(super::super::radio::RadioMsg::Reopen(token)));
+        s.play_token != token
+    }
+
+    #[test]
+    fn a_station_that_never_plays_stays_stopped_with_a_message() {
+        let mut s = live();
+        play_station(&mut s);
+        stream_event(&mut s, PlayerEvent::Ended);
+        assert!(s.radio.active.is_some() && !s.playback.playing);
+        assert_eq!(s.overlay.toasts.len(), 1);
+        assert!(s.overlay.toasts[0].message.contains("Could not reach Radio"));
+        assert!(press_play(&mut s).is_some(), "Play opens it again");
+        assert!(s.radio.active.is_some() && s.playback.playing);
+    }
+
+    #[test]
+    fn a_station_that_is_cut_off_is_opened_again_a_few_times() {
+        let mut s = live();
+        play_station(&mut s);
+        station_at(&mut s, Duration::from_secs(600));
+        s.radio.play_since(Duration::from_secs(600));
+        stream_event(&mut s, PlayerEvent::Ended);
+        for _ in 0..3 {
+            assert!(s.playback.playing && s.overlay.toasts.is_empty(), "still trying");
+            assert!(reopened(&mut s));
+            stream_event(&mut s, PlayerEvent::Error("loading failed".into()));
+        }
+        assert!(!s.playback.playing && s.radio.active.is_some());
+        assert_eq!(s.overlay.toasts.len(), 1);
+    }
+
+    #[test]
+    fn pause_or_stop_ends_opening_a_station_again() {
+        for message in [Message::TogglePlay, Message::Stop] {
+            let mut s = live();
+            play_station(&mut s);
+            station_at(&mut s, Duration::from_secs(600));
+            s.radio.play_since(Duration::from_secs(600));
+            stream_event(&mut s, PlayerEvent::Ended);
+            let token = s.play_token;
+            let _ = s.update(message);
+            let _ = s.update(Message::Radio(super::super::radio::RadioMsg::Reopen(token)));
+            assert!(!s.playback.playing && s.overlay.toasts.is_empty());
+        }
+    }
+
     /// The station has played for this long.
     fn station_at(s: &mut Listen, at: Duration) {
         let _ = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Position(at))));
