@@ -128,8 +128,17 @@ where
     }
 }
 
+/// An error text without the request's address: ytmapi-rs hands over reqwest's text, " for url (…)"
+/// included, and that is a long line of parameters nobody can use.
+pub(crate) fn without_url(text: &str) -> String {
+    match text.split_once(" for url (") {
+        Some((before, rest)) => format!("{before}{}", rest.split_once(')').map_or("", |(_, after)| after)),
+        None => text.to_string(),
+    }
+}
+
 fn source_err(e: ytmapi_rs::Error) -> SourceError {
-    let text = e.to_string();
+    let text = without_url(&e.to_string());
     match e.into_kind() {
         ytmapi_rs::error::ErrorKind::Header | ytmapi_rs::error::ErrorKind::InvalidUserAgent(_) => {
             SourceError::Auth(format!("YouTube Music rejected the sign-in ({text})"))
@@ -137,7 +146,7 @@ fn source_err(e: ytmapi_rs::Error) -> SourceError {
         ytmapi_rs::error::ErrorKind::OtherErrorCodeInResponse { code: 401 | 403, message } => {
             SourceError::Auth(format!("sign-in expired or invalid: {message}"))
         }
-        ytmapi_rs::error::ErrorKind::Web { message } => SourceError::Network(message),
+        ytmapi_rs::error::ErrorKind::Web { message } => SourceError::Network(without_url(&message)),
         _ => SourceError::Other(text),
     }
 }
@@ -2184,6 +2193,19 @@ mod tests {
                 | Capabilities::PLAYLIST_UPDATE
                 | Capabilities::FAVORITE_ITEMS
         ));
+    }
+
+    #[test]
+    fn a_network_error_does_not_show_the_address() {
+        let text =
+            "error sending request for url (https://music.youtube.com/youtubei/v1/search?alt=json&key=AIza)";
+        let web = ytmapi_rs::error::ErrorKind::Web { message: text.into() };
+        assert_eq!(source_err(web.into()).to_string(), "network error: error sending request");
+        assert_eq!(
+            without_url(&format!("Web error <{text}> received.")),
+            "Web error <error sending request> received."
+        );
+        assert_eq!(without_url("timed out"), "timed out");
     }
 
     #[test]
