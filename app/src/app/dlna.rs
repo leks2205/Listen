@@ -659,6 +659,7 @@ impl Listen {
             Message::Stop => {
                 self.playback.playing = false;
                 self.playback.position = Duration::ZERO;
+                self.waiting = None;
                 self.held = loading;
                 if let Some(c) = self.dlna.cast.as_mut() {
                     c.seen_playing = false;

@@ -467,6 +467,7 @@ impl Listen {
         let mut tasks = vec![self.handoff_poll()];
         if let Some((seq, name)) = taken {
             self.handoff.handled_took = seq;
+            self.waiting = None; // a song that waits for its server must not start beside it
             if self.playing_here() {
                 tracing::info!("handoff: {name} took over; pausing here");
                 self.toast_info(crate::i18n::trf("Now playing on {}.", &[&name]));

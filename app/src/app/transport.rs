@@ -798,7 +798,16 @@ mod tests {
     #[test]
     fn pause_stop_or_another_start_ends_the_waiting() {
         type Action = fn(&mut Listen);
-        let actions: [Action; 4] = [
+        let taken = |s: &mut Listen| {
+            use super::super::handoff::{HandoffMsg, Listing, Remote};
+            let me = listen_analysis::store::machine_id();
+            let phone =
+                Remote { device: "phone".into(), took_from: Some(me), took_seq: 5, ..Default::default() };
+            let listing = Listing { seq: 1, now_ms: 0, devices: vec![phone] };
+            let _ = s.update(Message::Handoff(HandoffMsg::Polled(Ok(listing))));
+        };
+        let actions: [Action; 5] = [
+            taken, // the music goes on on another device
             |s| drop(s.update(Message::Stop)),
             |s| drop(s.update(Message::Hotkeys(super::super::hotkeys::HotkeysMsg::Pause))),
             |s| drop(s.update(Message::Next)),
