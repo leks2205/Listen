@@ -32,7 +32,7 @@ static SIGNED_OUT: AtomicBool = AtomicBool::new(false);
 
 /// How long a refresh forced by a signed-out answer waits before it tries again: the browser may
 /// need a moment to store the rotated token, and a locked keyring is not asked on every request.
-const RETRY_AFTER: Duration = Duration::from_secs(2);
+pub(crate) const RETRY_AFTER: Duration = Duration::from_secs(2);
 
 /// Whether a raw InnerTube answer is YouTube's signed-out page ("Sign in to listen to your liked
 /// tracks"): every one of them carries a sign-in endpoint, and no signed-in page does.
@@ -212,6 +212,12 @@ impl Session {
             return;
         }
         self.read_again();
+    }
+
+    /// Sets when the cookies were last read again, so a unit test doesn't depend on how fast it runs.
+    #[cfg(test)]
+    pub(crate) fn set_again_at(&self, at: Instant) {
+        self.0.fresh.lock().unwrap().again_at = Some(at);
     }
 
     /// The request sent at `asked` was answered signed out: reads the cookies again and waits for them.
@@ -518,6 +524,28 @@ mod tests {
         assert_eq!(session.header().1, "old");
         session.refresh_now().await;
         assert_eq!(session.header().1, "new");
+    }
+
+    #[tokio::test]
+    async fn requests_refused_together_share_one_read() {
+        let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = reads.clone();
+        let reader: Reader = Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok("SAPISID=new".to_string())
+        });
+        let session = Session::with_reader("SAPISID=old", Some(reader)).unwrap();
+        let asked = Instant::now();
+        assert!(session.renew(asked).await);
+        assert!(session.renew(asked).await, "refused later than the first, but asked with the old cookies");
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        // Asked with the new cookies, and refused all the same.
+        session.set_again_at(Instant::now() + Duration::from_secs(3600));
+        assert!(!session.renew(Instant::now()).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        session.set_again_at(Instant::now() - RETRY_AFTER);
+        assert!(session.renew(Instant::now()).await);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]
