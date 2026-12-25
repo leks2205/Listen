@@ -1863,6 +1863,7 @@ impl YouTubeMusic {
         let mut failed = 0;
         let mut refreshed = false;
         loop {
+            let asked = Instant::now();
             match self.ask(q).await {
                 Ok(text) if signed_in_answer(self.guest, &text) => {
                     if let Some(session) = &self.session {
@@ -1874,16 +1875,14 @@ impl YouTubeMusic {
                     let Some(session) = &self.session else {
                         return Err(SourceError::Auth("YouTube Music is signed out".into()));
                     };
-                    if refreshed {
+                    tracing::warn!("YouTube Music answered signed out — reading the browser cookies again");
+                    refreshed = !refreshed && session.renew(asked).await;
+                    if !refreshed {
                         return Err(SourceError::Auth(
                             "YouTube Music is signed out, even after reading the browser cookies again"
                                 .into(),
                         ));
                     }
-                    tracing::warn!("YouTube Music answered signed out — reading the browser cookies again");
-                    session.mark_stale();
-                    session.refresh_now().await;
-                    refreshed = true;
                 }
                 Err(SourceError::Auth(e)) => return Err(SourceError::Auth(e)),
                 Err(e) if failed < retries => {
@@ -2327,6 +2326,25 @@ mod tests {
         let refused = yt.set_favorite(&["vidA".into()], true).await;
         assert!(matches!(refused, Err(SourceError::Auth(_))), "{refused:?}");
         assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
+    }
+
+    #[tokio::test]
+    async fn signed_out_requests_do_not_ask_the_browser_again_and_again() {
+        use std::sync::atomic::Ordering::SeqCst;
+        // The four parts of a search at once, all signed out also with the new cookies: one read.
+        let (yt, reads) = account(&[SIGNED_OUT; 8]);
+        assert!(yt.search("x", 10).await.is_err());
+        assert_eq!((left(&yt), reads.load(SeqCst)), (0, 1));
+        // Right after that no other read, and no repeat with the same cookies.
+        answers(&yt, &[SIGNED_OUT.into(), "{}".into()]);
+        assert!(matches!(yt.set_favorite(&["a".into()], true).await, Err(SourceError::Auth(_))));
+        assert_eq!((left(&yt), reads.load(SeqCst)), (1, 1));
+        // A moment later the browser may have them.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        answers(&yt, &["{}".into()]);
+        yt.fake.lock().unwrap().push_front(Ok(SIGNED_OUT.into()));
+        yt.set_favorite(&["a".into()], true).await.unwrap();
+        assert_eq!(reads.load(SeqCst), 2);
     }
 
     #[tokio::test]
