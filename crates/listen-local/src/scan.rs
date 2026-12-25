@@ -623,10 +623,16 @@ mod tests {
             aged(&root.join("new.wav"));
             let original = std::fs::metadata(&root).unwrap().permissions();
             std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o555)).unwrap();
+            // Root writes into read-only folders, so there the write cannot be made to fail this way.
+            let writable = std::fs::write(root.join("probe"), b"").is_ok();
             let after = scan_with_cache(&root, Some(&cache), false);
             std::fs::set_permissions(&root, original).unwrap();
             assert_eq!(after.len(), 2, "both songs are still shown");
-            assert_eq!(std::fs::read(&cache).unwrap(), previous, "the failed write changed nothing");
+            if writable {
+                println!("SKIPPED the read-only folder check: running as root");
+            } else {
+                assert_eq!(std::fs::read(&cache).unwrap(), previous, "the failed write changed nothing");
+            }
             assert!(cache::ScanCache::load(&cache).is_some());
         }
         let _ = std::fs::remove_dir_all(&root);
