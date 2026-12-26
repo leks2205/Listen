@@ -61,6 +61,7 @@ const TABS = [["now", "Home"], ["queue", "Queue"], ["albums", "Albums"], ["playl
 
 function send(msg) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg)); }
 function setStatus(t) { $("status").textContent = t; $("status").hidden = !t; }
+function note(t) { setStatus(String(t)); setTimeout(() => setStatus(""), 4000); }
 function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); }
 function position() { return st.status === "playing" ? st.pos + (Date.now() - st.at) / 1000 : st.pos; }
 function coverUrl() { return st.song && st.song.imageUrl ? st.song.imageUrl : ""; }
@@ -68,7 +69,12 @@ function coverUrl() { return st.song && st.song.imageUrl ? st.song.imageUrl : ""
 async function connect() {
   try { const r = await fetch("/credentials"); authHeader = r.ok ? await r.text() : ""; } catch (e) { authHeader = ""; }
   ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host);
-  ws.onopen = () => { retry = 0; setStatus(""); if (authHeader) send({ event: "authenticate", header: authHeader }); };
+  ws.onopen = () => {
+    retry = 0; setStatus(""); if (authHeader) send({ event: "authenticate", header: authHeader });
+    // What was asked for on the old connection never comes.
+    for (const l of Object.values(lists)) { l.busy = false; l.failed = null; }
+    render();
+  };
   ws.onmessage = (m) => { try { on(JSON.parse(m.data)); } catch (e) { /* ignore */ } };
   ws.onclose = (e) => {
     if (e.code === 4002) return location.reload();
@@ -95,9 +101,13 @@ function on(m) {
     case "rating": if (st.song && st.song.id === d.id) st.song.userRating = d.rating; break;
     case "albums-response": case "playlists-response": case "tracks-response": case "radio-response": {
       const key = m.event.split("-")[0]; const l = lists[key];
-      if (l && pending[key] === d.requestId) { l.items = l.items.concat(d.items); l.more = d.hasMore; l.busy = false; }
+      if (l && pending[key] === d.requestId) { l.items = l.items.slice(0, l.start).concat(d.items); l.more = d.hasMore; l.busy = false; }
       break; }
-    case "error": setStatus(String(d)); setTimeout(() => setStatus(""), 4000); break;
+    case "error": {
+      const key = Object.keys(lists).find((k) => m.requestId && pending[k] === m.requestId);
+      if (key) { lists[key].busy = false; lists[key].failed = String(d); } else note(d);
+      break; }
+    case "operation-ack": if (d.error) note(d.error); break;
   }
   render();
 }
@@ -109,12 +119,14 @@ function applyAccent() {
 }
 dark.addEventListener("change", applyAccent);
 
-function request(key, reset) {
-  const l = lists[key] || (lists[key] = { items: [], more: true, busy: false, q: "" });
-  if (reset) { l.items = []; l.more = true; l.busy = false; }
-  if (l.busy || !l.more) return;
-  l.busy = true; pending[key] = key + Date.now();
-  send({ event: key + "-request", requestId: pending[key], startIndex: l.items.length, limit: 50, searchTerm: l.q || undefined });
+const list = (key) => lists[key] || (lists[key] = { items: [], start: 0, more: true, busy: false, failed: null, q: "" });
+let asked = 0;
+/** The next songs, albums, ... of a list; `again`: from the start, the old ones stay until the answer. */
+function request(key, again) {
+  const l = list(key);
+  if (!again && (l.busy || !l.more)) return;
+  l.busy = true; l.failed = null; l.start = again ? 0 : l.items.length; pending[key] = key + ++asked;
+  send({ event: key + "-request", requestId: pending[key], startIndex: l.start, limit: 50, searchTerm: l.q || undefined });
 }
 
 const btn = (txt, cls, fn, label) => { const b = el("button", { className: cls, textContent: txt, title: label || "", onclick: fn }); b.setAttribute("aria-label", label || txt); return b; };
@@ -169,14 +181,16 @@ function viewQueue() {
 }
 
 function viewList(key, play, searchable) {
-  const l = lists[key] || (lists[key] = { items: [], more: true, busy: false, q: "" });
-  const v = el("div");
+  const l = list(key), v = el("div"), rows = el("div");
   if (searchable) { const s = el("input", { type: "search", placeholder: "Search", value: l.q });
-    s.onchange = () => { l.q = s.value; request(key, true); render(); }; v.append(s); }
-  for (const it of l.items) v.append(item(it.name, it.artistName || it.albumArtistName || it.homepageUrl || "", null, () => play(it)));
-  if (l.more) v.append(btn(l.busy ? "Loading…" : "Load more", "", () => { request(key); render(); }));
-  else if (!l.items.length) v.append(el("div", { className: "empty", textContent: "Nothing here" }));
-  if (!l.items.length && l.more && !l.busy) request(key);
+    s.onchange = () => { l.q = s.value; l.items = []; request(key, true); render(); }; v.append(s); }
+  if (!l.items.length && l.more && !l.busy && !l.failed) request(key);
+  for (const it of l.items) rows.append(item(it.name, it.artistName || it.albumArtistName || it.homepageUrl || "", null, () => play(it)));
+  if (l.failed) rows.append(el("div", { className: "empty", textContent: l.failed }),
+    btn("Try again", "", () => { request(key, !l.start); render(); }));
+  else if (l.more) rows.append(btn(l.busy ? "Loading…" : "Load more", "", () => { request(key); render(); }));
+  else if (!l.items.length) rows.append(el("div", { className: "empty", textContent: "Nothing here" }));
+  v.append(rows);
   return v;
 }
 
@@ -185,16 +199,19 @@ document.addEventListener("pointerdown", (e) => { if (e.target.type === "range")
 for (const ev of ["pointerup", "pointercancel", "change"]) document.addEventListener(ev, () => { dragging = false; });
 function render() {
   const nav = $("tabs");
-  if (!nav.children.length) for (const [k, name] of TABS) nav.append(el("button", { textContent: name, onclick: () => { tab = k; render(); } }));
+  if (!nav.children.length) for (const [k, name] of TABS) nav.append(el("button", { textContent: name, onclick: () => { tab = k; if (lists[k]) request(k, true); render(); } }));
   [...nav.children].forEach((b, i) => b.className = TABS[i][0] === tab ? "on" : "");
   const main = $("view"), keep = main.scrollTop, focus = document.activeElement;
-  if ((dragging || (focus && focus.type === "search")) && lastTab === tab) { tickOnly(); return; }
-  main.replaceChildren(
+  if (dragging && lastTab === tab) { tickOnly(); return; }
+  const view =
     tab === "now" ? viewNow() : tab === "queue" ? viewQueue() :
     tab === "albums" ? viewList("albums", (a) => send({ event: "play-album", id: a.id, playType: "now", requestId: "p" + Date.now() }), true) :
     tab === "playlists" ? viewList("playlists", (p) => send({ event: "play-playlist", id: p.id, playType: "now", requestId: "p" + Date.now() }), false) :
     tab === "radio" ? viewList("radio", (r) => send({ event: "play-radio", id: r.id }), false) :
-    viewList("tracks", (t) => send({ event: "play-track", id: t.id, playType: "now", requestId: "p" + Date.now() }), true));
+    viewList("tracks", (t) => send({ event: "play-track", id: t.id, playType: "now", requestId: "p" + Date.now() }), true);
+  // While a search is typed only the results under the field change.
+  if (focus && focus.type === "search" && lastTab === tab) focus.nextSibling.replaceWith(view.lastChild);
+  else main.replaceChildren(view);
   main.scrollTop = lastTab === tab ? keep : 0; lastTab = tab;
 }
 function tickOnly() {

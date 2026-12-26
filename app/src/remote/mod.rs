@@ -159,6 +159,12 @@ impl Reply {
         self.send("operation-ack", json!({ "requestId": request_id, "error": error }));
     }
 
+    /// An `error` that says which request failed: a list then knows that nothing more comes.
+    pub fn failed(&self, request_id: &str, message: &str) {
+        let _ =
+            self.0.send(json!({ "event": "error", "data": message, "requestId": request_id }).to_string());
+    }
+
     pub fn error(&self, message: &str) {
         self.send("error", json!(message));
     }

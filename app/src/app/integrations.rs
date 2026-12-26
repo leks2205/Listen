@@ -729,7 +729,7 @@ impl Listen {
         reply: remote::Reply,
     ) -> Task<Message> {
         let Some(source) = self.source.clone() else {
-            reply.error("No server is selected");
+            reply.failed(&request_id, "No server is selected");
             return Task::none();
         };
         Task::perform(
@@ -754,7 +754,7 @@ impl Listen {
                                     .collect();
                                 reply.list("albums-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -782,7 +782,7 @@ impl Listen {
                                     .collect();
                                 reply.list("playlists-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -805,7 +805,7 @@ impl Listen {
                                 reply.list("tracks-response", &request_id, more, items);
                                 return page.items;
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -823,7 +823,7 @@ impl Listen {
                                     .collect();
                                 reply.list("radio-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -857,10 +857,16 @@ impl Listen {
                 if known {
                     return self.handle(Message::Radio(radio::RadioMsg::Play(id)));
                 }
-                let fetch =
-                    Task::perform(async move { source.internet_radios().await.map_err(err) }, move |r| {
-                        Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
-                    });
+                let fetch = async move {
+                    let stations = source.internet_radios().await.map_err(err);
+                    if let Err(e) = &stations {
+                        reply.error(e);
+                    }
+                    stations
+                };
+                let fetch = Task::perform(fetch, move |r| {
+                    Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
+                });
                 self.asked(Ask::Play, fetch)
             }
             P::Album => {

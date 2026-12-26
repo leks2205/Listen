@@ -35,6 +35,8 @@ The page has six tabs:
 | **Radio** | Internet radio stations; tap to play. |
 | **Tracks** | Searchable list of songs; tap to play. |
 
+Tapping a tab asks for its list again. If a list cannot be loaded, the page shows the reason and **Try again**.
+
 The star rating only appears for songs from a server that supports ratings. The page updates live over a WebSocket and reconnects on its own if the connection drops. Its message format is compatible with the Feishin remote.
 
 ## Security
