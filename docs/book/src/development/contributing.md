@@ -80,6 +80,10 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
   (DJ dedupe, exclusions); `Listen::server_song_key` is one exact song on one server (caches).
 - Every song a DJ adds from outside its own pool (fills, bridges, tempo picks) must pass the scene
   gate (`listen_mix::pool::gate_pool`, `listen_analysis::bridge_scene_gate`).
+- iced finds the state of a widget (scroll position, typing focus) by its place in the tree. Anything that
+  appears over or beside a page must leave the page where it is: a function that takes `root` always returns
+  `stack![root, …]`, also with nothing to add (`source_rules` checks), and `app/tests/overlay.rs` lists every
+  layer; add a new one there.
 - An iced `Task` is lazy: a method that returns one (`dlna_call`, `player_task`, `start_current`, …)
   has done nothing until the task is returned from `update` or batched into what is. `let _ =`
   silences `#[must_use]` and drops the work.

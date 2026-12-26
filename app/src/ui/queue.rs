@@ -885,8 +885,12 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
 /// right or under it, as set (Feishin `sideQueueType` / `sideQueueLayout`).
 pub fn attach<'a>(state: &'a Listen, main: Element<'a, Message>) -> Element<'a, Message> {
     let t = state.tokens;
+    // `main` keeps its place in the tree with and without the panel, so the page keeps its scroll position.
     if !state.queue_attached() {
-        return main;
+        return match state.config.settings.queue.side_layout {
+            SideQueueLayout::Horizontal => row![main].into(),
+            SideQueueLayout::Vertical => column![container(main).height(Length::Fill)].into(),
+        };
     }
     match state.config.settings.queue.side_layout {
         SideQueueLayout::Horizontal => {

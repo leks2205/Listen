@@ -244,3 +244,29 @@ fn files_are_saved_atomically_only_through_listen_core_files() {
         );
     }
 }
+
+/// iced finds the state of a widget (scroll position, typing focus) again by its place in the tree. A
+/// function that lays something over `root` therefore gives `root` back as the first child of a stack in
+/// every case; bare in one case and stacked in another, the whole page starts over.
+#[test]
+fn what_lies_over_the_page_always_comes_in_a_stack() {
+    let mut found = Vec::new();
+    for (path, src) in workspace_sources() {
+        if !path.starts_with("app/src/") {
+            continue;
+        }
+        let functions = src.match_indices("root: Element<").map(|(at, _)| at);
+        for at in functions {
+            let end = src[at..].find("\n}").map_or(src.len(), |e| at + e);
+            let mut line_at = at;
+            for line in src[at..end].split_inclusive('\n') {
+                let code = line.split("//").next().unwrap_or("").trim();
+                if code == "root" || ["return root", "{ root }", "=> root"].iter().any(|p| code.contains(p)) {
+                    found.push(place(&path, &src, line_at));
+                }
+                line_at += line.len();
+            }
+        }
+    }
+    assert!(found.is_empty(), "return `stack![root].into()` here: {found:#?}");
+}

@@ -206,12 +206,8 @@ fn custom_modal<'a>(state: &'a Listen, key: &str) -> Option<ModalParts<'a>> {
     }
 }
 
-/// `panel` centred over a dimmed backdrop; clicking the backdrop sends `close`.
-pub fn modal_over<'a>(
-    root: Element<'a, Message>,
-    panel: Element<'a, Message>,
-    close: Message,
-) -> Element<'a, Message> {
+/// `panel` centred over a dimmed backdrop, as two layers; clicking the backdrop sends `close`.
+fn modal_layers<'a>(panel: Element<'a, Message>, close: Message) -> [Element<'a, Message>; 2] {
     let backdrop = mouse_area(
         container(space().width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
@@ -223,13 +219,15 @@ pub fn modal_over<'a>(
     )
     .on_press(close);
     let centred = container(opaque(panel)).width(Length::Fill).height(Length::Fill).center(Length::Fill);
-    stack![root, opaque(backdrop), centred].into()
+    [opaque(backdrop), centred.into()]
 }
 
-/// `root` with the open modal and the toasts on top.
+/// `root` with the open modal and the toasts on top. One stack in every case, `root` first and the toasts
+/// last, so that neither the page nor an open modal loses its scroll position or the typing focus when one
+/// of them comes or goes.
 pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    let mut root = root;
+    let mut out = stack![root];
     if let Some(modal) = &state.overlay.modal {
         let close = Message::Overlay(OverlayMsg::CloseModal);
         let panel = match modal {
@@ -253,11 +251,11 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
             }
         };
         if let Some(panel) = panel {
-            root = modal_over(root, panel, close);
+            out = out.extend(modal_layers(panel, close));
         }
     }
-    match toasts(state) {
-        Some(toasts) => stack![root, toasts].into(),
-        None => root,
+    if let Some(toasts) = toasts(state) {
+        out = out.push(toasts);
     }
+    out.into()
 }
