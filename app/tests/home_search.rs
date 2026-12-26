@@ -8,6 +8,7 @@ use listen::Args;
 use listen::app::home::{HomeMsg, RowId, Section};
 use listen::app::palette::PaletteMsg;
 use listen::app::{Listen, Message, Route};
+use listen_core::settings::PlayBehavior;
 
 fn state() -> Listen {
     let (mut s, _) = Listen::boot(&Args {
@@ -58,9 +59,15 @@ fn home_shows_the_feature_genres_and_rows() {
 
 #[test]
 fn the_play_button_of_the_feature_plays_the_album() {
-    let s = state();
-    let msgs = messages(&s, "Play");
-    assert!(msgs.iter().any(|m| matches!(m, Message::PlayAlbum(_))), "{msgs:?}");
+    let mut s = state();
+    // The way of the other Play buttons: it asks before it replaces a queue and keeps the player filters.
+    let behaviors = [PlayBehavior::Now, PlayBehavior::Next];
+    for behavior in behaviors {
+        s.config.settings.lists.play_behavior = behavior;
+        let msgs = messages(&s, behavior.button_label());
+        let plays = |m: &Message| matches!(m, Message::PlayAlbumWith(_, how) if *how == behavior);
+        assert!(msgs.iter().any(plays), "{msgs:?}");
+    }
 }
 
 #[test]

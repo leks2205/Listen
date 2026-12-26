@@ -1037,8 +1037,9 @@ pub enum Message {
     Sidebar(sidebar_state::SidebarMsg),
     Logout,
     OpenAlbum(String),
+    /// Plays an album without asking (`--autoplay`).
     PlayAlbum(String),
-    /// Add an album next / last (the Play button of the home feature follows the setting).
+    /// Play an album, or add it next / last (the Play button of the home feature).
     PlayAlbumWith(Box<Album>, listen_core::settings::PlayBehavior),
     AlbumLoaded(Result<Album, String>),
     /// Album fetched by `PlayAlbum`, to be played right away.
