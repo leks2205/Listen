@@ -2398,6 +2398,7 @@
 "releases are built for x86_64 only, this is {}": "रिलीज़ केवल x86_64 के लिए बनी हैं, यह {} है",
 "repeat one": "एक रिपीट",
 "request failed: {}": "अनुरोध विफल रहा: {}",
+"request timed out": "अनुरोध का समय समाप्त हो गया",
 "restart if > 10 s in": "10 सेकंड से ज़्यादा होने पर फिर शुरू करें",
 "ripping track": "ट्रैक रिप हो रहा है",
 "ripping track 3 of 12: 03.flac": "12 में से ट्रैक 3 रिप हो रहा है: 03.flac",
