@@ -2282,11 +2282,27 @@ impl Listen {
         Task::batch(refs.iter().map(|r| self.request_image_on(server, Some(r))).collect::<Vec<_>>())
     }
 
+    /// The browsed server is connected anew (a rescan, a new sign-in): what it shows is loaded again, on the
+    /// page that is open.
+    fn library_anew(&mut self, source: Arc<dyn MusicSource>) -> Task<Message> {
+        self.source = Some(source);
+        self.library = Library::default();
+        self.library_loaded_at = std::time::Instant::now();
+        self.extra.reset();
+        self.lists.expanded = None;
+        self.list_queries.library_anew();
+        self.analysis_crawl();
+        Task::batch([self.load_playlists(), self.on_enter(self.route.clone())])
+    }
+
     /// Makes a connected server the one being browsed. Playback continues.
     fn activate(&mut self, id: ServerId, source: Arc<dyn MusicSource>) -> Task<Message> {
         /// Kept libraries older than this are shown at once but refreshed.
         const FRESH: Duration = Duration::from_secs(10 * 60);
         self.server_name = self.config.servers.iter().find(|s| s.id == id).map(|s| s.name.clone());
+        if self.source.is_some() && self.config.active_server.as_ref() == Some(&id) {
+            return self.library_anew(source);
+        }
         let previous_server = self.config.active_server.clone().filter(|p| *p != id);
         // Keep the library we leave, so switching back is instant.
         if let Some(previous) = previous_server.clone()
@@ -4321,6 +4337,11 @@ impl Listen {
             }
             Message::Connected(id, Ok(handle)) => {
                 self.connecting_behind.remove(&id);
+                // What is kept of its library was read before.
+                self.lists.forget_albums(&id);
+                if let Some((library, ..)) = self.library_cache.get_mut(&id) {
+                    *library = Library::default();
+                }
                 let (quality, transcode) = self.stream_settings();
                 handle.0.set_stream_quality(quality);
                 handle.0.set_transcode(&transcode);

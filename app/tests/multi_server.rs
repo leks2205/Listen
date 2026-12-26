@@ -188,3 +188,53 @@ fn a_channel_that_cannot_be_used_changes_nothing() {
     assert!(state.sources.contains_key(&id));
     assert_eq!(state.servers.edit.as_ref().unwrap().error.as_deref(), Some("no answer"));
 }
+
+/// A rescan shows what it found, on the page that is open.
+#[test]
+fn a_rescan_shows_its_result_where_you_are() {
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a"), local("b")];
+    let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+    for id in [&a, &b] {
+        let _ = state.update(Message::Connected(id.clone(), Ok(SourceHandle(source(&id.0)))));
+    }
+    let shown = |state: &mut Listen| {
+        state.library.albums = demo::albums();
+        state.library.albums_done = true;
+    };
+    // The folder that is browsed, with a page behind the open one.
+    let _ = state.update(Message::Navigate(Route::Albums));
+    let _ = state.update(Message::Navigate(Route::Settings));
+    shown(&mut state);
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    assert!(state.still_connecting(&a), "its button is off");
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    assert!(!state.still_connecting(&a));
+    assert_eq!(state.route, Route::Settings, "the page stays");
+    let _ = state.update(Message::Back);
+    assert_eq!(state.route, Route::Albums, "and so does the way back");
+    assert!(state.library.albums.is_empty() && state.library.albums_loading, "the list is read anew");
+    // The same while another server is browsed.
+    shown(&mut state);
+    let _ = state.update(Message::SwitchServer(b.clone()));
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    assert!(state.still_connecting(&a) && !state.still_connecting(&b));
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    assert_eq!(state.config.active_server, Some(b));
+    let _ = state.update(Message::SwitchServer(a));
+    assert_eq!(state.route, Route::Albums);
+    assert!(state.library.albums.is_empty() && state.library.albums_loading, "not the list from before");
+}
+
+/// A sign-in page that is open is not closed by the server that is browsed being ready again.
+#[test]
+fn a_rescan_does_not_close_the_sign_in_page() {
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a")];
+    let a = ServerId("a".into());
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    let _ = state.update(Message::AddServer);
+    let _ = state.update(Message::Connected(a, Ok(SourceHandle(source("a")))));
+    assert!(state.needs_login());
+}

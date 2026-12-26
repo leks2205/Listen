@@ -375,6 +375,21 @@ pub fn is_genre_list(id: &ListId) -> bool {
 }
 
 impl ListQueries {
+    /// What was asked so far may still answer: those pages are loaded anew.
+    fn drop_answers(&mut self) {
+        self.albums_gen += 1;
+        self.songs_gen += 1;
+        self.artists_gen += 1;
+        self.genre_gen += 1;
+    }
+
+    /// The library is read anew: sort, filters and search stay, the filters' choices are loaded again.
+    pub(super) fn library_anew(&mut self) {
+        self.drop_answers();
+        self.options_loaded = false;
+        self.tags_loaded = false;
+    }
+
     fn album_query(&self, id: &ListId) -> &Query<AlbumSort> {
         if is_genre_list(id) { &self.genre_albums } else { &self.albums }
     }
@@ -773,11 +788,7 @@ impl Listen {
         self.list_queries =
             parked.remove(to).unwrap_or_else(|| ListQueries::from_settings(&self.config.settings.lists));
         self.list_queries.parked = parked;
-        // What was asked before the switch may still answer: those pages are loaded anew.
-        self.list_queries.albums_gen += 1;
-        self.list_queries.songs_gen += 1;
-        self.list_queries.artists_gen += 1;
-        self.list_queries.genre_gen += 1;
+        self.list_queries.drop_answers();
     }
 
     /// The saved sort, order and filters were replaced with all settings: the lists take them over. The

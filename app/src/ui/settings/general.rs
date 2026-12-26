@@ -6,7 +6,7 @@ use super::{line, section, switch};
 use crate::app::servers::ServersMsg;
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{button, column, row, slider, text_input};
 use iced::{Alignment, Element, Length, Padding};
@@ -43,18 +43,14 @@ pub(super) fn servers(state: &Listen) -> Option<Element<'_, Message>> {
         // "Full rescan" re-reads every tag and rewrites the cache.
         let rescan_buttons: Option<Element<'_, Message>> =
             (server.kind == listen_core::model::SourceKind::Local).then(|| {
-                row![
-                    button(label_w("Rescan", metrics::font_md(), t.foreground, Weight::Semibold))
+                let scanning = state.still_connecting(&server.id);
+                let rescan = |label: &'static str, full: bool| {
+                    button(button_label(label, metrics::font_md(), Weight::Semibold))
                         .padding(Padding::from([8.0, 16.0]))
                         .style(style::default_button(t))
-                        .on_press(Message::RescanServer(server.id.clone(), false)),
-                    button(label_w("Full rescan", metrics::font_md(), t.foreground, Weight::Semibold))
-                        .padding(Padding::from([8.0, 16.0]))
-                        .style(style::default_button(t))
-                        .on_press(Message::RescanServer(server.id.clone(), true)),
-                ]
-                .spacing(metrics::space_sm())
-                .into()
+                        .on_press_maybe((!scanning).then(|| Message::RescanServer(server.id.clone(), full)))
+                };
+                row![rescan("Rescan", false), rescan("Full rescan", true)].spacing(metrics::space_sm()).into()
             });
         let edit_button: Element<'_, Message> =
             button(label_w("Edit", metrics::font_md(), t.foreground, Weight::Semibold))

@@ -428,6 +428,12 @@ impl Lists {
         self.get(id).scroll
     }
 
+    /// A server's library is read anew: the tracks kept of its albums go.
+    pub(super) fn forget_albums(&mut self, server: &ServerId) {
+        self.detail.retain(|(s, _), _| s != server);
+        self.albums.retain(|(s, _), _| s != server);
+    }
+
     /// Another server is shown: its lists have rows of their own, so the scroll positions, selections and
     /// pages of the one we leave are kept for its return. The queue is the same on every server.
     pub(super) fn switch_server(&mut self, from: ServerId, to: &ServerId) {
