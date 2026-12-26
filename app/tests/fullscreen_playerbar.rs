@@ -297,6 +297,46 @@ fn ratings_show_for_subsonic_only_and_the_same_star_clears() {
 }
 
 #[test]
+fn a_station_leaves_the_heart_and_the_stars_in_place_but_dead() {
+    let mut s = state();
+    connect(&mut s, SourceKind::Subsonic, Some(2));
+    let size = s.window_size;
+    // Presses along the buttons and the stars; nothing reaches the state.
+    let presses = |s: &Listen| {
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), size, s.view());
+        for dy in (10..85).step_by(5) {
+            for x in (0..380).step_by(10) {
+                ui.point_at((size.width - x as f32, size.height - dy as f32));
+                let _ = ui.simulate([
+                    iced::Event::Mouse(MouseEvent::ButtonPressed(Button::Left)),
+                    iced::Event::Mouse(MouseEvent::ButtonReleased(Button::Left)),
+                ]);
+            }
+        }
+        let sent: Vec<_> = ui.into_messages().collect();
+        (
+            sent.iter().any(|m| matches!(m, Message::ToggleFavorite)),
+            sent.iter().any(|m| matches!(m, Message::Fullscreen(FullscreenMsg::Rate(_)))),
+        )
+    };
+    assert_eq!(presses(&s), (true, true));
+    let width = listen::ui::player_bar::column_widths(&s, 1000.0).2;
+    s.radio.active = Some(listen::app::radio::ActiveStation {
+        station: listen_source::InternetRadio {
+            id: "r".into(),
+            name: "Station".into(),
+            stream_url: "https://radio.example/live".into(),
+            home_page_url: None,
+            image_id: None,
+        },
+        title: None,
+    });
+    assert_eq!(presses(&s), (false, false));
+    assert_eq!(listen::ui::player_bar::column_widths(&s, 1000.0).2, width);
+}
+
+#[test]
 fn right_controls_follow_the_setting() {
     let mut s = state();
     let r_all = listen::ui::player_bar::column_widths(&s, 1000.0).2;

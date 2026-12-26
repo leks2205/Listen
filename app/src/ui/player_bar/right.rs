@@ -9,7 +9,7 @@ use crate::style::{self, metrics};
 use crate::ui::tip::{Position, tip, tip_raw};
 use crate::ui::{icon, label_w};
 use iced::font::Weight;
-use iced::widget::{Column, Row, button, container, mouse_area, row, slider, tooltip};
+use iced::widget::{Column, Row, button, container, mouse_area, row, slider, svg, tooltip};
 use iced::{Alignment, Element, Length, Padding};
 
 /// Whether the current song has the song/video switch (YouTube Music only).
@@ -52,24 +52,27 @@ pub(super) fn intrinsic_width(state: &Listen) -> f32 {
     width.max(if state.can_rate_current() { STARS_W } else { 0.0 }) + 2.0 * metrics::space_lg()
 }
 
-/// Five stars above the buttons: a click rates the playing song, the same star again clears it.
+/// Five stars above the buttons: a click rates the playing song, the same star again clears it. A station
+/// cannot be rated: they stay in place, dimmed, and do nothing.
 fn stars(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
-    let rating = state.queue.current().and_then(|i| i.song.rating).unwrap_or(0);
+    let radio = state.radio_active();
+    let rating = state.queue.current().filter(|_| !radio).and_then(|i| i.song.rating).unwrap_or(0);
     let mut out = Row::new().align_y(Alignment::Center);
     for n in 1..=5u8 {
         let on = n <= rating;
         let label = crate::ui::tip::rate_text(n);
+        let star = svg(if on { Icon::LuStarFill } else { Icon::LuStar }.handle())
+            .width(metrics::font_md())
+            .height(metrics::font_md())
+            .style(style::icon_color(if on { t.primary } else { t.muted }))
+            .opacity(if radio { 0.4_f32 } else { 1.0 });
         out = out.push(tip_raw(
             state,
-            button(icon(
-                if on { Icon::LuStarFill } else { Icon::LuStar },
-                metrics::font_md(),
-                if on { t.primary } else { t.muted },
-            ))
-            .padding(3)
-            .style(style::icon_button(t, false))
-            .on_press(Message::Fullscreen(FullscreenMsg::Rate(n))),
+            button(star)
+                .padding(3)
+                .style(style::icon_button(t, false))
+                .on_press_maybe((!radio).then_some(Message::Fullscreen(FullscreenMsg::Rate(n)))),
             &label,
             Some(&format!("rate{n}")),
             Position::Top,
@@ -80,23 +83,35 @@ fn stars(state: &Listen) -> Element<'_, Message> {
 
 pub(super) fn view(state: &Listen, width: f32) -> Element<'_, Message> {
     let t = state.tokens;
-    let favorite = state.queue.current().is_some_and(|i| i.song.favorite);
-    let small = |glyph: Icon, size: f32, active: bool, msg: Message, label: &str, action: Option<&str>| {
+    let radio = state.radio_active();
+    let favorite = !radio && state.queue.current().is_some_and(|i| i.song.favorite);
+    let small_if = |glyph: Icon,
+                    size: f32,
+                    active: bool,
+                    msg: Message,
+                    enabled: bool,
+                    label: &str,
+                    action: Option<&str>| {
+        let color = match (enabled, active) {
+            (false, _) => t.muted,
+            (_, true) => t.primary,
+            _ => t.foreground,
+        };
         tip(
             state,
-            button(
-                container(icon(glyph, size, if active { t.primary } else { t.foreground }))
-                    .center(Length::Fill),
-            )
-            .width(metrics::CONTROL)
-            .height(metrics::CONTROL)
-            .padding(0)
-            .style(style::icon_button(t, active))
-            .on_press(msg),
+            button(container(icon(glyph, size, color)).center(Length::Fill))
+                .width(metrics::CONTROL)
+                .height(metrics::CONTROL)
+                .padding(0)
+                .style(style::icon_button(t, active))
+                .on_press_maybe(enabled.then_some(msg)),
             label,
             action,
             Position::Top,
         )
+    };
+    let small = |glyph: Icon, size: f32, active: bool, msg: Message, label: &str, action: Option<&str>| {
+        small_if(glyph, size, active, msg, true, label, action)
     };
     let in_tab = |tab| state.fullscreen && state.fs_tab_active(tab);
     let volume = if state.playback.muted { 0 } else { state.playback.volume };
@@ -226,11 +241,12 @@ pub(super) fn view(state: &Listen, width: f32) -> Element<'_, Message> {
                 None,
             )),
             // Hidden with Settings > Show favourites off.
-            "favorite" if state.show_favorites() => controls.push(small(
+            "favorite" if state.show_favorites() => controls.push(small_if(
                 Icon::LuHeart,
                 metrics::font_lg(),
                 favorite,
                 Message::ToggleFavorite,
+                !radio,
                 if favorite { "Remove from favorites" } else { "Add to favorites" },
                 Some("favoriteCurrentToggle"),
             )),

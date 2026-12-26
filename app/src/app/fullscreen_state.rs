@@ -250,13 +250,18 @@ impl Listen {
                 self.save_config();
             }
             FullscreenMsg::Rate(stars) => {
-                let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
+                let Some(song) = self.song_to_rate() else { return Task::none() };
                 let stars = if song.rating == Some(stars) { 0 } else { stars };
                 return self.rate_song(&song, stars);
             }
             FullscreenMsg::Sleep(m) => return self.on_sleep(m),
         }
         Task::none()
+    }
+
+    /// The song that the heart and the stars mean. A station has none: the queue's song only rests under it.
+    pub(super) fn song_to_rate(&self) -> Option<Song> {
+        self.queue.current().filter(|_| !self.radio_active()).map(|i| i.song.clone())
     }
 
     /// Whether the song's source can rate it (stars in the bar). Never YouTube Music.

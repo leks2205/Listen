@@ -1427,6 +1427,41 @@ mod tests {
     }
 
     #[test]
+    fn the_heart_and_the_stars_leave_the_song_under_a_station_alone() {
+        use crate::app::fullscreen_state::FullscreenMsg;
+        use crate::app::hotkeys::{FavoriteMode, HotkeysMsg, SongRef};
+        use crate::app::integrations::IntegrationsMsg;
+        use crate::remote::Command;
+        let mut s = live_on_a_dead_server();
+        let song = s.queue.current().map(|i| i.song.clone()).unwrap();
+        assert!(song.rating != Some(2));
+        let remote = |cmd| Message::Integrations(IntegrationsMsg::Remote(cmd));
+        let press = |s: &mut Listen| {
+            let mut changed = Vec::new();
+            let likes = [
+                Message::ToggleFavorite,
+                Message::Hotkeys(HotkeysMsg::Favorite(SongRef::Current, FavoriteMode::Toggle)),
+                remote(Command::Favorite { id: song.id.clone(), favorite: !song.favorite }),
+            ];
+            let stars = [
+                Message::Hotkeys(HotkeysMsg::Rate(2)),
+                Message::Fullscreen(FullscreenMsg::Rate(2)),
+                remote(Command::Rating { id: song.id.clone(), rating: 2 }),
+            ];
+            for message in likes.into_iter().chain(stars) {
+                s.queue.for_each_song_mut(|q| (q.favorite, q.rating) = (song.favorite, song.rating));
+                let _ = s.update(message);
+                let now = &s.queue.current().unwrap().song;
+                changed.push((now.favorite, now.rating) != (song.favorite, song.rating));
+            }
+            changed
+        };
+        assert_eq!(press(&mut s), [true; 6], "they rate the song that plays");
+        play_station(&mut s);
+        assert_eq!(press(&mut s), [false; 6]);
+    }
+
+    #[test]
     fn waiting_for_the_server_is_no_playing_for_the_system() {
         let mut s = live();
         s.config.settings.window.prevent_system_sleep = true;

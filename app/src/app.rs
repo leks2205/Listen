@@ -4690,7 +4690,7 @@ impl Listen {
                 return self.play_picked(songs, i);
             }
             Message::ToggleFavorite => {
-                let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
+                let Some(song) = self.song_to_rate() else { return Task::none() };
                 return self.set_song_favorite(&song, !song.favorite);
             }
             Message::RightClickAt(at) => {
