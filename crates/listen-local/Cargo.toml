@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 listen-core.workspace = true
+listen-lyrics.workspace = true
 listen-source.workspace = true
 async-trait.workspace = true
 tracing.workspace = true

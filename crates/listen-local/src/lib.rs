@@ -3,6 +3,7 @@
 
 mod cache;
 pub mod details;
+mod lyrics;
 mod scan;
 pub mod tags;
 
@@ -10,7 +11,8 @@ pub use scan::{Scanned, load_cover, scan};
 
 use async_trait::async_trait;
 use listen_core::model::{
-    Album, Artist, ArtistRef, Genre, ImageRef, Page, Playlist, SearchResults, ServerId, Song, SourceKind,
+    Album, Artist, ArtistRef, Genre, ImageRef, Lyrics, Page, Playlist, SearchResults, ServerId, Song,
+    SourceKind,
 };
 use listen_source::{
     AlbumQuery, AlbumSort, Capabilities, ItemDetails, ItemKind, ListQuery, MusicSource, Result, SongQuery,
@@ -702,6 +704,14 @@ impl MusicSource for LocalFolder {
             .await
             .map_err(|e| SourceError::Other(e.to_string()))?
             .map_err(SourceError::Other)
+    }
+
+    async fn lyrics(&self, song: &Song) -> Result<Option<Lyrics>> {
+        let at = *self.index.by_id.get(&song.id).ok_or(SourceError::NotFound)?;
+        let path = self.index.tracks[at].path.clone();
+        tokio::task::spawn_blocking(move || lyrics::of(&path))
+            .await
+            .map_err(|e| SourceError::Other(e.to_string()))
     }
 
     fn image_url(&self, image: &ImageRef, _size: u32) -> Option<String> {

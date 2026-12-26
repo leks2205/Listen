@@ -4166,6 +4166,7 @@ dependencies = [
  "async-trait",
  "directories",
  "listen-core",
+ "listen-lyrics",
  "listen-source",
  "lofty",
  "rand 0.9.5",
