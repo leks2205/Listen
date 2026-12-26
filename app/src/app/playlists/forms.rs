@@ -225,13 +225,14 @@ impl Listen {
                 self.toast_info("No image chosen (PNG, JPEG, WebP or GIF up to 10 MB).".into());
             }
             P::CoverDelete => return self.cover_change(None),
-            P::CoverDone(Ok(text)) => {
+            P::CoverDone(p, Ok(text)) => {
                 self.toast_success(text);
+                self.forget_cover(&p);
                 // The cover changed on the server: read the playlist and the list again.
                 let reload = self.playlist_page.id.clone().map(|id| self.open_playlist(id));
                 return Task::batch([self.load_playlists(), reload.unwrap_or_else(Task::none)]);
             }
-            P::CoverDone(Err(e)) => self.toast_error(e),
+            P::CoverDone(_, Err(e)) => self.toast_error(e),
             P::FormSubmit => return self.submit_form(),
             P::FormDone(result) => return self.form_done(result),
             _ => {}
@@ -242,9 +243,11 @@ impl Listen {
     /// Uploads `image` as the open playlist's cover, or deletes the uploaded cover.
     fn cover_change(&mut self, image: Option<PendingImage>) -> Task<Message> {
         let Some(detail) = self.open_playlist_detail() else { return Task::none() };
-        let (id, server) = (detail.playlist.id.clone(), detail.playlist.server_id.clone());
-        let done = |r| Message::PlaylistPage(PlaylistPageMsg::CoverDone(r));
-        let Some(source) = self.playlist_source(&server).filter(|_| !self.demo) else {
+        let playlist = detail.playlist.clone();
+        let id = playlist.id.clone();
+        let source = self.playlist_source(&playlist.server_id);
+        let done = move |r| Message::PlaylistPage(PlaylistPageMsg::CoverDone(playlist.clone(), r));
+        let Some(source) = source.filter(|_| !self.demo) else {
             return Task::done(done(Ok("Cover changed (demo).".into())));
         };
         Task::perform(
@@ -264,6 +267,13 @@ impl Listen {
             },
             done,
         )
+    }
+
+    /// The cover of `p` is another one now, under the same name.
+    fn forget_cover(&mut self, p: &Playlist) {
+        if let Some(image) = &p.image {
+            self.images.forget(&self.image_key_on(&p.server_id, image));
+        }
     }
 
     fn with_form(&mut self, f: impl FnOnce(&mut Form)) {
@@ -395,7 +405,9 @@ impl Listen {
                 self.load_playlists()
             }
             Ok(FormDone::Updated(p)) => {
-                self.playlist_page.form = None;
+                if self.playlist_page.form.take().is_some_and(|f| f.image.is_some() || f.remove_image) {
+                    self.forget_cover(&p);
+                }
                 self.close_modal();
                 self.toast_success("Playlist updated.".into());
                 self.list_updated(&p);
@@ -515,6 +527,49 @@ mod tests {
         say(&mut s, PlaylistPageMsg::FormSubmit);
         assert_eq!(*server.told.lock().unwrap(), ["cover p"]);
         assert!(s.playlist_page.form.is_none());
+    }
+
+    #[test]
+    fn a_changed_cover_is_fetched_again() {
+        use crate::app::test_server::connected;
+        use listen_core::model::ImageRef;
+        let (mut s, server) = connected(&["1"]);
+        let cover = ImageRef::Id("pl-p".into());
+        server.playlists.lock().unwrap()[0].0.image = Some(cover.clone());
+        let (list, page) = (s.load_playlists(), s.open_playlist("p".into()));
+        crate::app::test_server::run(&mut s, Task::batch([list, page]));
+        let dir = std::env::temp_dir().join(format!("listen-cover-{}", std::process::id()));
+        s.images = crate::images::Images::new(Some(dir.clone()));
+        let key = s.image_key(&cover);
+        let file = s.images.disk_path(&key).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = Arc::new(png.into_inner());
+        let image = || PendingImage { name: "a.png".into(), bytes: png.clone(), mime: "image/png".into() };
+        let edit = |s: &Listen, cover: Option<PlaylistPageMsg>| {
+            let open = PlaylistPageMsg::EditPlaylist(s.library.playlists[0].clone());
+            [Some(open), cover, Some(PlaylistPageMsg::FormSubmit)].into_iter().flatten().collect::<Vec<_>>()
+        };
+        let ways = [
+            vec![PlaylistPageMsg::CoverPicked(Some(image()))],
+            vec![PlaylistPageMsg::CoverDelete],
+            edit(&s, Some(PlaylistPageMsg::FormImagePicked(Some(image())))),
+            edit(&s, Some(PlaylistPageMsg::FormRemoveImage)),
+        ];
+        for way in ways {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, png.as_slice()).unwrap();
+            s.images.loaded(key.clone(), Some(png.clone()));
+            assert!(s.images.get(&key).is_some());
+            let what = format!("{way:?}");
+            way.into_iter().for_each(|msg| say(&mut s, msg));
+            assert!(s.images.get(&key).is_none() && !file.exists(), "the old picture stays: {what}");
+        }
+        // An edit that leaves the cover alone does not fetch it again.
+        s.images.loaded(key.clone(), Some(png.clone()));
+        edit(&s, None).into_iter().for_each(|msg| say(&mut s, msg));
+        assert!(s.images.get(&key).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

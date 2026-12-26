@@ -178,7 +178,7 @@ pub enum PlaylistPageMsg {
     CoverPick,
     CoverPicked(Option<PendingImage>),
     CoverDelete,
-    CoverDone(Result<String, String>),
+    CoverDone(Playlist, Result<String, String>),
     // ---- the picker
     PickerSearch(String),
     SkipDuplicates(bool),
