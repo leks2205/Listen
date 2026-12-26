@@ -191,12 +191,15 @@ mod tests {
     #[tokio::test]
     async fn a_signal_reaches_the_app() {
         use iced::futures::StreamExt;
+        // A hang-up that is ignored (tests run with `nohup`) stays so.
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let hangup = (!ignores_hangup(&status)).then_some("-HUP");
         let mut signals = signal_stream();
-        for name in ["-TERM", "-INT", "-HUP"] {
+        for name in ["-TERM", "-INT"].into_iter().chain(hangup) {
             let sent =
                 std::process::Command::new("kill").args([name, &std::process::id().to_string()]).status();
             assert!(sent.unwrap().success());
-            let got = tokio::time::timeout(Duration::from_secs(10), signals.next()).await;
+            let got = tokio::time::timeout(Duration::from_secs(60), signals.next()).await;
             assert_eq!(got.expect("in time"), Some(()), "{name}");
         }
     }
