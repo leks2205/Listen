@@ -772,6 +772,41 @@ fn outgoing_tail_ending_after_handover_stops_it() {
 }
 
 #[test]
+fn an_incoming_song_that_breaks_off_or_stalls_in_the_blend_brings_the_old_one_back() {
+    for stalls in [false, true] {
+        let mut s = auto_rig();
+        plan(&mut s);
+        run(&mut s);
+        let (out, inn) = (s.mix.out_deck, s.mix.in_deck);
+        let (pair, p) = (s.mix.pair().unwrap(), plan_of(&s));
+        let blend = p.out_mix_start_s + 1.0;
+        pos(&mut s, inn, p.in_mix_start_s + 1.0);
+        pos(&mut s, out, blend);
+        tick(&mut s);
+        assert_eq!(s.mix.phase, Phase::Running, "both play");
+        if stalls {
+            // Nothing is heard of it any more while the outgoing song goes on.
+            let ago = Instant::now() - INCOMING_STALL;
+            s.mix.pos = s.mix.pos.map(|(p, _)| (p, Some(ago)));
+            s.mix.started_at = Some(ago);
+            tick(&mut s);
+            assert_eq!(s.mix.phase, Phase::Running, "neither has reported: the app was busy");
+            pos(&mut s, out, blend + 1.5);
+            tick(&mut s);
+        } else {
+            event(&mut s, inn, PlayerEvent::Ended);
+        }
+        assert_cancelled(&mut s, pair);
+        // Past the place where the other song would have taken over: the old one still plays.
+        pos(&mut s, out, p.handover_out_s + 0.01);
+        tick(&mut s);
+        assert_eq!((s.decks.active, s.playback.playing), (out, true), "stalls: {stalls}");
+        assert_eq!(s.queue.current().unwrap().uid, pair.0);
+        assert_eq!(s.deck_volume(out), 100.0);
+    }
+}
+
+#[test]
 fn next_during_the_blend_jumps_into_the_incoming_song() {
     let mut s = auto_rig();
     plan(&mut s);

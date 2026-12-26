@@ -45,6 +45,8 @@ const NUDGE_AUDIBLE: f64 = 0.005;
 const NUDGE_SILENT: f64 = 0.02;
 /// Phase errors from this long after the start count as "locked" in the end-of-mix summary.
 const LOCKED_AFTER_S: f64 = 2.0;
+/// The incoming song has stalled when it reports nothing for this long while the outgoing one goes on.
+const INCOMING_STALL: Duration = Duration::from_millis(1500);
 /// Phase readings with a longer IPC round trip are discarded.
 const MAX_RTT: Duration = Duration::from_millis(2);
 
@@ -345,6 +347,17 @@ impl Listen {
     /// Records a deck's position report.
     pub(super) fn mix_position(&mut self, deck: usize, pos: Duration) {
         self.mix.pos[deck.min(1)] = (pos.as_secs_f64(), Some(Instant::now()));
+    }
+
+    /// Before the handover: the incoming song stands still (its data does not come) while the outgoing one
+    /// plays on.
+    fn mix_in_stalled(&self) -> bool {
+        let last = |deck: usize| self.mix.pos[deck].1;
+        let heard = last(self.mix.in_deck).max(self.mix.started_at);
+        !self.mix.handed_over
+            && last(self.mix.out_deck)
+                .zip(heard)
+                .is_some_and(|(out, heard)| out.saturating_duration_since(heard) > INCOMING_STALL)
     }
 
     /// Outgoing position at which the incoming deck must start so its mix-in point meets `plan`'s
@@ -680,6 +693,9 @@ impl Listen {
                 return self.mix_fail("the incoming deck didn't start");
             }
             Phase::Starting => tasks.push(self.mix_eq_events(&plan, out_t, true)),
+            Phase::Running if self.mix_in_stalled() => {
+                return self.mix_fail("the incoming song stalled");
+            }
             Phase::Running | Phase::Settling => tasks.push(self.mix_automate(&plan, out_t)),
             _ => {}
         }
@@ -1322,6 +1338,10 @@ impl Listen {
             }
             PlayerEvent::Error(e) if self.mix.phase != Phase::Idle && deck == self.mix.in_deck => {
                 return self.mix_fail(&format!("the incoming song failed: {e}"));
+            }
+            // Its stream broke off: the outgoing song plays on, back at its full level.
+            PlayerEvent::Ended if deck == self.mix.in_deck && self.mix.loaded && !self.mix.handed_over => {
+                return self.mix_fail("the incoming song ended");
             }
             PlayerEvent::Ended
                 if deck == self.mix.out_deck && self.mix.handed_over && !self.mix.out_stopped =>
