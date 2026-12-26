@@ -402,6 +402,7 @@
 "Could not rate the album: {}": "অ্যালবামে রেটিং দেওয়া যায়নি: {}",
 "Could not rate the artist: {}": "শিল্পীকে রেটিং দেওয়া যায়নি: {}",
 "Could not rate the song: {}": "গানে রেটিং দেওয়া যায়নি: {}",
+"Could not reach {} for two hours. Press Play to try again.": "দুই ঘণ্টা ধরে {}-এ পৌঁছানো যায়নি। আবার চেষ্টা করতে \"চালান\" চাপুন।",
 "Could not reach {}": "{}-এ পৌঁছানো যায়নি",
 "Could not read the font file: {}": "ফন্ট ফাইল পড়া যায়নি: {}",
 "Could not read the image: {}": "ছবি পড়া যায়নি: {}",

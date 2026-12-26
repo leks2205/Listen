@@ -431,6 +431,7 @@
 "Could not rate the album: {}": "البم کو ریٹ نہیں کیا جا سکا: {}",
 "Could not rate the artist: {}": "فنکار کو ریٹ نہیں کیا جا سکا: {}",
 "Could not rate the song: {}": "گانے کو ریٹ نہیں کیا جا سکا: {}",
+"Could not reach {} for two hours. Press Play to try again.": "دو گھنٹے تک {} تک رسائی نہیں ہو سکی۔ دوبارہ کوشش کے لیے \"چلائیں\" دبائیں۔",
 "Could not reach {}": "{} تک رسائی نہیں ہو سکی",
 "Could not read the font file: {}": "فونٹ فائل نہیں پڑھی جا سکی: {}",
 "Could not read the image: {}": "تصویر نہیں پڑھی جا سکی: {}",

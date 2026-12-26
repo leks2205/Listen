@@ -12,7 +12,7 @@ use listen_core::model::{ServerId, Song, SourceKind};
 use listen_core::queue::{Queue, Repeat};
 use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Songs fetched for the shuffle-all button.
 const SHUFFLE_ALL_COUNT: usize = 100;
@@ -27,11 +27,17 @@ pub(super) struct ServerWait {
     refused: bool,
     /// The server's stored password once it was looked up (`Some(None)`: there is none).
     secret: Option<Option<String>>,
+    /// When it began: the clock runs on while the computer sleeps, but can be set.
+    began: Instant,
+    clock: SystemTime,
 }
+
+/// A song waits this long for its server; after that nothing starts by itself any more.
+const SERVER_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
 
 impl ServerWait {
     fn new(uid: u64, refused: bool) -> Self {
-        Self { uid, asking: false, refused, secret: None }
+        Self { uid, asking: false, refused, secret: None, began: Instant::now(), clock: SystemTime::now() }
     }
 }
 
@@ -154,6 +160,9 @@ impl Listen {
     ///
     /// A song that waits for its server is started when the server answers again.
     pub(super) fn keep_going(&mut self) -> Option<Task<Message>> {
+        if self.waited_enough() {
+            return None;
+        }
         if let Some(wait) = &mut self.waiting {
             if wait.refused {
                 return None;
@@ -301,6 +310,7 @@ impl Listen {
             return Task::none(); // the user already moved on
         }
         let Some(reason) = failed else {
+            self.waited_enough(); // the computer slept while the server was asked
             let Some(wait) = &mut self.waiting else { return Task::none() };
             wait.asking = false;
             let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
@@ -352,6 +362,27 @@ impl Listen {
         self.away.contains(&song.server_id) && super::offline::local_track(song).is_none()
     }
 
+    /// Ends the wait for a server after [`SERVER_WAIT`]: music that starts by itself in the middle of the night
+    /// is worse than none. The song stays where it was, for Play.
+    fn waited_enough(&mut self) -> bool {
+        let Some(wait) = self
+            .waiting
+            .take_if(|w| w.began.elapsed().max(w.clock.elapsed().unwrap_or_default()) >= SERVER_WAIT)
+        else {
+            return false;
+        };
+        tracing::info!("the server was away for too long; nothing starts by itself any more");
+        // A refused sign-in was told already.
+        if let Some(item) = self.queue.current().filter(|_| !wait.refused) {
+            let name = self.server_name(&item.song.server_id);
+            self.toast_error(crate::i18n::trf(
+                "Could not reach {} for two hours. Press Play to try again.",
+                &[&name],
+            ));
+        }
+        true
+    }
+
     /// The current song waits for its server, which is neither connected nor being connected.
     fn waits_in_vain(&self) -> bool {
         self.waiting.as_ref().zip(self.queue.current()).is_some_and(|(wait, item)| {
@@ -365,12 +396,14 @@ impl Listen {
     /// A server was connected: a song that waits for another one, in vain, gives way to its songs.
     pub(super) fn server_connected(&mut self, id: &ServerId) -> Task<Message> {
         self.away.remove(id);
+        self.waited_enough();
         if self.waits_in_vain() { self.go_on_without().unwrap_or_else(Task::none) } else { Task::none() }
     }
 
     /// A server could not be connected (`told`: the user sees that already): the music goes on without it
     /// if the current song waited for that.
     pub(super) fn connecting_failed(&mut self, id: &ServerId, reason: &str, told: bool) -> Task<Message> {
+        self.waited_enough();
         if !self.waits_in_vain() || self.queue.current().is_none_or(|i| i.song.server_id != *id) {
             return Task::none();
         }
@@ -1216,6 +1249,58 @@ mod tests {
         let failed = failed.map(String::from);
         let answer = if answers { Answer::Works } else { Answer::Gone };
         let _ = s.update(Message::ServerAnswered { token: s.play_token, answer, failed });
+    }
+
+    #[test]
+    fn after_two_hours_without_the_server_only_play_starts_the_music() {
+        let hours = |h: f32| std::time::SystemTime::now() - Duration::from_secs_f32(h * 3600.0);
+        let other = || ServerId("other".into());
+        type Act = fn(&mut Listen) -> Option<Task<Message>>;
+        let acts: [(&str, Act); 4] = [
+            ("the check", |s| s.keep_going()),
+            ("the server answers", |s| {
+                answered(s, true, None);
+                None
+            }),
+            ("another server is there", |s| Some(s.server_connected(&ServerId("other".into())))),
+            ("connecting fails", |s| {
+                let id = s.queue.current()?.song.server_id.clone();
+                Some(s.connecting_failed(&id, "refused", false))
+            }),
+        ];
+        for ((what, act), auto_dj) in acts.into_iter().flat_map(|a| [(a, false), (a, true)]) {
+            for waited in [1.9, 2.1] {
+                let mut s = waiting_for_the_server();
+                s.config.settings.auto_dj.enabled = auto_dj;
+                s.overlay.toasts.clear();
+                // A server that came back since has something to play.
+                let source = s.sources.values().next().unwrap().clone();
+                s.sources.insert(other(), source);
+                of_server(&mut s, "other", &[4]);
+                let (song, length) = (title(&s), s.queue.len());
+                // The computer may have slept: only its clock tells.
+                s.waiting.as_mut().unwrap().clock = hours(waited);
+                let went_on = act(&mut s).is_some() || s.playback.playing;
+                if waited < 2.0 {
+                    assert!(went_on && !messages(&s).iter().any(|m| m.contains("two hours")), "{what}");
+                    continue;
+                }
+                assert!(!s.playback.playing && s.waiting.is_none(), "{what}");
+                assert_eq!((title(&s), s.queue.len()), (song.clone(), length), "{what}");
+                assert_eq!(
+                    messages(&s),
+                    ["Could not reach nd for two hours. Press Play to try again."],
+                    "{what}"
+                );
+                // And it stays quiet, whatever comes.
+                assert!(s.keep_going().is_none(), "{what}");
+                answered(&mut s, true, None);
+                let _ = s.server_connected(&other());
+                assert!(!s.playback.playing && title(&s) == song && messages(&s).len() == 1, "{what}");
+                assert_eq!(press_play(&mut s), Some(Duration::from_secs(50)), "{what}: Play tries again");
+                assert_eq!(title(&s), song);
+            }
+        }
     }
 
     #[test]

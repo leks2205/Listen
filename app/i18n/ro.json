@@ -432,6 +432,7 @@
 "Could not rate the album: {}": "Nu s-a putut evalua albumul: {}",
 "Could not rate the artist: {}": "Nu s-a putut evalua artistul: {}",
 "Could not rate the song: {}": "Nu s-a putut evalua melodia: {}",
+"Could not reach {} for two hours. Press Play to try again.": "Nu s-a putut contacta {} timp de două ore. Apasă Redă pentru a încerca din nou.",
 "Could not reach {}": "Nu s-a putut contacta {}",
 "Could not read the font file: {}": "Nu s-a putut citi fișierul de font: {}",
 "Could not read the image: {}": "Nu s-a putut citi imaginea: {}",

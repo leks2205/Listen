@@ -413,6 +413,7 @@
 "Could not rate the album: {}": "Impossibile valutare l'album: {}",
 "Could not rate the artist: {}": "Impossibile valutare l'artista: {}",
 "Could not rate the song: {}": "Impossibile valutare il brano: {}",
+"Could not reach {} for two hours. Press Play to try again.": "Impossibile raggiungere {} per due ore. Premi Riproduci per riprovare.",
 "Could not reach {}": "Impossibile raggiungere {}",
 "Could not read the font file: {}": "Impossibile leggere il file del font: {}",
 "Could not read the image: {}": "Impossibile leggere l'immagine: {}",

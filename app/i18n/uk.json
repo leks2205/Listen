@@ -422,6 +422,7 @@
 "Could not rate the album: {}": "Не вдалося оцінити альбом: {}",
 "Could not rate the artist: {}": "Не вдалося оцінити виконавця: {}",
 "Could not rate the song: {}": "Не вдалося оцінити пісню: {}",
+"Could not reach {} for two hours. Press Play to try again.": "Не вдавалося зв'язатися з {} протягом двох годин. Натисніть «Відтворити», щоб спробувати ще раз.",
 "Could not reach {}": "Не вдалося зв'язатися з {}",
 "Could not read the font file: {}": "Не вдалося прочитати файл шрифту: {}",
 "Could not read the image: {}": "Не вдалося прочитати зображення: {}",

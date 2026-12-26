@@ -418,6 +418,7 @@
 "Could not rate the album: {}": "无法为专辑评分：{}",
 "Could not rate the artist: {}": "无法为艺术家评分：{}",
 "Could not rate the song: {}": "无法为歌曲评分：{}",
+"Could not reach {} for two hours. Press Play to try again.": "两小时内一直无法连接到 {}。请按“播放”重试。",
 "Could not reach {}": "无法连接到 {}",
 "Could not read the font file: {}": "无法读取字体文件：{}",
 "Could not read the image: {}": "无法读取图片：{}",

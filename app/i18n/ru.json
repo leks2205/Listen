@@ -422,6 +422,7 @@
 "Could not rate the album: {}": "Не удалось оценить альбом: {}",
 "Could not rate the artist: {}": "Не удалось оценить исполнителя: {}",
 "Could not rate the song: {}": "Не удалось оценить песню: {}",
+"Could not reach {} for two hours. Press Play to try again.": "Не удавалось связаться с {} в течение двух часов. Нажмите «Воспроизвести», чтобы попробовать снова.",
 "Could not reach {}": "Не удалось связаться с {}",
 "Could not read the font file: {}": "Не удалось прочитать файл шрифта: {}",
 "Could not read the image: {}": "Не удалось прочитать изображение: {}",
