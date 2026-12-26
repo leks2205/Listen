@@ -624,6 +624,8 @@ pub struct Listen {
     restored: Option<Duration>,
     /// The start (`play_token`) whose stream is still being looked up: mpv has nothing of the song yet.
     loading: Option<u64>,
+    /// When that began.
+    load_began: Option<std::time::Instant>,
     /// Paused or stopped while it loads: the song waits when its stream arrives.
     held: bool,
     /// mpv got the song but has not opened it: positions are still those of the song before it.
@@ -1286,6 +1288,7 @@ impl Listen {
             resume_at: None,
             restored: None,
             loading: None,
+            load_began: None,
             held: false,
             opening: false,
             waiting: None,
@@ -1905,6 +1908,11 @@ impl Listen {
             return Task::none();
         };
         let Some(secret) = self.secret_of(&server) else { return Task::none() };
+        self.connect_behind(server, secret, full_scan)
+    }
+
+    fn connect_behind(&mut self, server: ServerConfig, secret: String, full_scan: bool) -> Task<Message> {
+        let id = server.id.clone();
         let options = self.config.options_of(&id);
         self.connecting_behind.insert(id.clone());
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
@@ -1931,6 +1939,7 @@ impl Listen {
             return Task::none();
         };
         self.connecting = true;
+        self.connecting_behind.remove(&id);
         let options = self.config.options_of(&id);
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
             Message::Connected(id.clone(), r)
@@ -2802,6 +2811,7 @@ impl Listen {
     /// The song starts loading; it counts as playing from now on.
     fn load_begins(&mut self) {
         self.loading = Some(self.play_token);
+        self.load_began = Some(std::time::Instant::now());
         self.held = false;
         self.opening = false;
         self.playback.playing = true;
@@ -2930,6 +2940,9 @@ impl Listen {
             Some((u, n, at)) if u == uid => (n, at.max(self.playback.position)),
             _ => (0, self.playback.position),
         };
+        if let Some(asked) = self.ask_if_it_hangs(&song, self.playback.position, &reason) {
+            return asked;
+        }
         // Retry ladder: backup server → fresh URL → its backup server → skip. Not on a server known to be
         // away: each step can take seconds of silence.
         if attempts < 3 && !self.known_away(&song) {
@@ -3215,6 +3228,7 @@ impl Listen {
                 self.bump_token();
                 self.playback.idle = false;
                 self.playback.finished = None;
+                self.load_began = Some(std::time::Instant::now());
                 self.playback.position = Duration::ZERO;
                 // Keep the old duration: mpv only reports a change, so a next song of
                 // the same length would leave it unset and MPRIS stuck on Paused.
@@ -4243,10 +4257,9 @@ impl Listen {
                 return Task::batch([task, self.server_connected(&id)]);
             }
             Message::Connected(id, Err(e)) => {
-                self.connecting_behind.remove(&id);
-                let active = self.config.active_server.as_ref();
+                // Not the server the user chose: only a song may have waited for it.
                 let behind =
-                    active != Some(&id) && (self.source.is_some() || (active.is_some() && self.connecting));
+                    self.connecting_behind.remove(&id) && self.config.active_server.as_ref() != Some(&id);
                 if !behind {
                     self.connecting = false;
                 }
