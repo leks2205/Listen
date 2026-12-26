@@ -9,6 +9,7 @@ use listen_core::model::{
 };
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, SystemTime};
 
 /// How many playlist songs the default [`MusicSource::playlist_recommendations`] seeds from.
@@ -127,15 +128,87 @@ pub fn leaves_https(from: &str, to: &str) -> bool {
 pub const LEAVES_HTTPS: &str = "the server sends on from https to http";
 
 /// For every client that opens a server's addresses: redirects are followed like reqwest does, except from
-/// https to http.
+/// https to http and to an address [`home_only`] refuses.
 pub fn redirect_policy() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|hop| {
         let from = hop.previous().last();
         if from.is_some_and(|from| leaves_https(from.as_str(), hop.url().as_str())) {
             return hop.error(LEAVES_HTTPS);
         }
+        if public_http(hop.url()) {
+            return hop.error(PUBLIC_HTTP);
+        }
         reqwest::redirect::Policy::default().redirect(hop)
     })
+}
+
+/// Set by [`plain_http_at_home_only`].
+static HOME_ONLY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why an http address is refused ([`plain_http_at_home_only`]).
+pub const PUBLIC_HTTP: &str = "plain http is only for the home network and VPNs";
+
+/// From now on the servers' clients use plain http only inside the home network or a VPN. Off unless an app
+/// asks for it, as the phone app does: it is carried through networks nobody at home runs.
+pub fn plain_http_at_home_only() {
+    HOME_ONLY.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn at_home_only() -> bool {
+    HOME_ONLY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// This device, the home network, or a VPN (Tailscale's 100.64.0.0/10, IPv6 unique local addresses).
+pub fn is_home(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(ip) => {
+            let shared = ip.octets()[0] == 100 && ip.octets()[1] & 0xc0 == 64;
+            ip.is_loopback() || ip.is_private() || ip.is_link_local() || shared
+        }
+        IpAddr::V6(ip) => {
+            // The last one is the older name of a unique local address.
+            ip.is_loopback()
+                || ip.is_unique_local()
+                || ip.is_unicast_link_local()
+                || ip.segments()[0] & 0xffc0 == 0xfec0
+        }
+    }
+}
+
+/// Plain http to an IP address that is not at home. Names are looked up when they are used ([`AtHome`]).
+fn public_http(url: &reqwest::Url) -> bool {
+    let ip = url.host_str().and_then(|h| h.trim_matches(['[', ']']).parse().ok());
+    at_home_only() && url.scheme() == "http" && ip.is_some_and(|ip| !is_home(ip))
+}
+
+/// Finds only the home addresses of a name, so that a request can't go anywhere else, whatever the name
+/// means a moment later.
+struct AtHome;
+
+impl reqwest::dns::Resolve for AtHome {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
+            Ok(Box::new(home_addresses(found)?.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
+}
+
+fn home_addresses(
+    found: impl Iterator<Item = SocketAddr>,
+) -> std::result::Result<Vec<SocketAddr>, &'static str> {
+    let home: Vec<_> = found.filter(|a| is_home(a.ip())).collect();
+    if home.is_empty() { Err(PUBLIC_HTTP) } else { Ok(home) }
+}
+
+/// Every client of a server is built from this, `url` is the server's address: with
+/// [`plain_http_at_home_only`] an http server is only reached at home. Its redirects stay there, too.
+pub fn home_only(client: reqwest::ClientBuilder, url: &reqwest::Url) -> Result<reqwest::ClientBuilder> {
+    if public_http(url) {
+        return Err(SourceError::Network(PUBLIC_HTTP.into()));
+    }
+    let http = at_home_only() && url.scheme() == "http";
+    Ok(if http { client.dns_resolver(std::sync::Arc::new(AtHome)) } else { client })
 }
 
 pub type Result<T> = std::result::Result<T, SourceError>;
@@ -1481,6 +1554,57 @@ mod tests {
         let (http, https) = ("http://music.example.com/a", "https://music.example.com/b");
         assert!(leaves_https(https, http));
         assert!(!leaves_https(http, https) && !leaves_https(http, http) && !leaves_https(https, https));
+    }
+
+    #[test]
+    fn home_is_this_device_the_local_network_and_vpns() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for home in [
+            "127.0.0.1",
+            "10.0.2.2",
+            "172.16.0.1",
+            "172.31.255.1",
+            "192.168.1.5",
+            "169.254.3.4",
+            "100.64.0.1",
+            "100.127.255.254",
+            "::1",
+            "fd7a:115c:a1e0::1",
+            "fc00::1",
+            "fe80::1",
+            "fec0::1",
+            "::ffff:192.168.1.5",
+        ] {
+            assert!(is_home(ip(home)), "{home}");
+        }
+        for public in [
+            "0.0.0.0",
+            "8.8.8.8",
+            "100.63.255.255",
+            "100.128.0.1",
+            "172.32.0.1",
+            "172.15.0.1",
+            "192.169.0.1",
+            "11.0.0.1",
+            "2a00:1450::1",
+            "2003:c0::1",
+            "fe00::1",
+            "::",
+            "::ffff:8.8.8.8",
+        ] {
+            assert!(!is_home(ip(public)), "{public}");
+        }
+    }
+
+    #[test]
+    fn a_name_is_only_reached_at_its_home_addresses() {
+        let at = |ips: &[&str]| -> Vec<SocketAddr> {
+            ips.iter().map(|ip| SocketAddr::new(ip.parse().unwrap(), 0)).collect()
+        };
+        let home = |ips: &[&str]| home_addresses(at(ips).into_iter());
+        assert_eq!(home(&["93.184.216.34"]), Err(PUBLIC_HTTP));
+        assert_eq!(home(&["2003:c0::1", "192.168.1.5"]), Ok(at(&["192.168.1.5"])));
+        assert_eq!(home(&["fd00::5", "192.168.1.5"]), Ok(at(&["fd00::5", "192.168.1.5"])));
     }
 
     #[test]

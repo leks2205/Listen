@@ -31,7 +31,8 @@ pub fn approval_url(server_url: &str) -> Option<String> {
 
 /// `POST /QuickConnect/Initiate`. `device_id` is the id the token will belong to.
 pub async fn initiate(url: &str, device_id: &str, options: Options) -> Result<Initiated> {
-    let (base, http) = (base_url(url)?, http_client(options.ignore_ssl)?);
+    let base = base_url(url)?;
+    let http = http_client(&base, options.ignore_ssl)?;
     let resp = http
         .post(base.join("QuickConnect/Initiate").expect("valid path"))
         .header("Authorization", auth_header(device_id, None))
@@ -55,7 +56,8 @@ pub async fn initiate(url: &str, device_id: &str, options: Options) -> Result<In
 
 /// `GET /QuickConnect/Connect?secret=…`: has the code been approved yet?
 pub async fn is_approved(url: &str, device_id: &str, secret: &str, options: Options) -> Result<bool> {
-    let (base, http) = (base_url(url)?, http_client(options.ignore_ssl)?);
+    let base = base_url(url)?;
+    let http = http_client(&base, options.ignore_ssl)?;
     let resp = http
         .get(base.join("QuickConnect/Connect").expect("valid path"))
         .query(&[("secret", secret)])
@@ -72,7 +74,8 @@ pub async fn is_approved(url: &str, device_id: &str, secret: &str, options: Opti
 
 /// `POST /Users/AuthenticateWithQuickConnect`: the token for an approved secret.
 pub async fn authenticate(url: &str, device_id: &str, secret: &str, options: Options) -> Result<Session> {
-    let (base, http) = (base_url(url)?, http_client(options.ignore_ssl)?);
+    let base = base_url(url)?;
+    let http = http_client(&base, options.ignore_ssl)?;
     let resp = http
         .post(base.join("Users/AuthenticateWithQuickConnect").expect("valid path"))
         .header("Authorization", auth_header(device_id, None))

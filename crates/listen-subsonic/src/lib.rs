@@ -197,8 +197,9 @@ impl Subsonic {
             let mut rng = rand::rng();
             (0..12).map(|_| format!("{:x}", rng.random_range(0..16u8))).collect()
         };
-        let http =
-            client_builder(options.ignore_ssl).build().map_err(|e| SourceError::Other(e.to_string()))?;
+        let http = listen_source::home_only(client_builder(options.ignore_ssl), &base)?
+            .build()
+            .map_err(|e| SourceError::Other(e.to_string()))?;
         Ok(Self {
             server_id,
             base,
