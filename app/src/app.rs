@@ -4215,6 +4215,10 @@ impl Listen {
                 self.save_config();
             }
             Message::PlayQueueItem(uid) => {
+                // The entry a remote control or a row asked for can be gone by now.
+                if !self.queue.iter().any(|i| i.uid == uid) {
+                    return Task::none();
+                }
                 self.note_skip();
                 self.queue.jump_to(uid);
                 return self.start_current();
