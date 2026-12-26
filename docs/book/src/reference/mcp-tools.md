@@ -74,7 +74,7 @@ With `play_songs` and `add_to_queue`, the songs of all refs are collected in the
 | Tool | Description | Arguments |
 |---|---|---|
 | `list_servers` | The music servers set up in Listen: `id`, `name`, `kind`, `active`, `connected`. | none |
-| `switch_server` | Make another server the active one. | `server` (string, required): id from `list_servers` |
+| `switch_server` | Make another server the active one. Returns `active`, the server that is active now. While the other one still connects, `connecting` is its id; it becomes active once it is connected (see `list_servers`). | `server` (string, required): id from `list_servers` |
 | `search` | Search songs, albums, artists and playlists on a server. | `query` (string, required); `server` (string): server id, default the active server; `limit` (integer): results per kind, default 20, 1 to 100 |
 | `get_album` | An album with its songs. | `ref` (string, required): album ref |
 | `get_artist` | An artist with biography, albums and top songs (up to 10). | `ref` (string, required): artist ref |

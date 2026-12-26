@@ -799,7 +799,17 @@ impl Listen {
                     return Err(format!("no server {}", id.0));
                 }
                 let t = msg(self, Message::SwitchServer(id.clone()));
-                done(&reply, t, json!({ "active": id.0 }))
+                let active = self.config.active_server.as_ref().filter(|_| self.source.is_some());
+                let mut answer = json!({ "active": active.map(|a| &a.0) });
+                if active != Some(&id) {
+                    if !self.still_connecting(&id) {
+                        // It needs a new sign-in: the app asks for it.
+                        reply.err(format!("Server {} is not connected.", id.0));
+                        return Ok(Some(t));
+                    }
+                    answer["connecting"] = json!(id.0);
+                }
+                done(&reply, t, answer)
             }
             "search" => {
                 let query = arg_str(args, "query").ok_or("query is missing")?.to_string();
@@ -1449,6 +1459,28 @@ mod tests {
             let now: Vec<_> = s.queue.iter().map(|i| i.song.id.clone()).collect();
             assert_eq!(now, order, "{moved:?} to {position}");
         }
+    }
+
+    #[test]
+    fn a_server_that_is_still_connecting_is_not_called_active() {
+        use crate::app::SourceHandle;
+        let (mut s, server) = connected(&[]);
+        let mut other = s.config.servers[0].clone();
+        (other.id, other.kind) = (ServerId("other".into()), listen_core::model::SourceKind::Local);
+        s.config.servers.push(other);
+        // Its folder is never read here: the task is dropped.
+        let switch = |s: &mut Listen, id: &str| {
+            let (reply, mut answer) = Reply::new();
+            let args = json!({ "server": id });
+            let task =
+                s.update(Message::Mcp(McpMsg::Call(Call { tool: "switch_server".into(), args, reply })));
+            drop(task);
+            answer.try_recv().expect("answered").unwrap()
+        };
+        assert_eq!(switch(&mut s, "other"), json!({ "active": ID, "connecting": "other" }));
+        assert_eq!(switch(&mut s, ID), json!({ "active": ID }));
+        let _ = s.update(Message::Connected(ServerId("other".into()), Ok(SourceHandle(server.clone()))));
+        assert_eq!(switch(&mut s, "other"), json!({ "active": "other" }));
     }
 
     #[test]
