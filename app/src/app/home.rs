@@ -196,6 +196,8 @@ pub struct HomeState {
     pub genres: Vec<Genre>,
     pub genres_loaded: bool,
     pub feature: Feature,
+    /// The source's feed is on its way.
+    pub feed_loading: bool,
     /// Why something of the page could not be loaded; opening the page asks for that again.
     pub failed: Option<String>,
     wheel_at: Option<Instant>,
@@ -209,6 +211,7 @@ impl HomeState {
     /// The server is left while rows load: [`Listen::home_enter`] asks for them again.
     pub(super) fn forget_requests(&mut self) {
         self.feature.loading = false;
+        self.feed_loading = false;
         self.rows.values_mut().for_each(|r| r.loading = false);
     }
 
@@ -373,6 +376,7 @@ impl Listen {
             }),
         );
         self.library.home_state.failed = None;
+        self.library.home_state.feed_loading = true;
         let mut tasks = vec![feed];
         let sections: Vec<Section> =
             self.config.settings.home.sections.iter().filter_map(|k| Section::from_key(k)).collect();
@@ -426,6 +430,9 @@ impl Listen {
 
     fn load_genres(&mut self) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
+        if !self.supports_route(&Route::Genres) {
+            return Task::none();
+        }
         Task::perform(
             async move { source.genres().await.map_err(err) },
             self.scoped(|r| Message::Home(HomeMsg::Genres(r))),
@@ -462,7 +469,7 @@ impl Listen {
         let (generation, start) = (f.generation, f.albums.len());
         let q = AlbumQuery { sort: AlbumSort::Random, limit: LIMIT, start, ..Default::default() };
         Task::perform(
-            async move { source.albums(&q).await.map(|p| p.items).map_err(err) },
+            async move { row_items(source.albums(&q).await.map(|p| p.items)) },
             self.scoped(move |result| Message::Home(HomeMsg::FeatureLoaded { generation, start, result })),
         )
     }
@@ -809,6 +816,14 @@ async fn feed_shelves(source: Arc<dyn MusicSource>) -> Result<Vec<HomeShelf>, St
     last
 }
 
+/// The rows of an answer; a source that does not have them has none, which is no failure.
+fn row_items<T>(answer: listen_source::Result<Vec<T>>) -> Result<Vec<T>, String> {
+    match answer {
+        Err(listen_source::SourceError::Unsupported) => Ok(Vec::new()),
+        answer => answer.map_err(err),
+    }
+}
+
 /// One page (`LIMIT` cards after the first `start`) of a section from the source. Playlists come
 /// in one piece: any `start` above 0 answers empty.
 async fn fetch_section(
@@ -826,7 +841,7 @@ async fn fetch_section(
     };
     let albums = |q: AlbumQuery| {
         let source = source.clone();
-        async move { source.albums(&q).await.map(|p| Items::Albums(p.items)).map_err(err) }
+        async move { row_items(source.albums(&q).await.map(|p| p.items)).map(Items::Albums) }
     };
     match section {
         Section::MostPlayed if jellyfin => {
@@ -837,7 +852,7 @@ async fn fetch_section(
                 start,
                 ..Default::default()
             };
-            source.songs(&q).await.map(|p| Items::Songs(p.items)).map_err(err)
+            row_items(source.songs(&q).await.map(|p| p.items)).map(Items::Songs)
         }
         Section::MostPlayed => albums(album(AlbumSort::MostPlayed, SortOrder::Descending)).await,
         Section::Random => albums(album(AlbumSort::Random, SortOrder::Ascending)).await,
@@ -848,7 +863,7 @@ async fn fetch_section(
             if start > 0 {
                 return Ok(Items::Playlists(vec![]));
             }
-            source.playlists().await.map(Items::Playlists).map_err(err)
+            row_items(source.playlists().await).map(Items::Playlists)
         }
         Section::Genres => Ok(Items::Albums(vec![])),
     }

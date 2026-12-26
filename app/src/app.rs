@@ -4542,6 +4542,7 @@ impl Listen {
                     rows.iter().map(|r| r.albums.len() + r.playlists.len() + r.songs.len()).sum();
                 tracing::info!("home: {} shelves, {cards} cards", rows.len());
                 self.library.home_loaded = true;
+                self.library.home_state.feed_loading = false;
                 let refs: Vec<ImageRef> = rows
                     .iter()
                     .flat_map(|row| {

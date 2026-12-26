@@ -59,10 +59,11 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     }
 
     if !any {
-        let loading = !state.library.home_loaded || h.rows.values().any(|r| r.loading);
+        let loading = h.feed_loading || h.rows.values().any(|r| r.loading);
         let text = match &h.failed {
+            _ if loading => crate::i18n::tr("Loading…").into(),
             Some(e) => crate::i18n::trf("Loading Home failed: {}", &[e]),
-            None if loading => crate::i18n::tr("Loading…").into(),
+            None if !state.library.home_loaded => crate::i18n::tr("Loading…").into(),
             None => crate::i18n::tr("Your library looks empty.").into(),
         };
         page = page

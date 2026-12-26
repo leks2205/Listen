@@ -34,6 +34,8 @@ struct Server {
     down: AtomicBool,
     /// What it says when it is down.
     reason: Mutex<&'static str>,
+    /// Has a feed for the Home page and none of its other rows.
+    feed_only: AtomicBool,
     /// Names a larger total than it returns rows.
     miscounts: AtomicBool,
     /// Answers every page with the first one.
@@ -44,6 +46,9 @@ struct Server {
 impl Server {
     fn answer<T>(&self, what: impl Into<String>, rows: T) -> Result<T> {
         self.asked.lock().unwrap().push(what.into());
+        if self.feed_only.load(Ordering::SeqCst) {
+            return Err(SourceError::Unsupported);
+        }
         if self.down.load(Ordering::SeqCst) {
             Err(SourceError::Other(self.reason.lock().unwrap().to_string()))
         } else {
@@ -100,7 +105,9 @@ impl MusicSource for Server {
         SourceKind::Subsonic
     }
     fn capabilities(&self) -> Capabilities {
-        Capabilities::ALBUM_ARTISTS | Capabilities::FAVORITE_ITEMS | Capabilities::GENRES
+        let genres =
+            if self.feed_only.load(Ordering::SeqCst) { Capabilities::empty() } else { Capabilities::GENRES };
+        Capabilities::ALBUM_ARTISTS | Capabilities::FAVORITE_ITEMS | genres
     }
     async fn ping(&self) -> Result<()> {
         Ok(())
@@ -236,6 +243,7 @@ fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
             id,
             down: AtomicBool::new(false),
             reason: Mutex::new("down"),
+            feed_only: AtomicBool::new(false),
             miscounts: AtomicBool::new(false),
             repeats: AtomicBool::new(false),
             asked: Mutex::new(vec![]),
@@ -553,4 +561,53 @@ fn a_long_reason_is_read_whole_in_a_narrow_window() {
         let b = ui.find(reason).unwrap_or_else(|_| panic!("{route:?} says why"));
         assert!(b.height > 30.0 && b.x + b.width < window.width, "{route:?}: on several lines: {b:?}");
     }
+}
+
+/// The answer of the source's own feed on Home.
+fn is_feed(m: &Message) -> bool {
+    use listen::app::home::HomeMsg;
+    match m {
+        Message::ForServer(_, m) => is_feed(m),
+        m => matches!(m, Message::HomeLoaded(_) | Message::Home(HomeMsg::FeedFailed(..))),
+    }
+}
+
+#[test]
+fn a_home_row_the_source_does_not_have_is_no_failure() {
+    use listen::app::home::Section;
+    let rows = [Section::Genres, Section::Random, Section::Playlists];
+    for (sections, feature) in rows.iter().map(|r| (vec![r.key().to_string()], false)).chain([(vec![], true)])
+    {
+        let (mut s, [nd]) = app(["nd"]);
+        nd.feed_only.store(true, Ordering::SeqCst);
+        s.config.settings.home.sections = sections.clone();
+        s.config.settings.home.feature = feature;
+        s.library = Default::default();
+        asked(&nd);
+        // Everything answers but the feed.
+        let (feed, others): (Vec<_>, Vec<_>) =
+            run(s.update(Message::Navigate(Route::Home))).into_iter().partition(is_feed);
+        others.into_iter().for_each(|m| send(&mut s, m));
+        let (loading, empty) = (shows(&s, "Loading…"), shows(&s, "Your library looks empty."));
+        assert!(loading && !empty, "{sections:?}, feature {feature}: the feed is still under way");
+        assert!(!asked(&nd).contains(&"genres".to_string()), "a source without genres is not asked for them");
+        // The feed comes, and is empty.
+        assert_eq!(feed.len(), 1);
+        feed.into_iter().for_each(|m| send(&mut s, m));
+        assert!(shows(&s, "Your library looks empty."), "{sections:?}, feature {feature}");
+    }
+}
+
+#[test]
+fn home_waits_for_its_feed_before_it_says_that_a_row_failed() {
+    let (mut s, [nd]) = app(["nd"]);
+    s.config.settings.home.sections = vec![listen::app::home::Section::Random.key().into()];
+    s.library = Default::default();
+    down(&nd, true);
+    let (feed, others): (Vec<_>, Vec<_>) =
+        run(s.update(Message::Navigate(Route::Home))).into_iter().partition(is_feed);
+    others.into_iter().for_each(|m| send(&mut s, m));
+    assert!(shows(&s, "Loading…") && !shows(&s, "Loading Home failed: down"));
+    feed.into_iter().for_each(|m| send(&mut s, m));
+    assert!(shows(&s, "Loading Home failed: down"));
 }
