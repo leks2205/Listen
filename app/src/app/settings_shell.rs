@@ -157,6 +157,8 @@ impl Listen {
         // What plays keeps its volume. While casting the player's is the device's, not this computer's.
         new.playback.volume = old.playback.volume;
         // These are switched below by what else belongs to them.
+        let djs = |s: &Settings| (s.ai_dj.enabled, s.auto_dj.enabled);
+        let djs_changed = djs(&new) != djs(&old);
         let play_mode = if new.ai_dj.enabled {
             PlayMode::AiDj
         } else if new.auto_dj.enabled {
@@ -192,7 +194,9 @@ impl Listen {
         {
             tasks.push(iced::window::toggle_decorations(id));
         }
-        tasks.push(self.set_play_mode(play_mode));
+        if djs_changed {
+            tasks.push(self.set_play_mode(play_mode));
+        }
         if new.playback.album_play != old.playback.album_play {
             tasks.push(self.set_album_play(new.playback.album_play));
         }
@@ -445,6 +449,24 @@ mod reset_tests {
             wrong.extend(FOLLOWS.iter().filter(|(_, ok)| !ok(&s)).map(|(what, _)| format!("{how}: {what}")));
         }
         assert!(wrong.is_empty(), "does not follow:\n{}", wrong.join("\n"));
+    }
+
+    #[test]
+    fn a_change_of_something_else_leaves_the_play_mode_alone() {
+        for (ai_dj, shuffle) in [(true, false), (false, true), (true, true)] {
+            let mut s = changed();
+            s.config.settings.ai_dj.enabled = ai_dj;
+            s.config.settings.auto_dj.enabled = true;
+            if s.queue.shuffle() != shuffle {
+                s.queue.toggle_shuffle();
+            }
+            let mut new = s.config.settings.clone();
+            new.appearance.theme = "nord".into();
+            let _ = s.replace_settings(new);
+            let set = &s.config.settings;
+            assert_eq!(set.appearance.theme, "nord");
+            assert_eq!((set.ai_dj.enabled, set.auto_dj.enabled, s.queue.shuffle()), (ai_dj, true, shuffle));
+        }
     }
 
     #[test]
