@@ -1317,9 +1317,14 @@ impl MusicSource for Subsonic {
         if !self.navidrome().await {
             return Ok(vec![]);
         }
-        let params: native::Params = vec![("_start", "0".into()), ("_end", "5000".into())];
-        let (rows, _) = self.native_get("playlist", &params).await?;
-        Ok(native::smart_ids(&rows))
+        Ok(native::smart_ids(&self.native_playlists().await?))
+    }
+
+    async fn uploaded_playlist_covers(&self) -> Result<Vec<String>> {
+        if !self.navidrome().await {
+            return Ok(vec![]);
+        }
+        Ok(native::uploaded_covers(&self.native_playlists().await?))
     }
 
     async fn create_smart_playlist(&self, def: &SmartPlaylistDef) -> Result<Playlist> {

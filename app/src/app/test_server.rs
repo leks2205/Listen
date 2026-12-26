@@ -17,6 +17,8 @@ pub(crate) struct Server {
     pub done: Mutex<Vec<String>>,
     /// How long the next changes take, in milliseconds (then 5).
     pub takes: Mutex<Vec<u64>>,
+    /// The playlists with an uploaded cover.
+    pub covers: Mutex<Vec<String>>,
     /// How often lyrics were asked for.
     pub lyrics_asked: AtomicUsize,
 }
@@ -80,6 +82,7 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
         told: Mutex::default(),
         done: Mutex::default(),
         takes: Mutex::default(),
+        covers: Mutex::default(),
         lyrics_asked: AtomicUsize::default(),
     });
     let id = ServerId(ID.into());
@@ -169,6 +172,19 @@ impl MusicSource for Server {
     async fn delete_playlist(&self, id: &str) -> listen_source::Result<()> {
         self.told(format!("delete {id}")).await?;
         self.playlists.lock().unwrap().retain(|(p, _)| p.id != id);
+        Ok(())
+    }
+    async fn uploaded_playlist_covers(&self) -> listen_source::Result<Vec<String>> {
+        Ok(self.covers.lock().unwrap().clone())
+    }
+    async fn upload_playlist_image(&self, id: &str, _: &[u8], _: &str) -> listen_source::Result<()> {
+        self.told(format!("cover {id}")).await?;
+        self.covers.lock().unwrap().push(id.into());
+        Ok(())
+    }
+    async fn delete_playlist_image(&self, id: &str) -> listen_source::Result<()> {
+        self.told(format!("no cover {id}")).await?;
+        self.covers.lock().unwrap().retain(|c| c != id);
         Ok(())
     }
     async fn playlist_songs(&self, id: &str) -> listen_source::Result<Vec<Song>> {

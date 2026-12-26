@@ -464,6 +464,8 @@ pub struct Library {
     pub album_artists: ArtistRows,
     pub artist: Option<ArtistDetail>,
     pub playlists: Vec<Playlist>,
+    /// The playlists with an uploaded cover: only that one can be removed.
+    pub uploaded_covers: std::collections::HashSet<String>,
     pub playlist: Option<PlaylistDetail>,
     /// Bumped per opened playlist so pages of an older one are dropped.
     pub playlist_gen: u64,
@@ -4867,7 +4869,11 @@ impl Listen {
                 let refs: Vec<ImageRef> = list.iter().filter_map(|p| p.image.clone()).collect();
                 self.library.playlists = list;
                 self.playlists_changed();
-                return Task::batch([self.request_images(refs.iter().map(Some)), self.smart_ids_task()]);
+                return Task::batch([
+                    self.request_images(refs.iter().map(Some)),
+                    self.smart_ids_task(),
+                    self.uploaded_covers_task(),
+                ]);
             }
             Message::PlaylistsLoaded(Err(e)) => {
                 // Asked for on every start and switch: only the page says so.

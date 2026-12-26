@@ -858,6 +858,11 @@ pub trait MusicSource: Send + Sync {
     async fn smart_playlist_ids(&self) -> Result<Vec<String>> {
         Ok(vec![])
     }
+    /// Ids of the playlists with a cover that was uploaded ([`Capabilities::PLAYLIST_IMAGE`]); the others
+    /// show one the server made from their songs. Empty where nothing tells them apart.
+    async fn uploaded_playlist_covers(&self) -> Result<Vec<String>> {
+        Ok(vec![])
+    }
     async fn create_smart_playlist(&self, def: &SmartPlaylistDef) -> Result<Playlist> {
         let _ = def;
         Err(SourceError::Unsupported)

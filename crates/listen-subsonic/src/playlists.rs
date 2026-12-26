@@ -117,6 +117,12 @@ impl Subsonic {
         Err(SourceError::Auth("native login refused".into()))
     }
 
+    /// The playlists as Navidrome's own API tells them.
+    pub(super) async fn native_playlists(&self) -> Result<Vec<Value>> {
+        let params = vec![("_start", "0".to_string()), ("_end", "5000".to_string())];
+        Ok(self.native_get("playlist", &params).await?.0)
+    }
+
     pub(super) async fn upload_image(&self, id: &str, image: &[u8], mime: &str) -> Result<()> {
         self.native_image(id, Some((image, mime))).await
     }

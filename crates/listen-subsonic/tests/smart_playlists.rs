@@ -97,9 +97,11 @@ async fn fake(navidrome: bool, reject_first_token: bool) -> Fake {
                 ("GET", "/api/playlist/plain") => {
                     (200, json!({"id": "plain", "name": "Plain", "rules": null}))
                 }
-                ("GET", "/api/playlist") => {
-                    (200, json!([{"id": "a", "rules": null}, {"id": "b", "rules": {"all": []}}, {"id": "c"}]))
-                }
+                ("GET", "/api/playlist") => (
+                    200,
+                    json!([{"id": "a", "rules": null, "uploadedImage": ""},
+                        {"id": "b", "rules": {"all": []}, "uploadedImage": "b.png"}, {"id": "c"}]),
+                ),
                 _ => (404, json!({})),
             };
             let text = reply.to_string();
@@ -180,6 +182,15 @@ async fn reads_rules_and_lists_the_smart_ones() {
     assert!(s.smart_playlist("plain").await.unwrap().is_none());
     assert_eq!(s.smart_playlist_ids().await.unwrap(), ["b"]);
     let _: Nsp = d.rules;
+}
+
+/// Navidrome shows a cover made from the songs where none was uploaded; older versions tell nothing.
+#[tokio::test]
+async fn lists_the_playlists_with_an_uploaded_cover() {
+    for (navidrome, uploaded) in [(true, vec!["b"]), (false, vec![])] {
+        let s = connect(&fake(navidrome, false).await).await;
+        assert_eq!(s.uploaded_playlist_covers().await.unwrap(), uploaded);
+    }
 }
 
 #[tokio::test]

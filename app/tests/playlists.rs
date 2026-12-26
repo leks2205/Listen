@@ -58,6 +58,26 @@ fn titles(s: &Listen) -> Vec<String> {
     s.playlist_rows("nd-pl-road").iter().map(|x| x.title.clone()).collect()
 }
 
+/// The bin removes an uploaded cover: it isn't there on one the server made from the songs.
+#[test]
+fn only_an_uploaded_cover_has_a_bin() {
+    let mut s = page(demo::navidrome_playlist());
+    let id = demo::navidrome_playlist().playlist.id;
+    let mut buttons = |uploaded: bool| {
+        s.library.uploaded_covers = uploaded.then(|| id.clone()).into_iter().collect();
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+        for (x, y) in (0..60).flat_map(|x| (0..50).map(move |y| (x, y))) {
+            ui.point_at(iced::Point::new(240.0 + 10.0 * x as f32, 10.0 * y as f32));
+            let _ = ui.simulate(iced_test::simulator::click());
+        }
+        let clicked: Vec<Message> = ui.into_messages().collect();
+        let has = |f: fn(&P) -> bool| clicked.iter().any(|m| matches!(m, Message::PlaylistPage(p) if f(p)));
+        (has(|p| matches!(p, P::CoverPick)), has(|p| matches!(p, P::CoverDelete)))
+    };
+    assert_eq!((buttons(false), buttons(true)), ((true, false), (true, true)));
+}
+
 #[test]
 fn the_list_page_shows_playlists_searches_and_sorts() {
     let mut s = boot();

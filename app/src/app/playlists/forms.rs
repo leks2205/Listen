@@ -230,11 +230,23 @@ impl Listen {
                 return Task::batch([self.load_playlists(), reload.unwrap_or_else(Task::none)]);
             }
             P::CoverDone(Err(e)) => self.toast_error(e),
+            P::UploadedCovers(Ok(ids)) => self.library.uploaded_covers = ids.into_iter().collect(),
+            P::UploadedCovers(Err(e)) => tracing::warn!("uploaded playlist covers: {e}"),
             P::FormSubmit => return self.submit_form(),
             P::FormDone(result) => return self.form_done(result),
             _ => {}
         }
         Task::none()
+    }
+
+    /// Looks up which playlists have an uploaded cover (after the playlists loaded).
+    pub(crate) fn uploaded_covers_task(&self) -> Task<Message> {
+        let with_covers = |s: &Arc<dyn MusicSource>| s.capabilities().contains(Capabilities::PLAYLIST_IMAGE);
+        let Some(source) = self.source.clone().filter(with_covers) else { return Task::none() };
+        Task::perform(
+            async move { source.uploaded_playlist_covers().await.map_err(err) },
+            self.scoped(|r| Message::PlaylistPage(PlaylistPageMsg::UploadedCovers(r))),
+        )
     }
 
     /// Uploads `image` as the open playlist's cover, or deletes the uploaded cover.
@@ -416,6 +428,24 @@ mod tests {
             busy: false,
             source: SourceKind::Subsonic,
             caps,
+        }
+    }
+
+    #[test]
+    fn an_uploaded_cover_is_told_from_one_the_server_made() {
+        use crate::app::test_server::{connected, run};
+        let (mut s, server) = connected(&["1"]);
+        let uploaded = |s: &Listen| s.library.uploaded_covers.contains("p");
+        let load = s.load_playlists();
+        run(&mut s, load);
+        assert!(!uploaded(&s));
+        let image = PendingImage { name: "a.png".into(), bytes: Arc::new(vec![1]), mime: "image/png".into() };
+        for (cover, then) in
+            [(PlaylistPageMsg::CoverPicked(Some(image)), true), (PlaylistPageMsg::CoverDelete, false)]
+        {
+            let task = s.update(Message::PlaylistPage(cover));
+            run(&mut s, task);
+            assert_eq!(uploaded(&s), then, "{:?}", server.done.lock().unwrap());
         }
     }
 
