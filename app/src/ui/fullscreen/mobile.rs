@@ -128,7 +128,11 @@ pub fn mobile(state: &Listen) -> iced::Element<'_, Message> {
         .into(),
     };
 
-    let (position, duration) = (state.playback.position, state.duration());
+    let (position, duration) = if state.radio_active() {
+        Default::default() // a stream has no length to move in
+    } else {
+        (state.playback.position, state.duration())
+    };
     let seek = row![
         label(format_duration(position), metrics::font_xs(), t.muted),
         slider(0.0..=duration.as_secs_f32().max(1.0), position.as_secs_f32(), Message::Seek)

@@ -877,6 +877,11 @@ impl Listen {
                 } else {
                     // The song, then similar ones right away (whatever the Auto-DJ setting).
                     let start = self.play_songs(songs, 0);
+                    if self.album_play_on() {
+                        // Its album is still being looked up; the old queue must not be the seed.
+                        self.similar_after = Some(self.album_list_gen);
+                        return Task::batch([images, start]);
+                    }
                     Task::batch([start, self.fetch_autodj()])
                 }
             }

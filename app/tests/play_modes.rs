@@ -56,16 +56,20 @@ fn click_at(s: &mut Listen, at: (f32, f32)) {
 
 /// Finds the shuffle button by pressing along the player bar's centre row (no press reaches the state).
 fn find_bar_button(s: &Listen) -> (f32, f32) {
+    find_in_bar(s, |m| matches!(m, Message::ToggleShuffle)).expect("the player bar has a shuffle button")
+}
+
+fn find_in_bar(s: &Listen, sends: fn(&Message) -> bool) -> Option<(f32, f32)> {
     for dy in [30.0, 45.0, 60.0, 20.0] {
         let y = s.window_size.height - dy;
         for x in (300..1300).step_by(12) {
             let at = (x as f32, y);
-            if press_at(s, at).iter().any(|m| matches!(m, Message::ToggleShuffle)) {
-                return at;
+            if press_at(s, at).iter().any(sends) {
+                return Some(at);
             }
         }
     }
-    panic!("the player bar has a shuffle button");
+    None
 }
 
 #[test]
@@ -79,6 +83,33 @@ fn the_player_bar_button_cycles_the_modes() {
     }
     use PlayMode::*;
     assert_eq!(seen, [Off, Shuffle, AutoDj, Off]);
+}
+
+/// Mode, repeat and "Shuffle all songs" need no song, as in the queue panel; a station has none of them.
+#[test]
+fn the_player_bar_buttons_work_without_a_song() {
+    let mut s = state();
+    s.queue.clear();
+    let at = find_bar_button(&s);
+    click_at(&mut s, at);
+    assert_eq!(s.play_mode(), PlayMode::Shuffle);
+    let repeat = |m: &Message| matches!(m, Message::CycleRepeat);
+    let at = find_in_bar(&s, repeat).expect("the repeat button works");
+    click_at(&mut s, at);
+    assert_ne!(s.queue.repeat, listen_core::queue::Repeat::Off);
+    assert!(find_in_bar(&s, |m| matches!(m, Message::ShuffleAll)).is_some());
+    s.radio.active = Some(listen::app::radio::ActiveStation {
+        station: listen_source::InternetRadio {
+            id: "r".into(),
+            name: "Station".into(),
+            stream_url: "https://radio.example/live".into(),
+            home_page_url: None,
+            image_id: None,
+        },
+        title: None,
+    });
+    assert_eq!(find_in_bar(&s, repeat), None);
+    assert_eq!(find_in_bar(&s, |m| matches!(m, Message::ShuffleAll)), None);
 }
 
 /// The queue header's mode button names the current mode and each click moves to the next.

@@ -244,6 +244,16 @@ impl Listen {
         self.radio.active.is_some()
     }
 
+    /// Title and "artist" of the station that plays: the stream's title and the station, or only its name.
+    pub(super) fn station_line(&self) -> Option<(String, String)> {
+        let a = self.radio.active.as_ref()?;
+        let name = a.station.name.clone();
+        Some(match &a.title {
+            Some(title) => (title.clone(), name),
+            None => (name, String::new()),
+        })
+    }
+
     /// The Related list can be fetched for the playing song.
     pub fn related_supported(&self) -> bool {
         self.demo

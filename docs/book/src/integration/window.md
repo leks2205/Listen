@@ -52,7 +52,7 @@ If a saved position is off-screen (for example the monitor was unplugged), the w
 | **macOS** | Listen draws its own bar with macOS-style buttons on the left. |
 | **Native** | The desktop draws the normal window frame. |
 
-The change applies immediately. **Track info in window title** (on by default) puts the playing song in the title, as "(3 / 40) Song - Artist - Listen"; a paused song starts with "Paused". With it off, the title is just "Listen". In private mode the title ends with "(Private mode)".
+The change applies immediately. **Track info in window title** (on by default) puts the playing song in the title, as "(3 / 40) Song - Artist - Listen"; a paused song starts with "Paused", and a radio station shows its stream title and name. With it off, the title is just "Listen". In private mode the title ends with "(Private mode)".
 
 ## Keep the computer awake
 

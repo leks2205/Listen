@@ -92,7 +92,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
     let width = state.window_size.width;
     let current = state.queue.current();
-    let has_track = current.is_some();
+    // A station has only Play and Pause here, and shows itself instead of the song resting under it.
+    let has_track = current.is_some() && !state.radio_active();
 
     let ctl = |glyph: Icon, msg: Message, label: &str, action: &str| {
         tip(
@@ -188,13 +189,11 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             with_menu(row![cover, meta].spacing(metrics::space_md()).align_y(Alignment::Center), target)
         }
     };
+    let info = crate::ui::radio::now_playing(state, width - right_width()).unwrap_or_else(|| {
+        container(info).padding(Padding { left: metrics::space_md(), ..Padding::ZERO }).into()
+    });
     let main = row![
-        container(info)
-            .padding(Padding { left: metrics::space_md(), ..Padding::ZERO })
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .center_y(Length::Fill)
-            .clip(true),
+        container(info).width(Length::Fill).height(Length::Fill).center_y(Length::Fill).clip(true),
         controls
     ]
     .height(Length::Fill);
@@ -205,7 +204,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
 /// space stays) for radio streams and tracks without a length.
 fn seek_bar(state: &Listen) -> Element<'_, Message> {
     let duration = state.duration();
-    if state.queue.current().is_none() || state.radio_active() || duration.is_zero() {
+    if state.queue.current().is_none() || duration.is_zero() {
         return space::vertical().height(SEEK_HEIGHT).into();
     }
     let shown = state.seek_preview.unwrap_or(state.playback.position.as_secs_f32());

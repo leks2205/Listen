@@ -216,9 +216,7 @@ fn compact_bar_has_a_seek_bar_that_seeks_on_release() {
     assert!(s.seek_preview.is_none());
 }
 
-#[test]
-fn compact_bar_has_no_seek_bar_for_radio() {
-    let mut s = state(600.0, 600.0);
+fn play_station(s: &mut Listen, title: Option<&str>) {
     s.radio.active = Some(listen::app::radio::ActiveStation {
         station: listen_source::InternetRadio {
             id: "r".into(),
@@ -227,8 +225,24 @@ fn compact_bar_has_no_seek_bar_for_radio() {
             home_page_url: None,
             image_id: None,
         },
-        title: None,
+        title: title.map(String::from),
     });
+}
+
+#[test]
+fn compact_bar_shows_the_station_not_the_song_under_it() {
+    let mut s = state(600.0, 600.0);
+    s.queue.set(demo::album_songs(0), 3);
+    assert!(has_text(&s, "Static Hearts"));
+    play_station(&mut s, Some("Artist - Song on air"));
+    assert!(has_text(&s, "Song on air") && has_text(&s, "Station"));
+    assert!(!has_text(&s, "Static Hearts"));
+}
+
+#[test]
+fn compact_bar_has_no_seek_bar_for_radio() {
+    let mut s = state(600.0, 600.0);
+    play_station(&mut s, None);
     let at = seek_bar(&s);
     let messages = click(&mut s, at);
     assert!(!messages.iter().any(|m| matches!(m, Message::SeekPreview(_))), "{messages:?}");

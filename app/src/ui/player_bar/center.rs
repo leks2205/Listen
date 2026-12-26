@@ -236,7 +236,7 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
                 .height(metrics::CONTROL)
                 .padding(0)
                 .style(style::icon_button(t, active))
-                .on_press_maybe(has_track.then_some(Message::ToggleShuffle)),
+                .on_press_maybe((!radio).then_some(Message::ToggleShuffle)),
                 &play_mode_tip(state),
                 Some("toggleShuffle"),
                 Position::Top,
@@ -277,25 +277,24 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
             size,
             state.queue.repeat != Repeat::Off,
             Message::CycleRepeat,
-            has_track,
+            !radio,
             &repeat_tip(state.queue.repeat),
             Some("toggleRepeat"),
         ));
     if squeeze < 2 {
-        controls = controls.push(ctl(
+        controls = controls.push(ctl_if(
             Icon::RiPlayListAddLine,
             size,
             false,
             Message::ShuffleAll,
-            "Shuffle all songs",
+            !radio,
+            tr("Shuffle all songs"),
             None,
         ));
     }
 
-    let (position, duration) = match state.queue.current() {
-        Some(_) => (state.playback.position, state.duration()),
-        None => Default::default(),
-    };
+    let (position, duration) =
+        if has_track { (state.playback.position, state.duration()) } else { Default::default() };
     let time = |d| label_w(format_duration(d), metrics::font_xs(), t.muted, Weight::Semibold);
     // While dragging, the slider and the time label show the target; the seek is sent on release.
     let shown = state.seek_preview.map_or(position, Duration::from_secs_f32);

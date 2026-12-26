@@ -95,6 +95,9 @@ mod window_state;
 pub const INTER: Font = Font::with_name("Inter");
 /// Artwork size requested from servers (Feishin's `itemCard` resolution).
 pub const ART_SIZE: u32 = 300;
+/// Songs that may fail in a row before the queue stops: with a server that answers but plays nothing, or a
+/// YouTube Music that refuses, every song would fail.
+const MAX_FAILURES: usize = 3;
 /// How long a source may take to answer its connect ping before the attempt counts as failed.
 const PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// Waits between the start-up connect attempts (three in total).
@@ -463,15 +466,18 @@ pub struct ScrollState {
 /// changes. `None` = build next time.
 #[derive(Debug, Default)]
 struct Published {
-    /// (playing, current entry).
     #[cfg(any(target_os = "linux", windows))]
-    tray: Option<(bool, Option<u64>)>,
+    tray: Option<TrayKey>,
     #[cfg(any(target_os = "linux", windows))]
     mpris: Option<MprisKey>,
     /// The cover file of the entry it was looked up for (MPRIS).
     #[cfg(any(target_os = "linux", windows))]
     art: Option<(u64, Option<String>)>,
 }
+
+/// (playing, current entry, the station that plays).
+#[cfg(any(target_os = "linux", windows))]
+type TrayKey = (bool, Option<u64>, Option<(String, String)>);
 
 #[cfg(any(target_os = "linux", windows))]
 #[derive(Debug, Clone, PartialEq)]
@@ -600,6 +606,10 @@ pub struct Listen {
     /// The first of the songs skipped in a row because they failed to play (cleared once a song
     /// plays): with repeat on, a queue where nothing plays would otherwise be retried lap after lap.
     failed_from: Option<u64>,
+    /// Songs that failed in a row, without one that played in between.
+    failures: usize,
+    /// The message about the last one, replaced by the next.
+    failure_toast: Option<u64>,
     /// Play the next resolved stream from its backup server.
     use_backup: bool,
     /// Start position for the play request with this token (resuming a
@@ -617,6 +627,9 @@ pub struct Listen {
     /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
     /// the server is back.
     waiting: Option<transport::ServerWait>,
+    /// Servers that did not answer (or refused the sign-in) when one of their songs was due, until one of
+    /// their songs plays again: each is reported once, and the music goes on without them.
+    away: std::collections::HashSet<ServerId>,
     /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
@@ -662,6 +675,8 @@ pub struct Listen {
     album_play_seen: std::collections::HashSet<String>,
     /// Stale guard of a list started with Play while Album Play is on (its albums arrive later).
     album_list_gen: u64,
+    /// "Start radio" with Album Play on: similar songs are asked for once this list (`album_list_gen`) plays.
+    similar_after: Option<u64>,
     /// Tests: the picks the last Auto-DJ fill handed to Album Play (the album task does not run there).
     #[cfg(test)]
     album_play_pending: Option<Vec<(Song, listen_core::queue::Why)>>,
@@ -1257,6 +1272,8 @@ impl Listen {
             substitutes,
             retried: None,
             failed_from: None,
+            failures: 0,
+            failure_toast: None,
             use_backup: false,
             resume_at: None,
             restored: None,
@@ -1264,6 +1281,7 @@ impl Listen {
             held: false,
             opening: false,
             waiting: None,
+            away: Default::default(),
             queue_saved: None,
             queue_write: Default::default(),
             stop_first: false,
@@ -1290,6 +1308,7 @@ impl Listen {
             session_played: Default::default(),
             album_play_seen: Default::default(),
             album_list_gen: 0,
+            similar_after: None,
             #[cfg(test)]
             album_play_pending: None,
             dj_picks_counted: 0,
@@ -1577,8 +1596,11 @@ impl Listen {
         !self.demo && ((self.source.is_none() && !self.connecting && !offline_page) || self.adding_server)
     }
 
-    /// Current track duration: mpv's value if known, else the tag.
+    /// Current track duration: mpv's value if known, else the tag. A station has none.
     pub fn duration(&self) -> Duration {
+        if self.radio_active() {
+            return Duration::ZERO;
+        }
         self.playback.duration.or_else(|| self.queue.current().map(|i| i.song.duration)).unwrap_or_default()
     }
 
@@ -1640,6 +1662,10 @@ impl Listen {
         // Also a queue that had run out (its last song is known), and an empty one: shuffle and repeat
         // are part of it.
         self.queue = saved.queue;
+        // Versions that did not know the last song of a finished queue: nobody can say what comes next.
+        if self.queue.current().is_none() && self.queue.upcoming() == self.queue.len() {
+            self.queue.clear();
+        }
         let at = drop_restored_bridge(&mut self.queue, Duration::from_secs_f64(saved.position_secs.max(0.0)));
         if self.queue.current().is_some() {
             self.wait_at(at);
@@ -2929,8 +2955,9 @@ impl Listen {
             Some((u, n, at)) if u == uid => (n, at.max(self.playback.position)),
             _ => (0, self.playback.position),
         };
-        // Retry ladder: backup server → fresh URL → its backup server → skip.
-        if attempts < 3 {
+        // Retry ladder: backup server → fresh URL → its backup server → skip. Not on a server known to be
+        // away: each step can take seconds of silence.
+        if attempts < 3 && !self.known_away(&song) {
             self.retried = Some((uid, attempts + 1, resume));
             match attempts {
                 0 | 2 => self.use_backup = true,
@@ -2947,13 +2974,27 @@ impl Listen {
         self.song_given_up(song, reason)
     }
 
-    /// The current song does not play: goes on with the next one.
+    /// The current song does not play: goes on with the next one. After a few failures in a row it is not
+    /// the songs: the last one stays, and Play tries it again.
     fn skip_failed(&mut self, reason: String) -> Task<Message> {
         let Some((uid, title)) = self.queue.current().map(|i| (i.uid, i.song.title.clone())) else {
             return Task::none();
         };
+        if let Some(id) = self.failure_toast.take() {
+            self.overlay.dismiss(id);
+        }
+        self.failures += 1;
+        if self.failures >= MAX_FAILURES {
+            tracing::warn!("{} songs in a row did not play; stopped", self.failures);
+            let message = crate::i18n::trf("The stream of “{}” failed: {}", &[&title, &reason]);
+            self.failure_toast = Some(self.overlay.push(overlay::Toast::error(message)));
+            self.retried = None;
+            self.failed_from = None;
+            return self.stop_at_failed();
+        }
         self.stop_first = true;
-        self.toast_error(format!("Couldn't play “{title}”, skipped it. ({reason})"));
+        let message = crate::i18n::trf("Couldn't play “{}”, skipped it. ({})", &[&title, &reason]);
+        self.failure_toast = Some(self.overlay.push(overlay::Toast::error(message)));
         let from = *self.failed_from.get_or_insert(uid);
         let next = self.queue.skip_next().map(|i| i.uid);
         // Repeat brings the failed song (repeat one) or the whole failed queue (repeat all) back:
@@ -2961,10 +3002,7 @@ impl Listen {
         if next == Some(from) {
             tracing::warn!("no song in the queue plays; stopped instead of starting another lap");
             self.failed_from = None;
-            self.stop_first = false;
-            self.playback.position = Duration::ZERO;
-            self.playback.halt();
-            return self.stop_player();
+            return self.stop_at_failed();
         }
         if next.is_some() {
             return self.start_current();
@@ -2978,6 +3016,14 @@ impl Listen {
         self.playback.halt();
         self.dj_queue_ended();
         stop
+    }
+
+    /// The current song does not play and stays, stopped at its start.
+    fn stop_at_failed(&mut self) -> Task<Message> {
+        self.stop_first = false;
+        self.playback.position = Duration::ZERO;
+        self.playback.halt();
+        self.stop_player()
     }
 
     /// Re-queues mpv's "next" slot after the queue changed.
@@ -3139,6 +3185,8 @@ impl Listen {
                 }
                 if pos > Duration::from_secs(10) {
                     self.failed_from = None;
+                    self.failures = 0;
+                    self.server_heard();
                 }
                 if let Some(task) = self.lyrics_tick(pos) {
                     return task;
@@ -3375,16 +3423,18 @@ impl Listen {
             self.tray = None;
         }
         let Some(handle) = self.tray.clone() else { return Task::none() };
-        let key = (self.playback.playing, self.queue.current().map(|i| i.uid));
-        if self.published.tray == Some(key) {
+        let station = self.station_line();
+        let key = (self.playback.playing, self.queue.current().map(|i| i.uid), station.clone());
+        if self.published.tray.as_ref() == Some(&key) {
             return Task::none();
         }
         self.published.tray = Some(key);
-        let title = self
-            .queue
-            .current()
-            .map(|i| format!("{} — {}", i.song.title, i.song.artist_line()))
-            .unwrap_or_default();
+        let title = match (station, self.queue.current()) {
+            (Some((title, station)), _) if station.is_empty() => title,
+            (Some((title, station)), _) => format!("{title} — {station}"),
+            (None, Some(i)) => format!("{} — {}", i.song.title, i.song.artist_line()),
+            (None, None) => String::new(),
+        };
         let state = (self.playback.playing, title);
         if state == self.tray_published {
             return Task::none();
@@ -3653,7 +3703,9 @@ impl Listen {
         };
         let message = match cmd {
             MprisCmd::PlayPause => Message::TogglePlay,
-            MprisCmd::Play if !self.playback.playing || !self.playing_here() => Message::TogglePlay,
+            MprisCmd::Play if !self.playing_here() && !(self.playback.playing && self.radio_active()) => {
+                Message::TogglePlay
+            }
             MprisCmd::Pause if self.playback.playing => Message::TogglePlay,
             MprisCmd::Play => return Task::none(),
             MprisCmd::Pause => {
@@ -4195,17 +4247,25 @@ impl Listen {
                     // No server chosen yet (a fresh profile): the first answer is browsed.
                     None => self.source.is_none(),
                 };
-                if browse {
+                let task = if browse {
                     self.connecting = false;
-                    return self.on_connected(id, handle.0);
-                }
-                // A background connection: available for switching and playback.
-                self.sources.insert(id.clone(), handle.0);
-                return self.queue_covers(&id);
+                    self.on_connected(id.clone(), handle.0)
+                } else {
+                    // A background connection: available for switching and playback.
+                    self.sources.insert(id.clone(), handle.0);
+                    self.queue_covers(&id)
+                };
+                return Task::batch([task, self.server_connected(&id)]);
             }
             Message::Connected(id, Err(e)) => {
                 self.connecting_behind.remove(&id);
-                let go_on = self.connecting_failed(&id, &e);
+                let active = self.config.active_server.as_ref();
+                let behind =
+                    active != Some(&id) && (self.source.is_some() || (active.is_some() && self.connecting));
+                if !behind {
+                    self.connecting = false;
+                }
+                let go_on = self.connecting_failed(&id, &e, !behind);
                 // A YouTube Music sign-in that no longer works: its offline copies go.
                 if e.starts_with("authentication failed")
                     && self.config.servers.iter().any(|s| s.id == id && s.kind == SourceKind::YouTubeMusic)
@@ -4215,11 +4275,10 @@ impl Listen {
                     store.remove_server(&id);
                     self.offline_refresh();
                 }
-                if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
+                if behind {
                     tracing::warn!("background connection to {} failed: {e}", id.0);
                     return go_on;
                 }
-                self.connecting = false;
                 let name = self
                     .config
                     .servers
@@ -5408,6 +5467,21 @@ mod restore_queue_tests {
         // As before the restart: what is added now comes next.
         s.queue.add_last(crate::demo::album_songs(1), false);
         assert_eq!(s.queue.upcoming(), crate::demo::album_songs(1).len());
+    }
+
+    #[test]
+    fn a_finished_queue_of_an_older_version_does_not_start_over() {
+        let mut queue = Queue::new();
+        queue.set(crate::demo::album_songs(0), 0);
+        queue.repeat = Repeat::All;
+        let mut saved = serde_json::to_value(&queue).unwrap();
+        saved["position"] = serde_json::Value::Null;
+        saved.as_object_mut().unwrap().remove("ended_after");
+        let mut s = restarted_with("older", serde_json::from_value(saved).unwrap());
+        assert!(s.queue.is_empty());
+        assert_eq!(s.queue.repeat, Repeat::All);
+        s.queue.add_last(crate::demo::album_songs(1), false);
+        assert_eq!(s.queue.current().map(|i| &i.song.id), Some(&crate::demo::album_songs(1)[0].id));
     }
 
     #[test]
