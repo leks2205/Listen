@@ -944,8 +944,9 @@ impl Listen {
         if self.integ.remote.running.is_none() {
             return;
         }
-        let item = self.queue.current();
         let radio = self.radio.active.as_ref();
+        // The song that waits while a station plays is not the playing one.
+        let item = self.queue.current().filter(|_| radio.is_none());
         let uid = item.map(|i| i.uid);
         if self.integ.remote.cover.as_ref().is_none_or(|(u, _)| Some(*u) != uid)
             && let Some(item) = item
@@ -974,7 +975,7 @@ impl Listen {
             listen_core::queue::Repeat::One => "one",
             listen_core::queue::Repeat::All => "all",
         });
-        shared.position(self.playback.position.as_secs_f64().floor());
+        shared.position(self.song_position().as_secs_f64().floor());
         let rating_ok = |s: &Song| {
             s.source != SourceKind::YouTubeMusic
                 && self
@@ -982,7 +983,7 @@ impl Listen {
                     .get(&s.server_id)
                     .is_some_and(|x| x.capabilities().contains(Capabilities::RATINGS))
         };
-        let cover = self.integ.remote.cover.as_ref().and_then(|(_, p)| p.clone());
+        let cover = item.and_then(|_| self.integ.remote.cover.as_ref()?.1.clone());
         let song_key = item.map(|i| (Some(i.uid), i.song.favorite, i.song.rating, cover.is_some()));
         if self.integ.remote.song_key != song_key.or(Some((None, false, None, false))) {
             self.integ.remote.song_key = song_key.or(Some((None, false, None, false)));

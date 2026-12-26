@@ -136,12 +136,14 @@ function viewNow() {
   if (st.radio.isActive) { v.append(el("p", { className: "title", textContent: st.radio.stationName }), el("p", { className: "sub", textContent: "Internet radio" })); }
   const cv = el("div", { className: "cover" }); if (coverUrl()) cv.style.backgroundImage = "url('" + coverUrl() + "?" + encodeURIComponent(s.id) + "')";
   v.append(cv);
-  v.append(el("p", { className: "title", textContent: s ? s.name : "Nothing playing" }),
-           el("p", { className: "sub", textContent: s ? s.artistName + (s.album ? " · " + s.album : "") : "" }));
-  const dur = s ? s.duration / 1000 : 0;
-  const seek = el("input", { type: "range", min: 0, max: Math.max(1, Math.floor(dur)), step: 1, value: Math.floor(position()), id: "seek" });
-  seek.onchange = () => send({ event: "position", position: Number(seek.value) });
-  v.append(seek, el("div", { className: "time" }, el("span", { id: "t0", textContent: fmt(position()) }), el("span", { textContent: fmt(dur) })));
+  if (!st.radio.isActive) {
+    v.append(el("p", { className: "title", textContent: s ? s.name : "Nothing playing" }),
+             el("p", { className: "sub", textContent: s ? s.artistName + (s.album ? " · " + s.album : "") : "" }));
+    const dur = s ? s.duration / 1000 : 0;
+    const seek = el("input", { type: "range", min: 0, max: Math.max(1, Math.floor(dur)), step: 1, value: Math.floor(position()), id: "seek" });
+    seek.onchange = () => send({ event: "position", position: Number(seek.value) });
+    v.append(seek, el("div", { className: "time" }, el("span", { id: "t0", textContent: fmt(position()) }), el("span", { textContent: fmt(dur) })));
+  }
   const play = st.status === "playing";
   v.append(el("div", { className: "row" },
     btn("⇄", "ic" + (st.shuffle ? " on" : ""), () => send({ event: "shuffle" }), "Shuffle"),
@@ -152,7 +154,7 @@ function viewNow() {
   const vol = el("input", { type: "range", min: 0, max: 100, value: st.volume, "aria-label": "Volume" });
   vol.oninput = () => send({ event: "volume", volume: Number(vol.value) });
   v.append(el("div", { className: "row" }, el("span", { textContent: "🔈" }), vol));
-  if (s) {
+  if (s && !st.radio.isActive) {
     const row = el("div", { className: "row stars" });
     row.append(btn(s.userFavorite ? "♥" : "♡", "ic" + (s.userFavorite ? " on" : ""), () => send({ event: "favorite", id: s.id, favorite: !s.userFavorite }), "Favourite"));
     if (typeof s.userRating === "number") for (let i = 1; i <= 5; i++)

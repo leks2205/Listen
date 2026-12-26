@@ -472,13 +472,16 @@ impl Listen {
     }
 
     fn now_playing_json(&self) -> Value {
-        let current = self.queue.current().map(|i| i.song.clone());
+        let station = self.radio.active.as_ref();
+        // The song that waits while a station plays is not the playing one.
+        let current = self.queue.current().filter(|_| station.is_none()).map(|i| i.song.clone());
         let server = current.as_ref().and_then(|s| self.config.servers.iter().find(|c| c.id == s.server_id));
         json!({
             "song": current.as_ref().map(song_json),
+            "station": station.map(|r| json!({ "name": r.station.name, "title": r.title })),
             "playing": self.playback.playing,
-            "position": secs(self.playback.position),
-            "duration": self.playback.duration.or(current.as_ref().map(|s| s.duration)).map(secs),
+            "position": station.is_none().then(|| secs(self.song_position())),
+            "duration": current.as_ref().map(|s| secs(self.playback.duration.unwrap_or(s.duration))),
             "volume": self.playback.volume,
             "muted": self.playback.muted,
             "play_mode": match self.play_mode() {
