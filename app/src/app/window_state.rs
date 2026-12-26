@@ -222,6 +222,7 @@ impl Listen {
             // drops the maximised flag): keep what it had, so it comes back like that.
             WindowStateMsg::Probe { minimized: true, .. } => return self.handle(Message::Minimized(true)),
             WindowStateMsg::Probe { maximized, fullscreen, .. } => {
+                self.minimized = false;
                 self.win.maximized = maximized;
                 self.win.fullscreen = fullscreen;
                 if !maximized && !fullscreen {
@@ -452,12 +453,15 @@ mod tests {
     #[test]
     fn a_window_minimised_in_the_background_counts_as_minimised() {
         let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
-        let _ = s.update(Message::WindowState(WindowStateMsg::Probe {
-            maximized: false,
-            fullscreen: false,
-            minimized: true,
-        }));
-        assert!(s.minimized);
+        // And back, still without the focus.
+        for minimized in [true, false] {
+            let _ = s.update(Message::WindowState(WindowStateMsg::Probe {
+                maximized: false,
+                fullscreen: false,
+                minimized,
+            }));
+            assert_eq!(s.minimized, minimized);
+        }
     }
 
     #[test]
