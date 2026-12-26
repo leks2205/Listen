@@ -3801,11 +3801,13 @@ impl Listen {
     }
 
     /// "Playing" only once mpv has opened the file: clients like Music Presence treat "playing at 0:00" as a
-    /// broken player. It reports the length then; a station has none, and a DJ clip's is not the song's.
+    /// broken player. It reports the length then, but only one that differs from the last song's; a station
+    /// has none, and a DJ clip's is not the song's.
     #[cfg(any(target_os = "linux", windows))]
     fn audible(&self) -> bool {
         let no_length = self.radio_active() || self.dj_airing();
         self.playback.duration.is_some()
+            || self.fader.pos_at.is_some()
             || self.mock_playback()
             || (no_length && self.playback.position > Duration::ZERO)
     }
