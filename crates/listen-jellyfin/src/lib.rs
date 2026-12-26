@@ -18,6 +18,8 @@ use listen_source::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use url::Url;
 
@@ -230,6 +232,9 @@ fn secs(t: Option<u64>) -> Duration {
     Duration::from_secs(ticks(t.unwrap_or(0)).as_secs())
 }
 
+/// The tokens of the password sign-ins since the start, by address, device, user and password.
+static SESSIONS: LazyLock<Mutex<HashMap<[String; 4], String>>> = LazyLock::new(Mutex::default);
+
 impl Jellyfin {
     /// Signs in with username/password, or with a stored access token
     /// (`jf-token:…`, from Quick Connect).
@@ -248,35 +253,17 @@ impl Jellyfin {
         let http = http_client(options.ignore_ssl)?;
         let device_id = format!("listen-{}", server_id.0);
         if let Some(token) = password.strip_prefix(TOKEN_PREFIX) {
-            // The session of a Quick Connect sign-in: ask whose it is.
-            let resp = http
-                .get(base.join("Users/Me").expect("valid path"))
-                .header("Authorization", auth_header(&device_id, Some(token)))
-                .send()
-                .await
-                .map_err(net)?;
-            if matches!(resp.status().as_u16(), 401 | 403) {
-                return Err(SourceError::Auth("session expired".into()));
+            return Self::with_token(server_id, base, http, device_id, token, options).await;
+        }
+        // Jellyfin has one session per user and device: a second sign-in would end the one that is in use.
+        let account = [base.as_str(), &device_id, username, password].map(str::to_string);
+        let known = SESSIONS.lock().unwrap().get(&account).cloned();
+        if let Some(token) = known {
+            let (id, device) = (server_id.clone(), device_id.clone());
+            match Self::with_token(id, base.clone(), http.clone(), device, &token, options).await {
+                Err(SourceError::Auth(_)) => {}
+                connected => return connected,
             }
-            if !resp.status().is_success() {
-                return Err(SourceError::Server {
-                    code: resp.status().as_u16().into(),
-                    message: "sign-in failed".into(),
-                });
-            }
-            let me: Value = resp.json().await.map_err(unreadable)?;
-            let user_id = me["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
-            return Ok(Self {
-                server_id,
-                base,
-                token: token.into(),
-                user_id: user_id.into(),
-                device_id,
-                http,
-                transcode: Default::default(),
-                prefer_instant_mix: options.prefer_instant_mix,
-                ignore_ssl: options.ignore_ssl,
-            });
         }
         let resp = http
             .post(base.join("Users/AuthenticateByName").expect("valid path"))
@@ -298,6 +285,46 @@ impl Jellyfin {
         let token =
             body["AccessToken"].as_str().ok_or_else(|| SourceError::Parse("no AccessToken".into()))?;
         let user_id = body["User"]["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
+        SESSIONS.lock().unwrap().insert(account, token.into());
+        Ok(Self {
+            server_id,
+            base,
+            token: token.into(),
+            user_id: user_id.into(),
+            device_id,
+            http,
+            transcode: Default::default(),
+            prefer_instant_mix: options.prefer_instant_mix,
+            ignore_ssl: options.ignore_ssl,
+        })
+    }
+
+    /// Connects with the token of a session: asks whose it is.
+    async fn with_token(
+        server_id: ServerId,
+        base: Url,
+        http: reqwest::Client,
+        device_id: String,
+        token: &str,
+        options: Options,
+    ) -> Result<Self> {
+        let resp = http
+            .get(base.join("Users/Me").expect("valid path"))
+            .header("Authorization", auth_header(&device_id, Some(token)))
+            .send()
+            .await
+            .map_err(net)?;
+        if matches!(resp.status().as_u16(), 401 | 403) {
+            return Err(SourceError::Auth("session expired".into()));
+        }
+        if !resp.status().is_success() {
+            return Err(SourceError::Server {
+                code: resp.status().as_u16().into(),
+                message: "sign-in failed".into(),
+            });
+        }
+        let me: Value = resp.json().await.map_err(unreadable)?;
+        let user_id = me["Id"].as_str().ok_or_else(|| SourceError::Parse("no user id".into()))?;
         Ok(Self {
             server_id,
             base,
