@@ -243,6 +243,60 @@ fn layers() -> Vec<(&'static str, Change)> {
     ]
 }
 
+/// What is open over the page.
+fn open(s: &Listen) -> Vec<&'static str> {
+    [
+        (s.menu.is_some(), "menu"),
+        (s.overlay.modal.is_some(), "dialog"),
+        (s.list_queries.popup.is_some(), "sort list or collections"),
+        (s.lists.menu.is_some(), "list options"),
+        (s.sb.popup.is_some(), "sidebar menu"),
+        (s.queue_ui.more_menu.is_some(), "queue menu"),
+        (s.audio.popup.is_some(), "player options"),
+        (s.fs.sleep_ui.open, "sleep timer"),
+        (s.dlna.open, "devices"),
+        (s.drawer_open, "drawer"),
+        (s.volume_popup, "volume"),
+    ]
+    .into_iter()
+    .filter_map(|(open, name)| open.then_some(name))
+    .collect()
+}
+
+#[test]
+fn escape_closes_whatever_is_open_over_the_page() {
+    use iced::keyboard::{Event, Key, key};
+    let escape = || {
+        let key = Key::Named(key::Named::Escape);
+        Message::Keyboard(Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: key::Physical::Code(key::Code::Escape),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    let mut left = Vec::new();
+    for (name, change) in layers() {
+        // A toast goes by itself; the palette has its own keys.
+        if matches!(name, "a toast" | "a dialog with a text field") {
+            continue;
+        }
+        let mut s = state();
+        let _ = s.update(Message::Navigate(Route::Tracks));
+        change(&mut s);
+        assert!(!open(&s).is_empty(), "{name} did not open");
+        let _ = s.update(escape());
+        if !open(&s).is_empty() {
+            left.push(name);
+        }
+        assert_eq!(s.route, Route::Tracks);
+    }
+    assert!(left.is_empty(), "Escape leaves open: {left:?}");
+}
+
 /// Whatever opens or closes over the page: the page's lists stay where they were scrolled to and its text
 /// field keeps the focus.
 #[test]

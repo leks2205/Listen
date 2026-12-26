@@ -3503,6 +3503,12 @@ impl Listen {
         }
         if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
             && self.menu.is_none()
+            && self.close_popovers()
+        {
+            return Task::none();
+        }
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+            && self.menu.is_none()
             && !self.drawer_open
             && !self.volume_popup
             && let Some(task) = self.fullscreen_escape()

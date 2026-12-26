@@ -155,7 +155,7 @@ Keys act on the list you are looking at, when no text field has the focus.
 | `Ctrl+L` | Selects and scrolls to the playing song, or opens its album. |
 | `Space` | Play or pause. |
 
-`Enter`, `Ctrl+G` and `Ctrl+L` are hotkeys you can change in **Settings → Hotkeys**; there are also optional hotkeys for **List: play now**, **List: play next** and **List: play last**. See [Hotkeys](../integration/hotkeys.md). The context menu has its own keys: `Up` and `Down` move, `Right` opens a submenu, `Left` closes it, `Enter` runs the entry and `Esc` goes back or closes the menu.
+`Enter`, `Ctrl+G` and `Ctrl+L` are hotkeys you can change in **Settings → Hotkeys**; there are also optional hotkeys for **List: play now**, **List: play next** and **List: play last**. See [Hotkeys](../integration/hotkeys.md). The context menu has its own keys: `Up` and `Down` move, `Right` opens a submenu, `Left` closes it, `Enter` runs the entry and `Esc` goes back or closes the menu. `Esc` also closes the sort list, the collections and the other small windows a button opens.
 
 ## Hover controls
 
