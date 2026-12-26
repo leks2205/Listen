@@ -400,6 +400,8 @@ mod tests {
             ("Enable remote control server", "Fernsteuerungsserver aktivieren"),
             ("External links", "Externe Links"),
             ("Gradient Left", "Farbverlauf links"),
+            ("Home featured carousel style", "Startseiten-Karussell-Stil"),
+            ("Is Compilation", "Ist eine Zusammenstellung"),
             ("Is after (date)", "Ist nach (Datum)"),
             ("Is before (date)", "Ist vor (Datum)"),
             ("Play / pause", "Wiedergabe / Pause"),
@@ -410,6 +412,9 @@ mod tests {
         ] {
             assert_eq!(de.map.get(english), Some(&german), "{english}");
         }
+        // A text that sends somebody to that section names it as it is written there.
+        let path = "Last.fm signed Listen out. Connect again in Settings → General → Scrobble.";
+        assert!(de.map[path].ends_with(" → Scrobbeln."), "{}", de.map[path]);
     }
 
     /// `ui::plural(n, "word")` looks up "1 word" / "{} words": a noun without both keys shows its

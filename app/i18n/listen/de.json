@@ -2483,7 +2483,7 @@
 "Album Play leaves out singles and EPs (3 tracks or fewer).": "Ganze Alben lässt Singles und EPs aus (3 Titel oder weniger).",
 "From the playlist “{}”": "Aus der Playlist „{}“",
 "From your playlist": "Aus deiner Playlist",
-"Last.fm signed Listen out. Connect again in Settings → General → Scrobble.": "Last.fm hat Listen abgemeldet. Verbinde dich erneut unter Einstellungen → Allgemein → Scrobbel.",
+"Last.fm signed Listen out. Connect again in Settings → General → Scrobble.": "Last.fm hat Listen abgemeldet. Verbinde dich erneut unter Einstellungen → Allgemein → Scrobbeln.",
 "Album peak": "Album-Spitzenpegel",
 "Artist background image": "Künstler-Hintergrundbild",
 "Audio player": "Audio-Player",
@@ -2503,5 +2503,7 @@
 "Scrobble": "Scrobbeln",
 "The size of the player bar buttons": "Die Größe der Knöpfe in der Player-Leiste",
 "Volume wheel step": "Lautstärkeänderung mit Mausrad",
-"mpv extra parameters": "Zusätzliche mpv-Parameter"
+"mpv extra parameters": "Zusätzliche mpv-Parameter",
+"Home featured carousel style": "Startseiten-Karussell-Stil",
+"Is Compilation": "Ist eine Zusammenstellung"
 }
