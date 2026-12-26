@@ -42,8 +42,16 @@ fn with_lyrics(lrc: &str, alignment: &str) -> Listen {
 
 /// The boxes of the visible texts `texts`, from one render, and the picture of it.
 fn picture(s: &Listen, name: &str, texts: &[&str]) -> (Vec<iced::Rectangle>, image::RgbaImage) {
+    picture_of(s.view(), name, texts)
+}
+
+fn picture_of(
+    view: iced::Element<'_, Message>,
+    name: &str,
+    texts: &[&str],
+) -> (Vec<iced::Rectangle>, image::RgbaImage) {
     let _gpu = common::gpu();
-    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, view);
     let boxes = texts
         .iter()
         .map(|text| {
@@ -169,7 +177,13 @@ fn one_row_right_to_left_texts_are_drawn_in_their_place() {
     check(&s, "rtl-title", At::Centre, &["أغنية جديدة"]);
     let _ = s.update(Message::FullscreenTab(FullscreenTab::About));
     s.queue.clear();
-    check(&s, "rtl-about", At::Centre, &[tr("Nothing is playing.")]);
+    let nothing = tr("Nothing is playing.");
+    check(&s, "rtl-nothing-playing", At::Centre, &[nothing]);
+    // The tab on its own: without a song the player shows that text in its place.
+    let (boxes, img) = picture_of(listen::ui::fullscreen::about::view(&s), "rtl-about", &[nothing]);
+    if let Some(what) = misplaced(&img, boxes[0], At::Centre) {
+        wrong.borrow_mut().push(format!("the About tab: {what}"));
+    }
 
     // The boxes themselves are where they belong.
     use iced::alignment::Horizontal;

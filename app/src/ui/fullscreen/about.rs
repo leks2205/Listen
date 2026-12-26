@@ -11,7 +11,9 @@ use listen_lyrics::card::Card;
 
 fn centred<'a>(state: &'a Listen, msg: String) -> Element<'a, Message> {
     let t = state.tokens;
-    container(text(crate::i18n::tr(&msg).to_string()).size(metrics::font_lg()).color(t.muted).center())
+    let msg = crate::i18n::tr(&msg).to_string();
+    let line = text(msg.clone()).size(metrics::font_lg()).color(t.muted);
+    container(crate::ui::aligned::aligned(&msg, line, iced::alignment::Horizontal::Center))
         .padding(metrics::space_lg())
         .center(Length::Fill)
         .into()
