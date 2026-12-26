@@ -154,8 +154,8 @@ impl Listen {
     pub(super) fn replace_settings(&mut self, mut new: Settings) -> Task<Message> {
         let old = self.config.settings.clone();
         new.settings_tab = old.settings_tab;
-        // What plays keeps its volume.
-        new.playback.volume = self.playback.volume;
+        // What plays keeps its volume. While casting the player's is the device's, not this computer's.
+        new.playback.volume = old.playback.volume;
         // These are switched below by what else belongs to them.
         let play_mode = if new.ai_dj.enabled {
             PlayMode::AiDj
