@@ -129,7 +129,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let mut body = column![bar];
     if let Some(e) = &s.error {
         body = body.push(
-            container(label(e.clone(), metrics::font_md(), t.error)).padding(Padding::from([0.0, 32.0])),
+            container(crate::ui::wrapped(e.clone(), metrics::font_md(), t.error))
+                .padding(Padding::from([0.0, 32.0])),
         );
     }
     let empty = match (s.describe, s.query.trim().is_empty()) {

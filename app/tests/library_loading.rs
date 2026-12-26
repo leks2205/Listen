@@ -32,6 +32,8 @@ const ROWS: usize = 450;
 struct Server {
     id: &'static str,
     down: AtomicBool,
+    /// What it says when it is down.
+    reason: Mutex<&'static str>,
     /// Names a larger total than it returns rows.
     miscounts: AtomicBool,
     /// Answers every page with the first one.
@@ -42,7 +44,11 @@ struct Server {
 impl Server {
     fn answer<T>(&self, what: impl Into<String>, rows: T) -> Result<T> {
         self.asked.lock().unwrap().push(what.into());
-        if self.down.load(Ordering::SeqCst) { Err(SourceError::Other("down".into())) } else { Ok(rows) }
+        if self.down.load(Ordering::SeqCst) {
+            Err(SourceError::Other(self.reason.lock().unwrap().to_string()))
+        } else {
+            Ok(rows)
+        }
     }
 
     fn page<T>(&self, all: Vec<T>, start: usize, limit: usize) -> Page<T> {
@@ -229,6 +235,7 @@ fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
         Arc::new(Server {
             id,
             down: AtomicBool::new(false),
+            reason: Mutex::new("down"),
             miscounts: AtomicBool::new(false),
             repeats: AtomicBool::new(false),
             asked: Mutex::new(vec![]),
@@ -522,4 +529,28 @@ fn home_says_why_it_is_empty_and_loads_when_it_is_opened_again() {
     open(&mut s, Route::Albums);
     open(&mut s, Route::Home);
     assert_eq!(requests(&nd), 0, "everything is there");
+}
+
+#[test]
+fn a_long_reason_is_read_whole_in_a_narrow_window() {
+    use iced_test::selector::Candidate;
+    let (mut s, [nd]) = app(["nd"]);
+    *nd.reason.lock().unwrap() =
+        "the server answered with an error page instead of the list it was asked for";
+    let window = iced::Size::new(500.0, 900.0);
+    let _ = s.update(Message::WindowResized(window));
+    s.library = Default::default();
+    down(&nd, true);
+    for route in [Route::Home, Route::Albums, Route::Artists, Route::Playlist("p".into())] {
+        open(&mut s, route.clone());
+        s.overlay.toasts.clear();
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+        let reason = |c: Candidate<'_>| match c {
+            Candidate::Text { content, bounds, .. } if content.ends_with("it was asked for") => Some(bounds),
+            _ => None,
+        };
+        let b = ui.find(reason).unwrap_or_else(|_| panic!("{route:?} says why"));
+        assert!(b.height > 30.0 && b.x + b.width < window.width, "{route:?}: on several lines: {b:?}");
+    }
 }

@@ -65,7 +65,7 @@ use crate::app::list::{DropTarget, ListId, ListMenu, ListMsg, ListState};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
-use crate::ui::{data_label_w, icon, label, label_w};
+use crate::ui::{data_label_w, icon, label, label_w, wrapped};
 use columns::ListItem;
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, container, mouse_area, pin, responsive, row, space, stack};
@@ -330,7 +330,7 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         let nothing = total == 0 && !self.loading;
         // Not "nothing here" when the load failed: that isn't known.
         if let (true, Some(text)) = (nothing, list.failed.as_ref().or(self.empty.as_ref())) {
-            main = main.push(container(label(text.clone(), metrics::font_md(), t.muted)).padding(48));
+            main = main.push(container(wrapped(text.clone(), metrics::font_md(), t.muted)).padding(48));
         } else {
             let (items, loading, extras) = (self.items, self.loading, self.extras);
             let body = responsive(move |size| {
@@ -370,7 +370,7 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
 /// What the page of `id` shows until its data is there: that it loads, or why it did not come.
 pub fn waiting<'a>(state: &'a Listen, id: &ListId) -> Element<'a, Message> {
     let text = state.lists.get(id).failed.as_deref().unwrap_or("Loading…");
-    container(label(text, metrics::font_md(), state.tokens.muted)).padding(48).into()
+    container(wrapped(text, metrics::font_md(), state.tokens.muted)).padding(48).into()
 }
 
 /// "‹ 2 / 14 ›" under a paginated list.

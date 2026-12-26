@@ -65,7 +65,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             None if loading => crate::i18n::tr("Loading…").into(),
             None => crate::i18n::tr("Your library looks empty.").into(),
         };
-        page = page.push(data_label(text, metrics::font_md(), t.muted));
+        page = page
+            .push(data_label(text, metrics::font_md(), t.muted).wrapping(iced::widget::text::Wrapping::Word));
     }
     let page = page
         .padding(Padding {
