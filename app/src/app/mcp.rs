@@ -756,7 +756,10 @@ impl Listen {
                 if let Some(uid) = uids.iter().find(|u| !self.queue.iter().any(|i| i.uid == **u)) {
                     return Err(format!("no queue entry {uid}"));
                 }
-                self.queue.move_uids(&uids, at.min(self.queue.len()));
+                // `move_uids` counts the rows with the moved ones still in place.
+                let stay = |i: &usize| self.queue.item_at(*i).is_some_and(|it| !uids.contains(&it.uid));
+                let gap = (0..self.queue.len()).filter(stay).nth(at).unwrap_or(self.queue.len());
+                self.queue.move_uids(&uids, gap);
                 let t = self.refresh_next();
                 done(&reply, t, json!({ "ok": true }))
             }
@@ -1424,5 +1427,23 @@ mod tests {
         assert!(e.contains("no entry 2"), "{e}");
         assert_eq!(server.ids("p"), ["a", "c"], "nothing is removed");
         assert_eq!(remove(&[]).unwrap()["removed"], 0);
+    }
+
+    #[test]
+    fn moved_entries_start_at_the_position() {
+        let (mut s, _) = connected(&[]);
+        s.queue.set(["a", "b", "c", "d"].map(song).to_vec(), 0);
+        let uids: Vec<u64> = s.queue.iter().map(|i| i.uid).collect();
+        for (moved, position, order) in [
+            (vec![uids[1]], 2, ["a", "c", "b", "d"]),
+            (vec![uids[1]], 1, ["a", "b", "c", "d"]),
+            (vec![uids[1], uids[2]], 2, ["a", "d", "b", "c"]),
+            (vec![uids[1], uids[2]], 9, ["a", "d", "b", "c"]),
+            (vec![uids[1]], 1, ["a", "b", "d", "c"]),
+        ] {
+            call(&mut s, "move_in_queue", json!({ "uids": moved, "position": position })).unwrap();
+            let now: Vec<_> = s.queue.iter().map(|i| i.song.id.clone()).collect();
+            assert_eq!(now, order, "{moved:?} to {position}");
+        }
     }
 }
