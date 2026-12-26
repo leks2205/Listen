@@ -198,12 +198,12 @@ fn run(task: Task<Message>) -> Vec<Message> {
     })
 }
 
-fn settle(s: &mut Listen, m: Message) {
+fn send(s: &mut Listen, m: Message) {
     common::settle(s, m, 3, run);
 }
 
 fn open(s: &mut Listen, route: Route) {
-    settle(s, Message::Navigate(route));
+    send(s, Message::Navigate(route));
 }
 
 /// The app signed in to servers of these names, the first one shown.
@@ -223,7 +223,7 @@ fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
     let servers =
         names.map(|id| Arc::new(Server { id, down: AtomicBool::new(false), asked: Mutex::new(vec![]) }));
     for server in &servers {
-        settle(&mut s, Message::Connected(ServerId(server.id.into()), Ok(SourceHandle(server.clone()))));
+        send(&mut s, Message::Connected(ServerId(server.id.into()), Ok(SourceHandle(server.clone()))));
     }
     (s, servers)
 }
@@ -249,7 +249,7 @@ fn shows(s: &Listen, text: &str) -> bool {
 /// The list is scrolled to its end.
 fn scroll_down(s: &mut Listen, id: &ListId) {
     let end = ScrollState { offset: 1_000_000.0, height: 700.0, width: 1300.0 };
-    settle(s, Message::List(ListMsg::Scrolled(id.clone(), end)));
+    send(s, Message::List(ListMsg::Scrolled(id.clone(), end)));
 }
 
 #[test]
@@ -335,7 +335,7 @@ fn favorite_albums_and_artists_that_failed_are_not_none() {
         (FavoritesTab::Albums, "Loading favorite albums failed: down"),
         (FavoritesTab::Artists, "Loading favorite artists failed: down"),
     ] {
-        settle(&mut s, Message::Extra(ExtraMsg::FavTab(tab)));
+        send(&mut s, Message::Extra(ExtraMsg::FavTab(tab)));
         assert!(shows(&s, failed) && !shows(&s, "No favorites yet."));
     }
 }
@@ -370,7 +370,7 @@ fn a_server_that_is_down_is_not_asked_on_every_scroll() {
 fn a_page_left_for_another_server_while_it_loads_loads_again() {
     let (mut s, [a, _b]) = app(["aa", "bb"]);
     s.config.settings.lists.genre_target = GenreTarget::Albums;
-    let switch = |s: &mut Listen, to: &str| settle(s, Message::SwitchServer(ServerId(to.into())));
+    let switch = |s: &mut Listen, to: &str| send(s, Message::SwitchServer(ServerId(to.into())));
     for (route, id, row, rows) in [
         (Route::Albums, ListId::Albums, "aa Album 0000", 200),
         (Route::Tracks, ListId::Songs, "aa Song 0000", 200),
@@ -384,7 +384,7 @@ fn a_page_left_for_another_server_while_it_loads_loads_again() {
         assert_eq!(s.route, route);
         assert!(shows(&s, row), "{route:?}: {:?}", asked(&a));
         for m in run(late) {
-            settle(&mut s, m);
+            send(&mut s, m);
         }
         assert_eq!(s.list_data_len(&id), Some(rows), "{route:?}: the late answer adds nothing");
     }
@@ -393,12 +393,12 @@ fn a_page_left_for_another_server_while_it_loads_loads_again() {
 #[test]
 fn each_server_has_its_own_lists() {
     let (mut s, _) = app(["aa", "bb"]);
-    let switch = |s: &mut Listen, to: &str| settle(s, Message::SwitchServer(ServerId(to.into())));
+    let switch = |s: &mut Listen, to: &str| send(s, Message::SwitchServer(ServerId(to.into())));
     open(&mut s, Route::Folder(None));
     assert!(shows(&s, "aa Folder"));
     open(&mut s, Route::Albums);
     let at = ScrollState { offset: 900.0, height: 700.0, width: 1300.0 };
-    settle(&mut s, Message::List(ListMsg::Scrolled(ListId::Albums, at)));
+    send(&mut s, Message::List(ListMsg::Scrolled(ListId::Albums, at)));
 
     switch(&mut s, "bb");
     open(&mut s, Route::Albums);
@@ -421,8 +421,8 @@ fn home_rows_left_for_another_server_while_they_load_come_on_the_way_back() {
     // The feed is there, the rows are not when the other server is opened.
     let _late = s.update(Message::Navigate(Route::Home));
     let _ = s.update(Message::HomeLoaded(vec![]));
-    settle(&mut s, Message::SwitchServer(ServerId("bb".into())));
+    send(&mut s, Message::SwitchServer(ServerId("bb".into())));
     a.asked.lock().unwrap().clear();
-    settle(&mut s, Message::SwitchServer(ServerId("aa".into())));
+    send(&mut s, Message::SwitchServer(ServerId("aa".into())));
     assert!(shows(&s, "aa Album 0000") && shows(&s, "aa Rock"), "{:?}", a.asked.lock().unwrap());
 }
