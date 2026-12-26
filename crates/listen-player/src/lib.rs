@@ -554,7 +554,11 @@ async fn translate(
             MpvEvent::EndFile { reason, .. } if reason == "eof" => {
                 Some(PlayerEvent::Finished { at: std::mem::take(&mut at), length: length.filter(|_| sized) })
             }
-            MpvEvent::PlaybackRestart => Some(PlayerEvent::Restarted),
+            MpvEvent::PlaybackRestart => {
+                // A load right behind a `stop` can be all over before mpv looks: then `idle-active` never changed.
+                active.store(true, Ordering::SeqCst);
+                Some(PlayerEvent::Restarted)
+            }
             MpvEvent::Shutdown => {
                 let _ = tx.send(PlayerEvent::Crashed);
                 break;
