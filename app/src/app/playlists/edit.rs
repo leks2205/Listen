@@ -420,7 +420,8 @@ impl Listen {
                     }
                     self.playlist_songs_changed(n);
                 }
-                old |= e == PLAYLIST_CHANGED;
+                // Other changes can be under way: only the server knows where the songs are now.
+                old = true;
                 self.toast_error(format!("Could not remove from the playlist: {}", crate::i18n::tr(&e)));
             }
         }
@@ -579,6 +580,29 @@ mod tests {
         run(&mut s, task);
         assert_eq!(shown(&s), ["1", "2", "3"]);
         assert!(notices(&s)[0].starts_with("Could not remove"), "{:?}", notices(&s));
+    }
+
+    #[test]
+    fn a_refused_song_is_back_at_its_place_while_another_one_is_removed() {
+        use std::{sync::atomic::Ordering, time::Duration};
+        let (mut s, server) = connected(&["1", "2", "3", "4", "5", "6"]);
+        ask_to_remove(&mut s, &["4"]);
+        let first = yes(&mut s);
+        ask_to_remove(&mut s, &["1"]);
+        let second = yes(&mut s);
+        // The server refuses only the first.
+        server.refuses.store(true, Ordering::SeqCst);
+        *server.takes.lock().unwrap() = vec![60, 10];
+        let takes_again = {
+            let server = server.clone();
+            Task::future(async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                server.refuses.store(false, Ordering::SeqCst);
+            })
+        };
+        run(&mut s, Task::batch([first, second, takes_again.discard()]));
+        assert_eq!(server.ids("p"), ["2", "3", "4", "5", "6"]);
+        assert_eq!(shown(&s), ["2", "3", "4", "5", "6"]);
     }
 
     #[test]
