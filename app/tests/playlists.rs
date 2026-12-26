@@ -151,7 +151,7 @@ fn remove_asks_first_and_drops_the_songs() {
     let _ = s.update(Message::Menu(MenuMsg::Do(action.clone())));
     assert!(matches!(s.overlay.modal, Some(Modal::Confirm(_))));
     let _ = s.update(Message::Overlay(OverlayMsg::Confirmed));
-    let _ = s.update(Message::PlaylistPage(P::Removed("nd-pl-road".into(), vec![2], Ok(()))));
+    // The row goes at once, before the server answers.
     assert_eq!(s.library.playlist.as_ref().unwrap().songs.len(), 9);
     assert!(!titles(&s).contains(&gone));
 }

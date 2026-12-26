@@ -70,7 +70,7 @@ Details:
 - Skip backward and forward use the amounts from the player bar settings (5 and 10 seconds by default). The volume step is the volume wheel step from the same settings.
 - Rating hotkeys do nothing for sources without ratings, such as YouTube Music.
 - Hotkeys that act on a list (the "List:" actions) use the rows you selected in the list that is on screen. See [Lists, selection and menus](../using/lists.md).
-- Window hotkeys are ignored while the command palette is open.
+- Window hotkeys are ignored while the command palette is open. While another dialog is open, only the actions marked "Yes" under Global work.
 
 ## System-wide shortcuts (Linux)
 

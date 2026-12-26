@@ -369,12 +369,11 @@ impl Listen {
                 self.close_modal();
                 self.toast_success(format!("Created “{}”.", p.name));
                 self.playlist_page.recent.insert(p.server_id.clone(), p.id.clone());
-                if self.demo {
+                if self.config.active_server.as_ref().is_none_or(|active| *active == p.server_id) {
                     self.library.playlists.push(p);
-                    self.playlists_list_sync();
-                    return Task::none();
+                    self.playlists_changed();
                 }
-                Task::batch([self.load_playlists()])
+                if self.demo { Task::none() } else { self.load_playlists() }
             }
             Ok(FormDone::Updated(p)) => {
                 self.playlist_page.form = None;
@@ -386,10 +385,7 @@ impl Listen {
                     q.public = p.public;
                 };
                 self.library.playlists.iter_mut().filter(|q| q.id == p.id).for_each(patch);
-                if let Some(d) = self.library.playlist.as_mut().filter(|d| d.playlist.id == p.id) {
-                    patch(&mut d.playlist);
-                }
-                self.playlists_list_sync();
+                self.playlists_changed();
                 if self.demo { Task::none() } else { self.load_playlists() }
             }
         }
@@ -421,6 +417,20 @@ mod tests {
             source: SourceKind::Subsonic,
             caps,
         }
+    }
+
+    #[test]
+    fn the_dialog_stays_open_when_a_playlist_behind_it_has_loaded() {
+        use crate::app::test_server::{connected, run};
+        let (mut s, server) = connected(&["1"]);
+        let songs = vec![crate::app::test_server::song("2")];
+        server.playlists.lock().unwrap().push((crate::app::test_server::playlist("q"), songs));
+        let open = s.open_playlist("q".into());
+        let _ = s.update(Message::PlaylistPage(PlaylistPageMsg::Create(vec![])));
+        let _ = s.update(Message::PlaylistPage(PlaylistPageMsg::FormName("Road".into())));
+        run(&mut s, open);
+        assert_eq!(s.playlist_page.id.as_deref(), Some("q"));
+        assert_eq!(s.playlist_page.form.as_ref().map(|f| f.name.as_str()), Some("Road"));
     }
 
     #[test]

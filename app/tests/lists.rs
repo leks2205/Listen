@@ -97,6 +97,9 @@ fn key(s: &mut Listen, named: Named, modifiers: Modifiers) {
         Named::ArrowUp => Code::ArrowUp,
         Named::Home => Code::Home,
         Named::End => Code::End,
+        Named::PageDown => Code::PageDown,
+        Named::Delete => Code::Delete,
+        Named::Space => Code::Space,
         _ => Code::Escape,
     };
     let _ = s.update(Message::Keyboard(KeyEvent::KeyPressed {
@@ -111,10 +114,14 @@ fn key(s: &mut Listen, named: Named, modifiers: Modifiers) {
 }
 
 fn ctrl_a(s: &mut Listen) {
+    ctrl(s, "a", Code::KeyA);
+}
+
+fn ctrl(s: &mut Listen, letter: &str, code: Code) {
     let _ = s.update(Message::Keyboard(KeyEvent::KeyPressed {
-        key: Key::Character("a".into()),
-        modified_key: Key::Character("a".into()),
-        physical_key: Physical::Code(Code::KeyA),
+        key: Key::Character(letter.into()),
+        modified_key: Key::Character(letter.into()),
+        physical_key: Physical::Code(code),
         location: Location::Standard,
         modifiers: Modifiers::CTRL,
         text: None,
@@ -332,6 +339,79 @@ fn enter_plays_the_selection_and_the_other_list_hotkeys_act_on_it() {
     let _ = s.update(Message::Hotkeys(HotkeysMsg::List(ListHotkey::PlayDefault)));
     assert_eq!(s.queue.iter().count(), before + 2);
     assert_eq!(current_title(&s), t[3]);
+}
+
+/// Every key that acts on the page; the open dialog or menu stays.
+fn press_page_keys(s: &mut Listen) {
+    use Named::{ArrowDown, ArrowUp, Delete, End, Enter, Home, PageDown};
+    for named in [Enter, ArrowDown, PageDown, End, ArrowUp, Home, Delete] {
+        key(s, named, Modifiers::default());
+    }
+    ctrl_a(s);
+    for (letter, code) in [("g", Code::KeyG), ("l", Code::KeyL), ("k", Code::KeyK), ("h", Code::KeyH)] {
+        ctrl(s, letter, code);
+    }
+}
+
+#[test]
+fn keys_do_not_reach_the_page_behind_a_dialog() {
+    use listen::app::overlay::{Confirm, Modal};
+    let mut s = tracks();
+    s.config.settings.hotkeys.insert("navigateHome".into(), "mod+h".into());
+    ctrl_click(&mut s, &titles()[3]);
+    let playing = current_title(&s);
+    let dialogs = [
+        Modal::Confirm(Confirm::new("Sure?", "text", Message::Navigate(Route::Settings))),
+        Modal::Custom(listen::app::smart_playlist::MODAL_KEY),
+    ];
+    for dialog in dialogs {
+        s.overlay.modal = Some(dialog.clone());
+        press_page_keys(&mut s);
+        assert_eq!(s.route, Route::Tracks);
+        assert_eq!(selected(&s, &ListId::Songs), [3]);
+        assert_eq!(current_title(&s), playing);
+        let same = std::mem::discriminant(&dialog);
+        assert_eq!(s.overlay.modal.as_ref().map(std::mem::discriminant), Some(same), "still open");
+        assert!(!s.palette_open());
+        // The keys of the player still work.
+        let was = s.playback.playing;
+        key(&mut s, Named::Space, Modifiers::default());
+        assert_eq!(s.playback.playing, !was);
+        key(&mut s, Named::Escape, Modifiers::default());
+        assert!(s.overlay.modal.is_none());
+    }
+    key(&mut s, Named::Enter, Modifiers::default());
+    assert_eq!(current_title(&s), titles()[3], "and now it plays");
+}
+
+#[test]
+fn a_dialog_that_has_nothing_to_show_any_more_does_not_hold_the_keys() {
+    let mut s = tracks();
+    ctrl_click(&mut s, &titles()[3]);
+    // The word it explained is gone.
+    s.open_modal(listen::app::lyrics_state::GLOSS_MODAL);
+    key(&mut s, Named::Enter, Modifiers::default());
+    assert_eq!(current_title(&s), titles()[3]);
+}
+
+#[test]
+fn enter_plays_nothing_behind_a_question_in_the_menu_or_the_full_screen_player() {
+    use listen::app::menu::{MenuAction, MenuMsg, MenuPage, MenuTarget};
+    let mut s = tracks();
+    ctrl_click(&mut s, &titles()[3]);
+    let playing = current_title(&s);
+    // The menu of a playlist in the sidebar.
+    let target = MenuTarget::Playlists(vec![demo::navidrome_playlist().playlist]);
+    let _ = s.update(Message::Menu(MenuMsg::Open(target)));
+    let _ = s.update(Message::Menu(MenuMsg::Do(MenuAction::ChooseDelete)));
+    assert!(matches!(s.menu.as_ref().unwrap().page, MenuPage::ConfirmDelete));
+    key(&mut s, Named::Enter, Modifiers::default());
+    assert_eq!(current_title(&s), playing);
+    assert!(s.menu.take().is_some());
+
+    s.fullscreen = true;
+    key(&mut s, Named::Enter, Modifiers::default());
+    assert_eq!(current_title(&s), playing);
 }
 
 #[test]

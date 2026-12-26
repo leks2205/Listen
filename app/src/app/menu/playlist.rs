@@ -37,7 +37,7 @@ pub fn entries(cx: &Ctx, out: &mut Vec<Entry>) {
     out.push(
         Entry::action(Icon::LuListMusic, "Open playlist", MenuAction::Open).when(cx.browsing && cx.single()),
     );
-    let owned = cx.single() && first.editable;
+    let owned = cx.single() && cx.state.playlist_is_mine(first);
     out.push(
         Entry::action(Icon::LuMenu, "Edit playlist…", MenuAction::EditPlaylist)
             .when(owned && caps.intersects(Capabilities::PLAYLIST_UPDATE | Capabilities::PLAYLIST_RENAME)),
@@ -92,5 +92,30 @@ mod tests {
         p.id = "FEmusic_library_privately_owned_tracks".into();
         assert_eq!(share_url(&p), None);
         assert_eq!(share_url(&crate::demo::navidrome_playlist().playlist), None);
+    }
+
+    #[test]
+    fn an_own_playlist_with_fixed_songs_can_be_renamed_and_deleted() {
+        let (mut s, _) = crate::app::test_server::connected(&["1"]);
+        let mut p = crate::app::test_server::playlist("smart");
+        s.smart.ids.insert(p.id.clone());
+        // Navidrome calls a smart playlist read-only: its songs come from the rules.
+        p.editable = false;
+        let offered = |s: &crate::app::Listen, p: &Playlist| -> Vec<String> {
+            let menu = super::super::ContextMenu::new(MenuTarget::playlist(p), iced::Point::ORIGIN, None);
+            super::super::entries(s, &menu).into_iter().map(|e| e.label.to_string()).collect()
+        };
+        let own = ["Edit playlist…", "Edit smart rules…", "Delete playlist…"];
+        p.owner = Some("Me".into());
+        let labels = offered(&s, &p);
+        assert!(own.iter().all(|l| labels.iter().any(|x| x == l)), "{labels:?}");
+        p.owner = Some("amy".into());
+        let labels = offered(&s, &p);
+        assert!(!own.iter().any(|l| labels.iter().any(|x| x == l)), "{labels:?}");
+        // Liked Music has no owner and is nobody's to change.
+        p.owner = None;
+        p.source = SourceKind::YouTubeMusic;
+        let labels = offered(&s, &p);
+        assert!(!own.iter().any(|l| labels.iter().any(|x| x == l)), "{labels:?}");
     }
 }

@@ -2,8 +2,6 @@
 //! (record / clear / global flag / media keys) and the recording of a combo.
 
 use super::*;
-use listen_core::model::SourceKind;
-use listen_source::{Capabilities, ItemKind};
 
 /// Zoom steps from the `zoomIn` / `zoomOut` hotkeys; handled by the appearance settings.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,47 +230,5 @@ impl Listen {
     fn rate_current(&mut self, stars: u8) -> Task<Message> {
         let Some(song) = self.song_to_rate() else { return Task::none() };
         self.rate_song(&song, stars)
-    }
-
-    /// Rates a song (0 clears) everywhere it is shown; sources without ratings ignore it.
-    pub(super) fn rate_song(&mut self, song: &Song, stars: u8) -> Task<Message> {
-        let song = song.clone();
-        let Some(source) = self.sources.get(&song.server_id).cloned() else { return Task::none() };
-        if song.source == SourceKind::YouTubeMusic || !source.capabilities().contains(Capabilities::RATINGS) {
-            return Task::none();
-        }
-        let stars = stars.min(5);
-        let (server, id) = (song.server_id.clone(), song.id.clone());
-        let rate = |s: &mut Song| {
-            if s.server_id == server && s.id == id {
-                s.rating = (stars > 0).then_some(stars);
-            }
-        };
-        self.queue.for_each_song_mut(rate);
-        let lib = &mut self.library;
-        for list in [
-            Some(&mut lib.songs),
-            Some(&mut lib.favorites),
-            lib.album.as_mut().map(|a| &mut a.songs),
-            lib.playlist.as_mut().map(|p| &mut p.songs),
-            lib.artist.as_mut().map(|a| &mut a.top_songs),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            list.iter_mut().for_each(rate);
-        }
-        self.album_rows_sync();
-        let text = if stars == 0 { "Rating cleared.".to_string() } else { format!("Rated {stars} / 5.") };
-        Task::perform(
-            async move {
-                source
-                    .set_item_rating(ItemKind::Song, &id, stars)
-                    .await
-                    .map(|_| text)
-                    .map_err(|e| format!("Could not rate the song: {e}"))
-            },
-            |r| Message::Menu(menu::MenuMsg::Done(r)),
-        )
     }
 }

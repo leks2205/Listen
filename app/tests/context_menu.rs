@@ -119,6 +119,26 @@ fn snapshot(name: &str, s: &Listen) {
 }
 
 #[test]
+fn the_question_before_a_playlist_is_deleted_is_read_whole() {
+    let mut s = state();
+    let _ = s.update(Message::WindowResized(SIZE));
+    let mut playlist = demo::navidrome_playlist().playlist;
+    playlist.name = "Songs for the long way home".into();
+    let question = format!("Delete “{}”? This can't be undone.", playlist.name);
+    let target = MenuTarget::Playlists(vec![playlist]);
+    // At the bottom edge of the window, too.
+    let _ = s.update(Message::Menu(MenuMsg::OpenAt(target, iced::Point::new(100.0, SIZE.height - 5.0))));
+    let _ = s.update(Message::Menu(MenuMsg::Do(MenuAction::ChooseDelete)));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let line = ui.find("Cancel").unwrap().bounds().height;
+    let text = ui.find(question.as_str()).unwrap().bounds();
+    assert!(text.height > 1.5 * line, "it breaks into lines: {text:?}");
+    let cancel = ui.find("Cancel").unwrap().visible_bounds().unwrap();
+    assert!(cancel.y + cancel.height + 10.0 <= SIZE.height, "{cancel:?}");
+}
+
+#[test]
 fn snapshot_menu_and_expanded_cover() {
     let mut s = state();
     let _ = s.update(Message::ToggleCoverExpanded);

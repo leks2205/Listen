@@ -1269,6 +1269,8 @@ impl Listen {
                 }
                 Task::none()
             }
+            // The rows are covered.
+            _ if self.overlay_blocks_list() => Task::none(),
             K::PlayDefault | K::PlayNow | K::PlayNext | K::PlayLast => {
                 let Some(id) = active else { return Task::none() };
                 let behavior = match key {
@@ -1330,7 +1332,7 @@ impl Listen {
     }
 
     fn overlay_blocks_list(&self) -> bool {
-        self.menu.is_some() || self.fullscreen
+        self.menu.is_some() || self.overlay.modal.is_some() || self.fullscreen
     }
 
     // ---- configuration -------------------------------------------------------
@@ -1522,7 +1524,8 @@ impl Listen {
                     return Task::none();
                 };
                 let (id, name) = (d.playlist.id.clone(), d.playlist.name.clone());
-                let action = match self.playlist_drop_position(row) {
+                let before = self.playlist_drop_position(row).filter(|at| *at < d.songs.len());
+                let action = match before.and_then(|at| self.playlist_entries(vec![at])) {
                     Some(at) => MenuAction::AddToPlaylistAt(id, name, at),
                     None => MenuAction::AddToPlaylist(id, name),
                 };
