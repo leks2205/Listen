@@ -246,7 +246,7 @@ pub(super) fn view(state: &Listen, width: f32) -> Element<'_, Message> {
                 metrics::font_lg(),
                 favorite,
                 Message::ToggleFavorite,
-                !radio,
+                !radio && state.queue.current().is_some(),
                 if favorite { "Remove from favorites" } else { "Add to favorites" },
                 Some("favoriteCurrentToggle"),
             )),

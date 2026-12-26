@@ -119,6 +119,35 @@ fn glyph_at(s: &Listen, wanted: fn(&Message) -> bool) -> (f32, f32) {
     panic!("no such button");
 }
 
+/// How bright the brightest pixel around `at` is.
+fn brightest(s: &Listen, at: (f32, f32), name: &str) -> u8 {
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+    let img = common::pixels(&ui.snapshot(&iced::Theme::Dark).unwrap(), name);
+    let scale = img.width() as f32 / s.window_size.width;
+    let around = |c: f32| ((c - 12.0) * scale) as u32..((c + 12.0) * scale) as u32;
+    around(at.0)
+        .flat_map(|x| around(at.1).map(move |y| (x, y)))
+        .map(|(x, y)| img.get_pixel(x, y)[1])
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn the_heart_is_dimmed_when_the_queue_is_empty() {
+    let (mut s, _) = Listen::boot(&Args { demo: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let _ = s.update(Message::WindowResized(iced::Size::new(1400.0, 700.0)));
+    s.queue.set(listen::demo::album_songs(0), 1);
+    if let Some(i) = s.queue.current_mut() {
+        i.song.favorite = false;
+    }
+    let at = glyph_at(&s, |m| matches!(m, Message::ToggleFavorite));
+    let song = brightest(&s, at, "disabled-heart");
+    s.queue.clear();
+    let empty = brightest(&s, at, "disabled-heart");
+    assert!(empty.saturating_add(60) < song, "{empty} against {song}");
+}
+
 #[test]
 fn a_station_dims_the_buttons_that_do_nothing_with_it() {
     for (width, name) in [(1400.0, "disabled-station-wide"), (600.0, "disabled-station-narrow")] {
@@ -128,19 +157,7 @@ fn a_station_dims_the_buttons_that_do_nothing_with_it() {
         s.queue.set(listen::demo::album_songs(0), 1);
         let _ = s.update(Message::WindowResized(size));
         let at = glyph_at(&s, |m| matches!(m, Message::Next | Message::NextClick));
-        let brightest = |s: &Listen| {
-            let _gpu = common::gpu();
-            let mut ui = Simulator::with_size(common::iced_settings(), size, s.view());
-            let img = common::pixels(&ui.snapshot(&iced::Theme::Dark).unwrap(), name);
-            let scale = img.width() as f32 / size.width;
-            let around = |c: f32| ((c - 12.0) * scale) as u32..((c + 12.0) * scale) as u32;
-            around(at.0)
-                .flat_map(|x| around(at.1).map(move |y| (x, y)))
-                .map(|(x, y)| img.get_pixel(x, y)[1])
-                .max()
-                .unwrap()
-        };
-        let song = brightest(&s);
+        let song = brightest(&s, at, name);
         s.radio.active = Some(listen::app::radio::ActiveStation {
             station: listen_source::InternetRadio {
                 id: "r".into(),
@@ -151,7 +168,7 @@ fn a_station_dims_the_buttons_that_do_nothing_with_it() {
             },
             title: None,
         });
-        let station = brightest(&s);
+        let station = brightest(&s, at, name);
         assert!(station.saturating_add(60) < song, "{name}: {station} against {song}");
     }
 }
