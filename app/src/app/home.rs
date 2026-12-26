@@ -677,14 +677,16 @@ impl Listen {
                 match result {
                     Ok(albums) => {
                         let got = albums.len();
-                        if start == f.albums.len() {
+                        let had = f.albums.len();
+                        if start == had {
                             for a in albums.into_iter().filter(|a| a.image.is_some()) {
                                 if !f.albums.iter().any(|x| x.id == a.id) {
                                     f.albums.push(a);
                                 }
                             }
                         }
-                        f.done = got < LIMIT;
+                        // Random pages are always full: one that brings nothing new is the end too.
+                        f.done = got < LIMIT || f.albums.len() == had;
                         // Too few with art after filtering: ask for the next page (Feishin: < 2 pages).
                         let more = !f.done && f.albums.len() < LIMIT * 2 && f.albums.len() < FEATURE_MAX;
                         let images = self.feature_images(1);
@@ -1034,5 +1036,28 @@ mod tests {
         assert!(!s.config.settings.home.sections.iter().any(|k| k == "playlists"));
         let _ = s.on_home(HomeMsg::SectionVisible(Section::Playlists, true));
         assert_eq!(s.config.settings.home.sections.last().map(String::as_str), Some("playlists"));
+    }
+
+    /// Every random page is full, however small the library: without this Home asked the server without end.
+    #[test]
+    fn the_feature_stops_asking_when_no_new_album_with_a_cover_comes() {
+        let page = |ids: std::ops::Range<usize>, art: bool| {
+            let mut albums = many(ids.end);
+            albums.iter_mut().for_each(|a| a.image = art.then(|| ImageRef::Id(a.id.clone())));
+            albums.split_off(ids.start)
+        };
+        // A library of 30 albums: the second page brings ten new ones, the third none.
+        let mut s = rig();
+        s.library.home_state.feature = Feature::default();
+        for (ids, have, done) in [(0..20, 20, false), (10..30, 30, false), (5..25, 30, true)] {
+            let start = s.library.home_state.feature.albums.len();
+            let _ = s.on_home(HomeMsg::FeatureLoaded { generation: 0, start, result: Ok(page(ids, true)) });
+            let f = &s.library.home_state.feature;
+            assert_eq!((f.albums.len(), f.done), (have, done));
+        }
+        // No covers at all.
+        s.library.home_state.feature = Feature::default();
+        let _ = s.on_home(HomeMsg::FeatureLoaded { generation: 0, start: 0, result: Ok(page(0..20, false)) });
+        assert!(s.library.home_state.feature.done);
     }
 }
