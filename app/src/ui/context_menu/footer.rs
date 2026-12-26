@@ -95,6 +95,10 @@ fn title(p: &Preview) -> String {
     crate::ui::ellipsize_bold_px(&p.title, text_width(), metrics::font_sm())
 }
 
+fn subtitle(sub: &str) -> String {
+    crate::ui::ellipsize_measured_px(sub, text_width(), metrics::font_xs())
+}
+
 pub fn view<'a>(state: &'a Listen, target: &MenuTarget) -> Element<'a, Message> {
     let t = state.tokens;
     let p = preview(target);
@@ -107,11 +111,7 @@ pub fn view<'a>(state: &'a Listen, target: &MenuTarget) -> Element<'a, Message> 
     };
     let mut text = column![data_label_w(title(&p), metrics::font_sm(), t.foreground, Weight::Semibold)];
     if let Some(sub) = &p.subtitle {
-        text = text.push(data_label(
-            crate::ui::ellipsize_px(sub, text_width(), metrics::font_xs()),
-            metrics::font_xs(),
-            t.muted,
-        ));
+        text = text.push(data_label(subtitle(sub), metrics::font_xs(), t.muted));
     }
     column![
         crate::ui::divider_h(t),
@@ -137,26 +137,22 @@ mod tests {
         assert_eq!(p.subtitle.as_deref(), Some(song.artist_line().as_str()));
     }
 
-    /// It ran over the edge of the menu.
+    /// They ran over the edge of the menu.
     #[test]
-    fn a_long_title_of_one_word_stays_inside_the_menu() {
-        use iced::advanced::text::{self, Paragraph};
-        for word in ["A", "a", "W", "Ä", "İ", "0", "\u{416}", "\u{ac00}", "Un", "_", "—"] {
+    fn long_names_of_one_word_stay_inside_the_menu() {
+        for word in ["A", "a", "W", "M", "Ä", "İ", "0", "\u{416}", "\u{ac00}", "Un", "_", "—"] {
             let mut song = demo::album_songs(0).remove(0);
             song.title = word.repeat(250);
-            let cut = title(&preview(&MenuTarget::song(&song)));
-            let drawn = iced::advanced::graphics::text::Paragraph::with_text(text::Text {
-                content: cut.as_str(),
-                bounds: iced::Size::INFINITE,
-                size: metrics::font_sm().into(),
-                line_height: text::LineHeight::default(),
-                font: crate::ui::font(Weight::Semibold),
-                align_x: text::Alignment::Default,
-                align_y: iced::alignment::Vertical::Top,
-                shaping: text::Shaping::Advanced,
-                wrapping: text::Wrapping::None,
-            });
-            assert!(drawn.min_width() <= text_width(), "{word}: {} of {}", drawn.min_width(), text_width());
+            song.artists.truncate(1);
+            song.artists[0].name = word.repeat(250);
+            let p = preview(&MenuTarget::song(&song));
+            for (cut, size, weight) in [
+                (title(&p), metrics::font_sm(), Weight::Semibold),
+                (subtitle(p.subtitle.as_deref().unwrap()), metrics::font_xs(), Weight::Normal),
+            ] {
+                let width = crate::ui::drawn_px(&cut, size, weight);
+                assert!(cut.ends_with('…') && width <= text_width(), "{cut}: {width} of {}", text_width());
+            }
         }
     }
 

@@ -332,13 +332,23 @@ pub fn ellipsize_px(s: &str, max_px: f32, size: f32) -> String {
 /// [`ellipsize_px`] for a semibold or bold title, whose letters are up to a tenth wider than it counts: this one
 /// measures a text that may not fit. Not for the rows of a list, it takes longer.
 pub fn ellipsize_bold_px(s: &str, max_px: f32, size: f32) -> String {
+    // A font that stands in for Hangul may be wider in either.
+    ellipsize_drawn(s, max_px, size, &[Weight::Semibold, Weight::Bold])
+}
+
+/// [`ellipsize_px`] that measures a text of normal weight; as slow as [`ellipsize_bold_px`].
+pub fn ellipsize_measured_px(s: &str, max_px: f32, size: f32) -> String {
+    ellipsize_drawn(s, max_px, size, &[Weight::Normal])
+}
+
+fn ellipsize_drawn(s: &str, max_px: f32, size: f32, weights: &[Weight]) -> String {
     if text_px(s, size) * 1.3 < max_px {
         return s.to_string();
     }
     let mut room = max_px;
     loop {
         let cut = ellipsize_px(s, room, size);
-        let width = bold_px(&cut, size);
+        let width = weights.iter().map(|w| drawn_px(&cut, size, *w)).fold(0.0, f32::max);
         if width <= max_px || room <= size {
             return cut;
         }
@@ -346,10 +356,10 @@ pub fn ellipsize_bold_px(s: &str, max_px: f32, size: f32) -> String {
     }
 }
 
-/// The width of `s` in semibold or bold: a font that stands in for Hangul may be wider in either.
-fn bold_px(s: &str, size: f32) -> f32 {
+/// The width of `s` as it is drawn on one line.
+pub(crate) fn drawn_px(s: &str, size: f32, weight: Weight) -> f32 {
     use iced::advanced::text::{self, Paragraph};
-    let text = |weight| text::Text {
+    let text = text::Text {
         content: s,
         bounds: iced::Size::INFINITE,
         size: size.into(),
@@ -360,8 +370,7 @@ fn bold_px(s: &str, size: f32) -> f32 {
         shaping: text::Shaping::Advanced,
         wrapping: Wrapping::None,
     };
-    let width = |weight| iced::advanced::graphics::text::Paragraph::with_text(text(weight)).min_width();
-    width(Weight::Semibold).max(width(Weight::Bold))
+    iced::advanced::graphics::text::Paragraph::with_text(text).min_width()
 }
 
 /// The glyph of a play mode: the letters "AI" for the AI DJ,
