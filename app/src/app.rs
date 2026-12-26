@@ -612,7 +612,7 @@ pub struct Listen {
     /// Genres, folders, favourite albums / artists (`library_extra.rs`).
     pub extra: library_extra::Extra,
     pub list_queries: list_query::ListQueries,
-    /// Scroll position of the playlist / favorites song list.
+    /// Scroll position of the playlist / favorites / downloads song list.
     pub list_scroll: ScrollState,
     /// A song of the open playlist is being dragged: (row it came from, row it is over).
     pub playlist_drag: Option<(usize, usize)>,
@@ -2217,12 +2217,16 @@ impl Listen {
         }
     }
 
-    /// Requests artwork from a specific server (queue items may come from another one).
+    /// Requests artwork from a specific server (queue items may come from another one). While that server is
+    /// not connected, only a cover that is on the disk already.
     pub fn request_image_on(&mut self, server: &ServerId, image: Option<&ImageRef>) -> Task<Message> {
-        let (Some(image), Some(source)) = (image, self.sources.get(server).cloned()) else {
-            return Task::none();
-        };
+        let Some(image) = image else { return Task::none() };
+        let source = self.sources.get(server).cloned();
         let key = images::key(&server.0, image, ART_SIZE);
+        let disk = self.images.disk_path(&key);
+        if source.is_none() && !disk.as_ref().is_some_and(|p| p.exists()) {
+            return Task::none();
+        }
         if !self.images.should_fetch(&key) {
             return Task::none();
         }
@@ -2231,8 +2235,11 @@ impl Listen {
         {
             self.images.prime_preview(&key);
         }
-        let Some(url) = source.image_url(image, ART_SIZE) else { return Task::none() };
-        let disk = self.images.disk_path(&key);
+        let url = match source {
+            Some(source) => source.image_url(image, ART_SIZE),
+            None => Some(String::new()), // read from the disk
+        };
+        let Some(url) = url else { return Task::none() };
         let http =
             if self.config.options_of(server).ignore_ssl { &self.insecure_http } else { &self.http }.clone();
         Task::perform(images::fetch(http, url, disk), move |bytes| Message::ImageLoaded(key.clone(), bytes))
@@ -2290,6 +2297,7 @@ impl Listen {
             Route::Mix(_) => &self.history_view.mix,
             Route::Learnable => &self.learn.songs,
             Route::Playlist(_) => return self.playlist_list_visible(),
+            Route::Downloads => return self.downloads_visible(),
             _ => return Task::none(),
         };
         let (first, last) = ui::playlist_detail::visible_rows(self.list_scroll, songs.len());
@@ -3498,6 +3506,7 @@ impl Listen {
             Route::Learnable => {
                 Task::batch([self.reset_list_scroll(), self.learn_enter(), self.list_visible()])
             }
+            Route::Downloads => Task::batch([self.reset_list_scroll(), self.list_visible()]),
             Route::Genres | Route::Genre(_) | Route::Favorites | Route::Folders | Route::Folder(_) => {
                 self.extra_enter(route)
             }

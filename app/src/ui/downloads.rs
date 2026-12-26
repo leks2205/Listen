@@ -107,6 +107,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             );
         }
         scrollable(column![rows, super::compact::bottom_space(state)].padding(Padding::from([0.0, 12.0])))
+            .id(super::playlist_detail::LIST_ID)
+            .on_scroll(Message::ListScrolled)
             .style(style::scrollbar(t))
             .height(Length::Fill)
             .into()

@@ -3,9 +3,9 @@
 //! YouTube Music: its audio fetch, under the limits in `listen_offline`), and
 //! played from the local copy whenever there is one.
 
-use super::{Listen, Message};
+use super::{Listen, Message, Route};
 use iced::Task;
-use listen_core::model::{ServerId, Song, SourceKind};
+use listen_core::model::{ImageRef, ServerId, Song, SourceKind};
 use listen_offline::{Refused, Store};
 use listen_source::{Capabilities, MusicSource};
 use std::collections::VecDeque;
@@ -156,6 +156,15 @@ impl Listen {
         }
     }
 
+    /// Covers for the visible rows of the Downloads page; each song has its own server.
+    pub(super) fn downloads_visible(&mut self) -> Task<Message> {
+        let songs = &self.offline.songs;
+        let (first, last) = crate::ui::songs::visible_rows(self.list_scroll, songs.len());
+        let refs: Vec<(ServerId, ImageRef)> =
+            songs[first..last].iter().filter_map(|s| Some((s.server_id.clone(), s.image.clone()?))).collect();
+        Task::batch(refs.iter().map(|(s, i)| self.request_image_on(s, Some(i))).collect::<Vec<_>>())
+    }
+
     pub fn offline_store(&self) -> Option<&'static Store> {
         listen_offline::global()
     }
@@ -173,7 +182,9 @@ impl Listen {
         let Some(store) = self.offline_store() else { return Task::none() };
         let task = self.on_offline_inner(store, msg);
         self.offline_refresh();
-        task
+        // Other songs may be in view now.
+        let covers = if self.route == Route::Downloads { self.downloads_visible() } else { Task::none() };
+        Task::batch([task, covers])
     }
 
     fn on_offline_inner(&mut self, store: &'static Store, msg: OfflineMsg) -> Task<Message> {
@@ -382,4 +393,58 @@ async fn fetch_url(http: &reqwest::Client, url: &str, part: &std::path::Path) ->
 /// The downloaded file of a song, if any (`stream_track` plays it).
 pub fn local_track(song: &Song) -> Option<std::path::PathBuf> {
     listen_offline::global()?.lookup(&song.server_id, &song.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_server::{ID, run, song};
+    use super::super::{Listen, Message, Route, ServerId};
+    use listen_core::model::ImageRef;
+
+    fn png() -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    /// The app with two downloaded songs and no server; the cover of the first one was loaded before.
+    fn offline(name: &str) -> (Listen, std::path::PathBuf, [String; 2]) {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        s.config.settings.lyrics.sources.clear();
+        let dir = std::env::temp_dir().join(format!("listen-offline-covers-{name}-{}", std::process::id()));
+        s.images = crate::images::Images::new(Some(dir.clone()));
+        let songs = ["seen", "new"].map(|id| {
+            let mut song = song(id);
+            song.image = Some(ImageRef::Id(format!("cover-{id}")));
+            song
+        });
+        let keys = songs.each_ref().map(|x| s.image_key_on(&x.server_id, x.image.as_ref().unwrap()));
+        s.offline.songs = songs.to_vec();
+        let file = s.images.disk_path(&keys[0]).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, png()).unwrap();
+        (s, dir, keys)
+    }
+
+    #[test]
+    fn the_downloads_page_shows_covers_without_a_server() {
+        let (mut s, dir, [seen, new]) = offline("page");
+        let open = s.update(Message::Navigate(Route::Downloads));
+        run(&mut s, open);
+        assert!(s.images.get(&seen).is_some(), "the cover on the disk");
+        assert!(s.images.should_fetch(&new), "the other one is fetched once its server is there");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_downloads_page_asks_the_server_of_each_song_for_its_cover() {
+        let (mut s, dir, [_, new]) = offline("server");
+        let source =
+            listen_subsonic::Subsonic::new(ServerId(ID.into()), "http://127.0.0.1:9", "me", "pw").unwrap();
+        s.sources.insert(ServerId(ID.into()), std::sync::Arc::new(source));
+        assert_eq!(s.config.active_server, None, "not the browsed server's");
+        let _ = s.update(Message::Navigate(Route::Downloads));
+        assert!(!s.images.should_fetch(&new), "asked for already");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
