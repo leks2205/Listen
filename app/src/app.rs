@@ -466,6 +466,16 @@ pub struct Library {
 }
 
 impl Library {
+    /// The server is left: answers that are still on their way are dropped, so nothing waits for them.
+    fn forget_requests(&mut self) {
+        self.albums_loading = false;
+        self.songs_loading = false;
+        self.artists.loading = false;
+        self.album_artists.loading = false;
+        self.playlist_loading_more = false;
+        self.home_state.forget_requests();
+    }
+
     /// The rows of the Album Artists page, or else of the Artists page.
     pub fn artist_rows(&self, id: &list::ListId) -> &ArtistRows {
         if *id == list::ListId::AlbumArtists { &self.album_artists } else { &self.artists }
@@ -939,7 +949,7 @@ pub enum Message {
     /// Forget a server (and its stored credentials).
     RemoveServer(ServerId),
     /// A page of the Artists or the Album Artists list.
-    ArtistsLoaded(list::ListId, Result<Page<Artist>, String>),
+    ArtistsLoaded(u64, list::ListId, Result<Page<Artist>, String>),
     Artist(artist_page::ArtistMsg),
     ArtistLoaded(Result<ArtistDetail, String>),
     PlaylistsLoaded(Result<Vec<Playlist>, String>),
@@ -2260,9 +2270,12 @@ impl Listen {
         if let Some(previous) = previous_server.clone()
             && self.source.is_some()
         {
-            let library = std::mem::take(&mut self.library);
+            let mut library = std::mem::take(&mut self.library);
+            library.forget_requests();
             let loaded = self.library_loaded_at;
-            self.library_cache.insert(previous, (library, self.route.clone(), loaded));
+            self.library_cache.insert(previous.clone(), (library, self.route.clone(), loaded));
+            self.lists.switch_server(previous, &id);
+            self.extra.reset();
         }
         if self.config.active_server.as_ref() != Some(&id) {
             self.config.active_server = Some(id.clone());
@@ -2286,6 +2299,8 @@ impl Listen {
             if loaded.elapsed() > FRESH {
                 self.library_loaded_at = std::time::Instant::now();
                 tasks.push(self.load_home());
+                tasks.push(self.load_playlists());
+            } else if self.library.playlists.is_empty() {
                 tasks.push(self.load_playlists());
             }
             return Task::batch(tasks);
@@ -2328,10 +2343,10 @@ impl Listen {
             limit: ARTIST_PAGE,
             ..Default::default()
         };
-        let id = id.clone();
+        let (gen_, id) = (self.list_queries.artists_gen, id.clone());
         Task::perform(
             async move { source.artists_query(&q).await.map_err(err) },
-            self.scoped(move |r| Message::ArtistsLoaded(id, r)),
+            self.scoped(move |r| Message::ArtistsLoaded(gen_, id, r)),
         )
     }
 
@@ -4592,7 +4607,8 @@ impl Listen {
             Message::YtmLoudness(id, r) => self.on_ytm_loudness(id, r),
             Message::LevelSent(deck, db, r) => self.on_level_sent(deck, db, r),
             Message::PlayerDone(Err(e)) => tracing::warn!("player/server command failed: {e}"),
-            Message::ArtistsLoaded(id, result) => {
+            Message::ArtistsLoaded(gen_, ..) if gen_ != self.list_queries.artists_gen => {}
+            Message::ArtistsLoaded(_, id, result) => {
                 let list = self.library.artist_rows_mut(&id);
                 list.loading = false;
                 match result {

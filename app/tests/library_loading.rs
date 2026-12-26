@@ -365,3 +365,64 @@ fn a_server_that_is_down_is_not_asked_on_every_scroll() {
         assert!(s.list_data_len(&id) > rows, "{route:?}");
     }
 }
+
+#[test]
+fn a_page_left_for_another_server_while_it_loads_loads_again() {
+    let (mut s, [a, _b]) = app(["aa", "bb"]);
+    s.config.settings.lists.genre_target = GenreTarget::Albums;
+    let switch = |s: &mut Listen, to: &str| settle(s, Message::SwitchServer(ServerId(to.into())));
+    for (route, id, row, rows) in [
+        (Route::Albums, ListId::Albums, "aa Album 0000", 200),
+        (Route::Tracks, ListId::Songs, "aa Song 0000", 200),
+        (Route::Artists, ListId::Artists, "aa Band 0000", 500),
+        (Route::Genre("aa Rock".into()), ListId::Genre("aa Rock".into()), "aa Album 0000", 200),
+    ] {
+        // The answer takes longer than the visit to the other server.
+        let late = s.update(Message::Navigate(route.clone()));
+        switch(&mut s, "bb");
+        switch(&mut s, "aa");
+        assert_eq!(s.route, route);
+        assert!(shows(&s, row), "{route:?}: {:?}", asked(&a));
+        for m in run(late) {
+            settle(&mut s, m);
+        }
+        assert_eq!(s.list_data_len(&id), Some(rows), "{route:?}: the late answer adds nothing");
+    }
+}
+
+#[test]
+fn each_server_has_its_own_lists() {
+    let (mut s, _) = app(["aa", "bb"]);
+    let switch = |s: &mut Listen, to: &str| settle(s, Message::SwitchServer(ServerId(to.into())));
+    open(&mut s, Route::Folder(None));
+    assert!(shows(&s, "aa Folder"));
+    open(&mut s, Route::Albums);
+    let at = ScrollState { offset: 900.0, height: 700.0, width: 1300.0 };
+    settle(&mut s, Message::List(ListMsg::Scrolled(ListId::Albums, at)));
+
+    switch(&mut s, "bb");
+    open(&mut s, Route::Albums);
+    assert_eq!(s.lists.scroll(&ListId::Albums).offset, 0.0, "a new list starts at its top");
+    assert!(shows(&s, "bb Album 0000"));
+    open(&mut s, Route::Folder(None));
+    assert!(shows(&s, "bb Folder") && !shows(&s, "aa Folder"));
+
+    switch(&mut s, "aa");
+    open(&mut s, Route::Albums);
+    assert_eq!(s.lists.scroll(&ListId::Albums).offset, 900.0, "back where it was left");
+}
+
+#[test]
+fn home_rows_left_for_another_server_while_they_load_come_on_the_way_back() {
+    use listen::app::home::Section;
+    let (mut s, [a, _b]) = app(["aa", "bb"]);
+    s.config.settings.home.sections = vec![Section::Genres.key().into(), Section::Random.key().into()];
+    s.library = Default::default();
+    // The feed is there, the rows are not when the other server is opened.
+    let _late = s.update(Message::Navigate(Route::Home));
+    let _ = s.update(Message::HomeLoaded(vec![]));
+    settle(&mut s, Message::SwitchServer(ServerId("bb".into())));
+    a.asked.lock().unwrap().clear();
+    settle(&mut s, Message::SwitchServer(ServerId("aa".into())));
+    assert!(shows(&s, "aa Album 0000") && shows(&s, "aa Rock"), "{:?}", a.asked.lock().unwrap());
+}

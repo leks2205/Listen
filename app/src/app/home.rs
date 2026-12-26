@@ -204,6 +204,12 @@ impl HomeState {
         self.rows.get(&section)
     }
 
+    /// The server is left while rows load: [`Listen::home_enter`] asks for them again.
+    pub(super) fn forget_requests(&mut self) {
+        self.feature.loading = false;
+        self.rows.values_mut().for_each(|r| r.loading = false);
+    }
+
     pub fn feed_first(&self, shelf: usize) -> usize {
         self.feed_first.get(shelf).copied().unwrap_or(0)
     }
@@ -367,16 +373,31 @@ impl Listen {
         Task::batch(tasks)
     }
 
-    /// The Home page is shown: load it the first time, or the feature carousel when it was switched on.
+    /// The Home page is shown: load it the first time; later only what is missing (the feature carousel when
+    /// it was switched on, rows that had not come when the server was left).
     pub(super) fn home_enter(&mut self) -> Task<Message> {
         if !self.library.home_loaded {
             return self.load_home();
         }
         let f = &self.library.home_state.feature;
+        let mut tasks = Vec::new();
         if self.config.settings.home.feature && f.albums.is_empty() && !f.loading && !f.done {
-            return self.load_feature(false);
+            tasks.push(self.load_feature(false));
         }
-        Task::none()
+        let missing: Vec<Section> = self
+            .library
+            .home_state
+            .rows
+            .iter()
+            .filter(|(_, r)| !r.loaded && !r.loading)
+            .map(|(s, _)| *s)
+            .collect();
+        tasks.extend(missing.into_iter().map(|s| self.load_section(s, 0)));
+        let genres = self.config.settings.home.sections.iter().any(|k| k == Section::Genres.key());
+        if genres && !self.library.home_state.genres_loaded {
+            tasks.push(self.load_genres());
+        }
+        Task::batch(tasks)
     }
 
     /// Starts a section over (first fetch, or the refresh button).

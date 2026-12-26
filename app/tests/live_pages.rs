@@ -41,7 +41,11 @@ async fn pages_with_real_data() {
     let artists = source.artists(&ListQuery { limit: 500, ..Default::default() }).await.unwrap();
     let first_artist = artists.items.first().cloned().expect("an artist");
     let _ = state.update(Message::Navigate(Route::AlbumArtists));
-    let _ = state.update(Message::ArtistsLoaded(listen::app::list::ListId::AlbumArtists, Ok(artists)));
+    let _ = state.update(Message::ArtistsLoaded(
+        state.list_queries.artists_gen,
+        listen::app::list::ListId::AlbumArtists,
+        Ok(artists),
+    ));
     snapshot(&state, "live-artists");
 
     // Artist page

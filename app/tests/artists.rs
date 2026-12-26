@@ -395,13 +395,14 @@ fn artist_lists_use_the_list_component() {
         .collect();
     let _ = s.update(Message::Navigate(Route::AlbumArtists));
     let page = Page { items: artists, start_index: 0, total: Some(3) };
-    let _ = s.update(Message::ArtistsLoaded(ListId::AlbumArtists, Ok(page.clone())));
+    let _ =
+        s.update(Message::ArtistsLoaded(s.list_queries.artists_gen, ListId::AlbumArtists, Ok(page.clone())));
     assert!(shows(&s, "Album Artists"));
     assert!(shows(&s, "3 artists"));
     assert!(shows(&s, "Ivy Lane"));
     snapshot("artists-list", &s);
     let _ = s.update(Message::Navigate(Route::Artists));
-    let _ = s.update(Message::ArtistsLoaded(ListId::Artists, Ok(page)));
+    let _ = s.update(Message::ArtistsLoaded(s.list_queries.artists_gen, ListId::Artists, Ok(page)));
     assert!(shows(&s, "Artists"));
     assert!(shows(&s, "The Harbours"));
     assert_eq!(len(&s, &ListId::Artists), 3);

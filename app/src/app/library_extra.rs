@@ -156,6 +156,18 @@ impl Default for Extra {
     }
 }
 
+impl Extra {
+    /// Another server is shown: genres, folders and favourites are read anew, only how they are shown stays.
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            fav_tab: self.fav_tab,
+            genre_sort: self.genre_sort,
+            genre_descending: self.genre_descending,
+            ..Self::default()
+        };
+    }
+}
+
 /// Genres filtered by the search text and sorted.
 pub fn arrange_genres(all: &[Genre], search: &str, sort: GenreSort, descending: bool) -> Vec<Genre> {
     let needle = search.trim().to_lowercase();

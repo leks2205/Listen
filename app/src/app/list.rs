@@ -387,6 +387,8 @@ pub struct ListState {
 #[derive(Debug, Default)]
 pub struct Lists {
     states: HashMap<ListId, ListState>,
+    /// The states of the servers that are not shown (they come back with their library).
+    parked: HashMap<ServerId, HashMap<ListId, ListState>>,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     /// The sidebar playlist (id) a drag is over: it is highlighted as the drop target.
@@ -424,6 +426,15 @@ impl Lists {
 
     pub fn scroll(&self, id: &ListId) -> ScrollState {
         self.get(id).scroll
+    }
+
+    /// Another server is shown: its lists have rows of their own, so the scroll positions, selections and
+    /// pages of the one we leave are kept for its return. The queue is the same on every server.
+    pub(super) fn switch_server(&mut self, from: ServerId, to: &ServerId) {
+        self.expanded = None;
+        let mut states = self.parked.remove(to).unwrap_or_default();
+        states.extend(self.states.extract_if(|id, _| id.is_queue()));
+        self.parked.insert(from, std::mem::replace(&mut self.states, states));
     }
 
     /// The album an album group header shows the favourite and rating of.
