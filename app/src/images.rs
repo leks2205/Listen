@@ -60,8 +60,11 @@ struct Missed {
     image: ImageRef,
     /// Not asked for before this.
     until: Instant,
-    /// How long it waits this time.
+    /// How long it waits this time, counted from `since`.
     wait: Duration,
+    since: Instant,
+    /// It has been asked for because its server was back, and failed all the same.
+    hopeless: bool,
     /// The turn in which a page last wanted to show it.
     shown: Cell<u64>,
 }
@@ -154,7 +157,9 @@ impl Images {
         let before = self.missed.get(&key);
         let wait = before.map_or(AGAIN_AFTER, |m| (m.wait * 2).min(LONGEST_WAIT));
         let shown = Cell::new(before.map_or(0, |m| m.shown.get()));
-        self.missed.insert(key, Missed { server, image, until: now + wait, wait, shown });
+        let hopeless = before.is_some_and(|m| m.hopeless);
+        let missed = Missed { server, image, until: now + wait, wait, since: now, hopeless, shown };
+        self.missed.insert(key, missed);
     }
 
     /// Whether [`Images::again`] may have something to ask for.
@@ -197,6 +202,15 @@ impl Images {
         self.pending.remove(&key);
         self.missed.remove(&key);
         let back = self.away.remove(host(&key)).is_some();
+        if back {
+            // All it could not send may be asked for now; what fails even then waits its 30 s, or it would be
+            // asked for with every cover that arrives.
+            for (_, missed) in self.missed.iter_mut().filter(|(k, _)| host(k) == host(&key)) {
+                let soonest = if missed.hopeless { missed.since + AGAIN_AFTER } else { missed.since };
+                missed.until = missed.until.min(soonest);
+                missed.hopeless = true;
+            }
+        }
         // Bytes that are no image would stay a blank cover for good: they count as failed.
         match bytes.and_then(|b| Some((aspect_ratio(&b)?, b))) {
             Some((r, bytes)) => {
@@ -653,6 +667,31 @@ mod tests {
         now += LONGEST_WAIT;
         draw(&mut images);
         assert!(!images.again(now).iter().any(|(_, i)| *i == image(0)), "it has none");
+    }
+
+    /// Whoever opened the page again during the outage waited longer after it.
+    #[test]
+    fn covers_that_failed_often_come_as_soon_as_the_server_answers() {
+        let (server, name) = (ServerId("s".into()), |n: usize| format!("s/{n}@300"));
+        let mut images = Images::default();
+        let fail = |images: &mut Images, n: usize| {
+            images.later(name(n), server.clone(), ImageRef::Id(n.to_string()));
+            images.get(&name(n));
+        };
+        let cover = || Some(Arc::new(png(4, 4)));
+        (0..3).for_each(|_| (0..12).for_each(|n| fail(&mut images, n)));
+        images.drawing();
+        assert!(images.again(Instant::now()).is_empty());
+        assert!(images.loaded(name(0), cover()), "the server is back");
+        assert_eq!(images.again(Instant::now()).len(), 11);
+        assert!(images.should_fetch(&name(11)), "or when the page is opened again");
+
+        // One whose transfer always fails is not asked for again with every other cover that arrives.
+        for n in 100..103 {
+            fail(&mut images, 1);
+            images.loaded(name(n), cover());
+            assert!(!images.should_fetch(&name(1)));
+        }
     }
 
     #[test]
