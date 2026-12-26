@@ -1444,7 +1444,7 @@ impl Listen {
             | ConfigEdit::GroupFavoriteRating(_)
             | ConfigEdit::GroupVertical(_) => {}
             ConfigEdit::Pagination(p) => c.pagination = p,
-            ConfigEdit::ItemsPerPage(n) => c.items_per_page = n.max(ITEMS_PER_PAGE_STEP),
+            ConfigEdit::ItemsPerPage(n) => c.items_per_page = n.clamp(ITEMS_PER_PAGE_STEP, 1000),
             ConfigEdit::Reset => *c = kind.default_config(),
         });
         self.save_config();

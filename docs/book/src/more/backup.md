@@ -9,7 +9,7 @@ This page covers saving and restoring your settings, the log files, the diagnost
 - **Export settings** writes all settings to a JSON file named `listen-settings-<date>-<time>.json` in your Downloads folder. If a file with that name exists, a number is added. A message shows the full path. Keys that look like secrets (password, token, cookie, API key and similar) are left out. The optional Last.fm key for Discord covers is the exception: it is a plain setting and is exported.
 - **Import settings** reads such a file. Type or paste the path (for example `~/Downloads/listen-settings.json`) and press **Import**.
 
-Before anything changes, Listen checks every value and shows a confirmation: "N settings will replace your current ones. Servers and sign-ins are not touched." If some values could not be used, the dialog lists the first six of them, each as `setting.path: reason`, and says they keep their current value. Typical reasons are a value of the wrong type, a setting that does not exist in this version ("unknown setting"), or a secret ("secrets are not imported"). Confirm to apply the rest, or cancel to leave everything as it is.
+Before anything changes, Listen checks every value and shows a confirmation: "N settings will replace your current ones. Servers and sign-ins are not touched." If some values could not be used, the dialog lists the first six of them, each as `setting.path: reason`, and says they keep their current value. Typical reasons are a value of the wrong type or out of range (the range or the choices are named), a setting that does not exist in this version ("unknown setting"), or a secret ("secrets are not imported"). Confirm to apply the rest, or cancel to leave everything as it is.
 
 What is covered and what is not:
 
@@ -17,7 +17,7 @@ What is covered and what is not:
 |---|---|
 | Every setting in the app: appearance, playback, hotkeys, lyrics, DJ, window, integrations, CD ripping, and so on | Servers and sign-ins, passwords and tokens, the Gemini key, the MCP token, listening history, queue, playlists (those live on your servers) |
 
-Importing works across machines and between Linux and Windows, so it is also the way to move your setup to a new computer: export, copy the file, import, then add your servers again.
+Importing works across machines and between Linux and Windows, so it is also the way to move your setup to a new computer: export, copy the file, import, then add your servers again. If you use a theme of your own, copy the `themes` folder first (see [Files and folders](../reference/files.md)): a theme Listen does not find there is not imported.
 
 If you give Listen a Feishin export here, it tells you to use **Import from Feishin** instead. See [Importing from Feishin](feishin-import.md).
 

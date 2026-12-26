@@ -1,8 +1,10 @@
 //! Several servers at once: switching keeps connections and the queue;
 //! removing the active server falls back to another one.
 
+mod common;
+
 use listen::app::{Listen, Message, Route, SourceHandle};
-use listen::{Args, demo};
+use listen::demo;
 use listen_core::config::ServerConfig;
 use listen_core::model::{ServerId, SourceKind};
 use listen_source::MusicSource;
@@ -28,7 +30,7 @@ fn source(id: &str) -> Arc<dyn MusicSource> {
 
 #[test]
 fn switch_add_remove() {
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     state.config.servers = vec![server("nd", "Navidrome"), server("yt", "YouTube Music")];
     let (nd, yt) = (source("nd"), source("yt"));
 
@@ -80,7 +82,7 @@ fn switch_add_remove() {
 #[test]
 fn switching_back_keeps_the_library() {
     use listen_source::HomeShelf;
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     state.config.servers = vec![server("nd", "Navidrome"), server("yt", "YouTube Music")];
     let _ = state.update(Message::Connected(ServerId("yt".into()), Ok(SourceHandle(source("yt")))));
     let _ = state.update(Message::Connected(ServerId("nd".into()), Ok(SourceHandle(source("nd")))));
@@ -130,7 +132,7 @@ fn local(id: &str) -> ServerConfig {
 #[test]
 fn a_failed_rescan_or_reconnect_keeps_the_connection() {
     use listen::app::servers::ServersMsg;
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     state.config.servers = vec![local("a"), local("b")];
     for id in ["a", "b"] {
         let _ = state.update(Message::Connected(ServerId(id.into()), Ok(SourceHandle(source(id)))));
@@ -165,7 +167,7 @@ fn browser(name: &str, page_id: Option<&str>) -> listen_ytmusic::browser::Profil
 #[test]
 fn a_channel_that_cannot_be_used_changes_nothing() {
     use listen::app::servers::ServersMsg;
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     let mut yt = server("yt", "YouTube Music (One)");
     yt.kind = SourceKind::YouTubeMusic;
     state.config.servers = vec![yt];
@@ -192,7 +194,7 @@ fn a_channel_that_cannot_be_used_changes_nothing() {
 /// A rescan shows what it found, on the page that is open.
 #[test]
 fn a_rescan_shows_its_result_where_you_are() {
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     state.config.servers = vec![local("a"), local("b")];
     let (a, b) = (ServerId("a".into()), ServerId("b".into()));
     for id in [&a, &b] {
@@ -229,7 +231,7 @@ fn a_rescan_shows_its_result_where_you_are() {
 /// A sign-in page that is open is not closed by the server that is browsed being ready again.
 #[test]
 fn a_rescan_does_not_close_the_sign_in_page() {
-    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut state = common::boot_offline();
     state.config.servers = vec![local("a")];
     let a = ServerId("a".into());
     let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
@@ -255,18 +257,23 @@ fn every_connect_ends() {
         (vec![rescan("a"), ok("a")], "", Some("a")),
         (vec![rescan("a"), failed("a")], "", Some("a")),
         (vec![switch("b")], "b", Some("a")),
-        (vec![switch("b"), ok("b")], "", Some("a")),
+        (vec![switch("b"), ok("b")], "", Some("b")),
         (vec![switch("b"), failed("b")], "", Some("a")),
         (vec![rescan("b")], "b", Some("a")),
         (vec![rescan("b"), ok("b")], "", Some("a")),
         (vec![rescan("b"), failed("b")], "", Some("a")),
         // Two at once.
         (vec![rescan("a"), switch("b")], "ab", Some("a")),
-        (vec![rescan("a"), switch("b"), ok("b")], "a", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("b")], "a", Some("b")),
         (vec![rescan("a"), switch("b"), failed("b")], "a", Some("a")),
         (vec![rescan("a"), switch("b"), ok("a")], "b", Some("a")),
         (vec![rescan("a"), switch("b"), failed("a")], "b", Some("a")),
         (vec![switch("b"), rescan("a"), ok("a"), ok("b")], "", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("a"), ok("b")], "", Some("b")),
+        // The user went back to "a", or to the sign-in page, before "b" was there.
+        (vec![switch("b"), switch("a")], "b", Some("a")),
+        (vec![switch("b"), switch("a"), ok("b")], "", Some("a")),
+        (vec![switch("b"), Message::AddServer, ok("b")], "", Some("a")),
         // Another one is browsed meanwhile.
         (vec![rescan("a"), ok("b"), switch("b")], "a", Some("b")),
         (vec![rescan("a"), ok("b"), switch("b"), ok("a")], "", Some("b")),
@@ -274,7 +281,7 @@ fn every_connect_ends() {
     let mut wrong = Vec::new();
     for (messages, connecting, browsed) in rows {
         let what = format!("{messages:?}").replace("ServerId", "");
-        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        let mut state = common::boot_offline();
         state.config.servers = vec![local("a"), local("b")];
         let _ = state.update(ok("a"));
         for m in messages {
@@ -290,6 +297,40 @@ fn every_connect_ends() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// The app starts with "a" as its server and "b" in the background; nothing is open yet.
+#[test]
+fn a_server_clicked_during_startup_is_opened() {
+    let id = |s: &str| ServerId(s.into());
+    let ok = |s: &str| Message::Connected(ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |s: &str| Message::Connected(ServerId(s.into()), Err("no answer".into()));
+    let switch = |s: &str| Message::SwitchServer(ServerId(s.into()));
+    let rows = [
+        (vec![ok("a"), ok("b")], "a"),
+        (vec![switch("b"), ok("a"), ok("b")], "b"),
+        (vec![switch("b"), ok("b"), ok("a")], "b"),
+        (vec![switch("b"), failed("a"), ok("b")], "b"),
+        (vec![switch("b"), ok("a"), failed("b")], "a"),
+        // Back to "a", or to the sign-in page.
+        (vec![switch("b"), ok("a"), switch("a"), ok("b")], "a"),
+        (vec![switch("b"), switch("a"), ok("a"), ok("b")], "a"),
+        (vec![switch("b"), Message::AddServer, ok("a"), ok("b")], "a"),
+    ];
+    for (messages, browsed) in rows {
+        let what = format!("{messages:?}").replace("ServerId", "");
+        let mut state = common::boot_offline();
+        state.config.servers = vec![local("a"), local("b")];
+        state.config.active_server = Some(id("a"));
+        for start in ["a", "b"] {
+            let _ = state.update(Message::RescanServer(id(start), false));
+        }
+        for m in messages {
+            let _ = state.update(m);
+        }
+        assert_eq!(state.config.active_server, Some(id(browsed)), "{what}");
+        assert!(!state.connecting && !state.still_connecting(&id("a")) && !state.still_connecting(&id("b")));
+    }
+}
+
 /// A connect that was started before its server was edited or removed changes nothing any more.
 #[test]
 fn only_the_newest_connect_counts() {
@@ -298,7 +339,7 @@ fn only_the_newest_connect_counts() {
     let failed = |n: u64| Message::ConnectDone(n, ServerId("a".into()), Err("no answer".into()));
     let rescan = || Message::RescanServer(ServerId("a".into()), false);
     let start = |servers: &[&str]| {
-        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        let mut state = common::boot_offline();
         state.config.servers = servers.iter().map(|s| local(s)).collect();
         let _ = state.update(Message::Connected(ServerId("a".into()), Ok(SourceHandle(source("a")))));
         state
@@ -332,4 +373,19 @@ fn only_the_newest_connect_counts() {
     let _ = (state.update(done(1, "a")), state.update(done(2, "b")));
     assert_eq!(state.config.active_server, Some(ServerId("b".into())));
     assert!(!state.connecting && !state.sources.contains_key(&a));
+}
+
+/// A server that is still being connected in the background is waited for, not connected a second time.
+#[test]
+fn choosing_a_connecting_server_waits_for_it() {
+    let mut state = common::boot_offline();
+    state.config.servers = vec![local("a"), local("b")];
+    let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+    let _ = state.update(Message::Connected(a, Ok(SourceHandle(source("a")))));
+    let _ = state.update(Message::RescanServer(b.clone(), false));
+    let _ = (state.update(Message::SwitchServer(b.clone())), state.update(Message::SwitchServer(b.clone())));
+    assert!(state.connecting && state.still_connecting(&b));
+    let _ = state.update(Message::ConnectDone(1, b.clone(), Ok(SourceHandle(source("b")))));
+    assert_eq!(state.config.active_server, Some(b.clone()));
+    assert!(!state.connecting && !state.still_connecting(&b));
 }

@@ -7,7 +7,7 @@ use super::play_mode::PlayMode;
 use super::{Listen, Message};
 use crate::mcp::{self, Call, Reply};
 use iced::{Subscription, Task};
-use listen_core::model::{Album, Artist, Playlist, ServerId, Song};
+use listen_core::model::{Album, Artist, Playlist, ServerId, Song, SourceKind};
 use listen_core::queue::Repeat;
 use listen_source::{Capabilities, ItemKind, MusicSource};
 use serde_json::{Value, json};
@@ -460,6 +460,17 @@ impl Listen {
             .collect())
     }
 
+    /// Why there is no song to skip or seek in, if there is none.
+    fn mcp_has_songs(&self) -> Result<(), String> {
+        if self.radio_active() {
+            return Err("A radio station is playing.".into());
+        }
+        if self.queue.is_empty() {
+            return Err("The queue is empty.".into());
+        }
+        Ok(())
+    }
+
     fn now_playing_json(&self) -> Value {
         let current = self.queue.current().map(|i| i.song.clone());
         let server = current.as_ref().and_then(|s| self.config.servers.iter().find(|c| c.id == s.server_id));
@@ -567,10 +578,12 @@ impl Listen {
                 done(&reply, task, json!({ "playing": want.unwrap_or(!was) }))
             }
             "next" => {
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Next);
                 done(&reply, t, json!({ "ok": true }))
             }
             "previous" => {
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Previous);
                 done(&reply, t, json!({ "ok": true }))
             }
@@ -581,6 +594,7 @@ impl Listen {
                     .filter(|s| s.is_finite())
                     .ok_or("seconds is missing or not a finite number")?
                     .max(0.0);
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Seek(s as f32));
                 done(&reply, t, json!({ "position": s }))
             }
@@ -725,22 +739,34 @@ impl Listen {
             }
             "remove_from_queue" => {
                 let playing = self.queue.current().map(|i| i.uid);
-                let uids: Vec<u64> =
-                    arg_u64s(args, "uids").into_iter().filter(|u| Some(*u) != playing).collect();
-                for uid in &uids {
-                    self.queue.remove(*uid);
+                let before = self.queue.len();
+                for uid in arg_u64s(args, "uids").into_iter().filter(|u| Some(*u) != playing) {
+                    self.queue.remove(uid);
                 }
+                let removed = before - self.queue.len();
                 let t = self.refresh_next();
-                done(&reply, t, json!({ "removed": uids.len() }))
+                done(&reply, t, json!({ "removed": removed }))
             }
             "move_in_queue" => {
                 let uids = arg_u64s(args, "uids");
                 let at = args.get("position").and_then(Value::as_u64).ok_or("position is missing")? as usize;
-                self.queue.move_uids(&uids, at.min(self.queue.len()));
+                if uids.is_empty() {
+                    return Err("uids is empty".into());
+                }
+                if let Some(uid) = uids.iter().find(|u| !self.queue.iter().any(|i| i.uid == **u)) {
+                    return Err(format!("no queue entry {uid}"));
+                }
+                // `move_uids` counts the rows with the moved ones still in place.
+                let stay = |i: &usize| self.queue.item_at(*i).is_some_and(|it| !uids.contains(&it.uid));
+                let gap = (0..self.queue.len()).filter(stay).nth(at).unwrap_or(self.queue.len());
+                self.queue.move_uids(&uids, gap);
                 let t = self.refresh_next();
                 done(&reply, t, json!({ "ok": true }))
             }
             "shuffle_queue" => {
+                if self.queue.is_empty() {
+                    return Err("The queue is empty.".into());
+                }
                 self.queue.shuffle_all();
                 let t = self.refresh_next();
                 done(&reply, t, json!({ "ok": true }))
@@ -773,7 +799,17 @@ impl Listen {
                     return Err(format!("no server {}", id.0));
                 }
                 let t = msg(self, Message::SwitchServer(id.clone()));
-                done(&reply, t, json!({ "active": id.0 }))
+                let active = self.config.active_server.as_ref().filter(|_| self.source.is_some());
+                let mut answer = json!({ "active": active.map(|a| &a.0) });
+                if active != Some(&id) {
+                    if !self.still_connecting(&id) {
+                        // It needs a new sign-in: the app asks for it.
+                        reply.err(format!("Server {} is not connected.", id.0));
+                        return Ok(Some(t));
+                    }
+                    answer["connecting"] = json!(id.0);
+                }
+                done(&reply, t, answer)
             }
             "search" => {
                 let query = arg_str(args, "query").ok_or("query is missing")?.to_string();
@@ -982,7 +1018,7 @@ impl Listen {
                     return Err("This server can't add to playlists.".into());
                 }
                 let refs = arg_refs(args, "refs");
-                let targets = self.targets(&refs)?;
+                let targets = refs.iter().map(|r| self.target(r)).collect::<Result<Vec<_>, _>>()?;
                 // A playlist holds songs of its own server only (the menu offers no others).
                 let foreign = |t: &MenuTarget| match t {
                     MenuTarget::Songs { songs, .. } => songs.iter().any(|s| s.server_id != p.server_id),
@@ -991,34 +1027,37 @@ impl Listen {
                 if targets.iter().any(foreign) {
                     return Err("items from another server can't go into this playlist".into());
                 }
-                let (mut ids, mut others) = (Vec::new(), Vec::new());
-                for t in targets {
-                    match t {
-                        MenuTarget::Songs { songs, .. } => ids.extend(songs.into_iter().map(|s| s.id)),
-                        t => others.push(t),
-                    }
-                }
-                // Albums and artists: their songs are fetched and added like the menu does.
-                let follow: Vec<_> = others
-                    .into_iter()
-                    .map(|t| self.apply_to_target(MenuAction::AddToPlaylist(p.id.clone(), p.name.clone()), t))
-                    .collect();
+                // Albums and artists: their songs are fetched first, and all are added at once.
                 let id = p.id.clone();
-                let n = ids.len();
+                let action = MenuAction::AddToPlaylist(id.clone(), p.name.clone());
+                let parts = targets.into_iter().map(|t| self.target_songs(&action, t)).collect();
+                let songs = super::menu::TargetSongs::concat(parts);
+                let skip = self.config.settings.lists.skip_duplicates && p.source != SourceKind::YouTubeMusic;
                 let turn = self.playlist_turn(&id);
                 let shown = self.show_playlist_again(&p);
                 let add = Task::perform(
                     async move {
-                        if ids.is_empty() {
-                            return Ok(());
-                        }
+                        let songs = match songs {
+                            super::menu::TargetSongs::Ready(songs) => songs,
+                            super::menu::TargetSongs::Fetch(fetch) => fetch.await?,
+                        };
+                        let mut ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();
+                        let asked = ids.len();
                         let _turn = turn.lock().await;
-                        source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())
+                        if skip {
+                            let have = source.playlist_songs(&id).await.map_err(|e| e.to_string())?;
+                            let have: Vec<String> = have.into_iter().map(|s| s.id).collect();
+                            ids = super::playlists::picker::new_songs(&ids, &have);
+                        }
+                        if !ids.is_empty() {
+                            source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())?;
+                        }
+                        Ok(json!({ "added_songs": ids.len(), "skipped": asked - ids.len() }))
                     },
-                    move |r| answer(reply.clone(), vec![], r.map(|()| json!({ "added_songs": n })), true),
+                    move |r| answer(reply.clone(), vec![], r, true),
                 )
                 .chain(shown);
-                Ok(Some(Task::batch(follow.into_iter().chain([add]))))
+                Ok(Some(add))
             }
             "remove_from_playlist" | "rename_playlist" | "delete_playlist" => {
                 let Item::Playlist(p) = self.item(arg_str(args, "playlist").ok_or("playlist is missing")?)?
@@ -1038,12 +1077,20 @@ impl Listen {
                         if !caps.contains(Capabilities::PLAYLIST_REMOVE) {
                             return Err("This server can't remove songs from playlists.".into());
                         }
-                        let positions: Vec<usize> =
+                        let mut positions: Vec<usize> =
                             arg_u64s(args, "positions").into_iter().map(|p| p as usize).collect();
+                        positions.sort_unstable();
+                        positions.dedup();
                         let turn = self.playlist_turn(&id);
                         shown = self.show_playlist_again(&p);
                         Task::future(async move {
+                            let Some(&last) = positions.last() else { return Ok(json!({ "removed": 0 })) };
                             let _turn = turn.lock().await;
+                            // Not every server says so itself.
+                            let n = source.playlist_songs(&id).await.map_err(|e| e.to_string())?.len();
+                            if last >= n {
+                                return Err(format!("no entry {last}: the playlist has {n} songs"));
+                            }
                             source.remove_from_playlist(&id, &positions).await.map_err(|e| e.to_string())?;
                             Ok(json!({ "removed": positions.len() }))
                         })
@@ -1051,6 +1098,9 @@ impl Listen {
                     "rename_playlist" => {
                         if !caps.contains(Capabilities::PLAYLIST_RENAME) {
                             return Err("This server can't rename playlists.".into());
+                        }
+                        if !self.playlist_is_mine(&p) {
+                            return Err("This playlist can't be renamed.".into());
                         }
                         let name = arg_str(args, "name").ok_or("name is missing")?.trim().to_string();
                         if name.is_empty() {
@@ -1258,7 +1308,7 @@ impl Listen {
             "set_settings" => {
                 let partial =
                     args.get("settings").filter(|v| v.is_object()).ok_or("settings must be an object")?;
-                let report = listen_core::settings::import_json(&self.config.settings, &partial.to_string())?;
+                let report = self.read_settings(&partial.to_string())?;
                 let volume = report.settings.playback.volume;
                 let mut tasks = self.replace_settings(report.settings);
                 if partial.pointer("/playback/volume").is_some() {
@@ -1301,5 +1351,152 @@ mod tests {
         assert!(split_ref("nonsense").is_none());
         assert_eq!(new_token().len(), 32);
         assert_ne!(new_token(), new_token());
+    }
+
+    use crate::app::test_server::{ID, connected, playlist, run, song};
+    use listen_core::model::Album;
+    use std::sync::atomic::Ordering;
+
+    /// Calls a tool and waits for its answer and what follows from it.
+    fn call(s: &mut Listen, tool: &str, args: Value) -> Result<Value, String> {
+        let (reply, mut answer) = Reply::new();
+        let task = s.update(Message::Mcp(McpMsg::Call(Call { tool: tool.into(), args, reply })));
+        run(s, task);
+        answer.try_recv().expect("answered")
+    }
+
+    fn album(songs: &[&str]) -> Album {
+        let mut album = crate::demo::albums().remove(0);
+        album.id = "al".into();
+        album.server_id = ServerId(ID.into());
+        album.songs = songs.iter().map(|id| song(id)).collect();
+        album
+    }
+
+    /// The refs of these items, as if a tool had returned them.
+    fn known(s: &mut Listen, items: Vec<Item>) -> Vec<String> {
+        let refs = items.iter().map(Item::reference).collect();
+        s.remember(items);
+        refs
+    }
+
+    #[test]
+    fn an_album_put_into_a_playlist_is_counted_and_a_failure_is_told() {
+        let (mut s, server) = connected(&["a"]);
+        let into = known(&mut s, vec![Item::Playlist(playlist("p"))]).remove(0);
+        let five = album(&["1", "2", "3", "4", "5"]);
+        let refs = known(&mut s, vec![Item::Song(song("x")), Item::Album(five), Item::Song(song("y"))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
+        assert_eq!((&r["added_songs"], &r["skipped"]), (&json!(7), &json!(0)));
+        assert_eq!(server.ids("p"), ["a", "x", "1", "2", "3", "4", "5", "y"], "in the order of the refs");
+
+        // The songs of the second one can't be read: nothing is added, and the answer says so.
+        let mut unread = album(&[]);
+        unread.id = "gone".into();
+        let refs = known(&mut s, vec![Item::Song(song("z")), Item::Album(unread)]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(server.ids("p").len(), 8);
+
+        // Songs the playlist has already, with "Skip duplicates" on.
+        s.config.settings.lists.skip_duplicates = true;
+        let refs = known(&mut s, vec![Item::Album(album(&["1", "2", "new"]))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
+        assert_eq!((&r["added_songs"], &r["skipped"]), (&json!(1), &json!(2)));
+        server.refuses.store(true, Ordering::SeqCst);
+        let refs = known(&mut s, vec![Item::Album(album(&["8"]))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    #[test]
+    fn a_queue_tool_that_did_nothing_does_not_say_ok() {
+        let (mut s, _) = connected(&[]);
+        for tool in ["next", "previous", "seek", "shuffle_queue"] {
+            let r = call(&mut s, tool, json!({ "seconds": 5 }));
+            assert_eq!(r, Err("The queue is empty.".into()), "{tool}");
+        }
+        s.queue.set(["a", "b", "c", "d"].map(song).to_vec(), 0);
+        let uids: Vec<u64> = s.queue.iter().map(|i| i.uid).collect();
+        let titles = |s: &Listen| s.queue.iter().map(|i| i.song.id.clone()).collect::<Vec<_>>();
+        let r = call(&mut s, "move_in_queue", json!({ "uids": [uids[1], 999], "position": 3 }));
+        assert_eq!(r, Err("no queue entry 999".into()));
+        assert_eq!(titles(&s), ["a", "b", "c", "d"]);
+        // Unknown ones, the same one twice, and the playing one.
+        let args = json!({ "uids": [uids[3], 999, uids[3], uids[0]] });
+        assert_eq!(call(&mut s, "remove_from_queue", args).unwrap()["removed"], 1);
+        assert_eq!(titles(&s), ["a", "b", "c"]);
+        assert!(call(&mut s, "shuffle_queue", json!({})).is_ok());
+    }
+
+    #[test]
+    fn songs_removed_from_a_playlist_are_counted() {
+        let (mut s, server) = connected(&["a", "b", "c"]);
+        let from = known(&mut s, vec![Item::Playlist(playlist("p"))]).remove(0);
+        let mut remove =
+            |at: &[i64]| call(&mut s, "remove_from_playlist", json!({ "playlist": from, "positions": at }));
+        assert_eq!(remove(&[1, 1]).unwrap()["removed"], 1);
+        assert_eq!(server.ids("p"), ["a", "c"]);
+        let e = remove(&[0, 2]).unwrap_err();
+        assert!(e.contains("no entry 2"), "{e}");
+        assert_eq!(server.ids("p"), ["a", "c"], "nothing is removed");
+        assert_eq!(remove(&[]).unwrap()["removed"], 0);
+    }
+
+    #[test]
+    fn moved_entries_start_at_the_position() {
+        let (mut s, _) = connected(&[]);
+        s.queue.set(["a", "b", "c", "d"].map(song).to_vec(), 0);
+        let uids: Vec<u64> = s.queue.iter().map(|i| i.uid).collect();
+        for (moved, position, order) in [
+            (vec![uids[1]], 2, ["a", "c", "b", "d"]),
+            (vec![uids[1]], 1, ["a", "b", "c", "d"]),
+            (vec![uids[1], uids[2]], 2, ["a", "d", "b", "c"]),
+            (vec![uids[1], uids[2]], 9, ["a", "d", "b", "c"]),
+            (vec![uids[1]], 1, ["a", "b", "d", "c"]),
+        ] {
+            call(&mut s, "move_in_queue", json!({ "uids": moved, "position": position })).unwrap();
+            let now: Vec<_> = s.queue.iter().map(|i| i.song.id.clone()).collect();
+            assert_eq!(now, order, "{moved:?} to {position}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_is_still_connecting_is_not_called_active() {
+        use crate::app::SourceHandle;
+        let (mut s, server) = connected(&[]);
+        let mut other = s.config.servers[0].clone();
+        (other.id, other.kind) = (ServerId("other".into()), listen_core::model::SourceKind::Local);
+        s.config.servers.push(other);
+        // Its folder is never read here: the task is dropped.
+        let switch = |s: &mut Listen, id: &str| {
+            let (reply, mut answer) = Reply::new();
+            let args = json!({ "server": id });
+            let task =
+                s.update(Message::Mcp(McpMsg::Call(Call { tool: "switch_server".into(), args, reply })));
+            drop(task);
+            answer.try_recv().expect("answered").unwrap()
+        };
+        assert_eq!(switch(&mut s, "other"), json!({ "active": ID, "connecting": "other" }));
+        assert_eq!(switch(&mut s, ID), json!({ "active": ID }));
+        let _ = s.update(Message::Connected(ServerId("other".into()), Ok(SourceHandle(server.clone()))));
+        assert_eq!(switch(&mut s, "other"), json!({ "active": "other" }));
+    }
+
+    #[test]
+    fn a_playlist_of_someone_else_is_not_renamed() {
+        let (mut s, server) = connected(&["a"]);
+        let mut theirs = playlist("p");
+        (theirs.editable, theirs.owner) = (false, Some("someone".into()));
+        let mut mine = playlist("p");
+        mine.owner = Some("me".into());
+        let r = known(&mut s, vec![Item::Playlist(theirs)]).remove(0);
+        let e = call(&mut s, "rename_playlist", json!({ "playlist": r, "name": "New" })).unwrap_err();
+        assert_eq!(e, "This playlist can't be renamed.");
+        assert!(server.told.lock().unwrap().is_empty());
+        let r = known(&mut s, vec![Item::Playlist(mine)]).remove(0);
+        // It gets as far as the server (which can't do it here).
+        let e = call(&mut s, "rename_playlist", json!({ "playlist": r, "name": "New" })).unwrap_err();
+        assert_ne!(e, "This playlist can't be renamed.");
     }
 }

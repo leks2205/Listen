@@ -488,6 +488,18 @@ mod tests {
         assert_eq!(s.history.entries.len(), 1);
     }
 
+    /// The remote control can ask for an entry that is gone by now.
+    #[test]
+    fn playing_a_queue_entry_that_is_gone_changes_nothing() {
+        let mut s = playing_at(5);
+        let (current, position) = (s.queue.current().unwrap().uid, s.playback.position);
+        assert!(position > std::time::Duration::ZERO);
+        let _ = s.update(Message::PlayQueueItem(u64::MAX));
+        assert!(s.history.entries.is_empty(), "{:?}", s.history.entries);
+        assert_eq!(s.queue.current().unwrap().uid, current);
+        assert_eq!(s.playback.position, position);
+    }
+
     #[test]
     fn a_song_that_ended_on_its_own_is_no_skip_later() {
         use crate::playback::PlayerMsg;

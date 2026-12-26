@@ -138,14 +138,21 @@ pub struct ImportReport {
 }
 
 /// Merges `incoming` into `root` at `path` key by key: objects are walked into (so a partial section keeps
-/// its other keys), anything else replaces the value there if the settings still load with it. A value
-/// that doesn't fit is reported as `path: reason` and skipped; a key the settings don't know is ignored.
-fn apply(root: &mut Value, path: &mut Vec<String>, incoming: &Value, report: &mut (usize, Vec<String>)) {
+/// its other keys), anything else replaces the value there if the settings still load with it and the
+/// limits allow it (`limits.rs`; `themes` are the user's own). A value that doesn't fit and a key the
+/// settings don't know are reported as `path: reason` and skipped.
+fn apply(
+    root: &mut Value,
+    path: &mut Vec<String>,
+    incoming: &Value,
+    themes: &[String],
+    report: &mut (usize, Vec<String>),
+) {
     let current = path.iter().try_fold(&*root, |c, k| c.get(k.as_str()));
     if let (Some(Value::Object(_)), Value::Object(inc)) = (current, incoming) {
         for (k, v) in inc {
             path.push(k.clone());
-            apply(root, path, v, report);
+            apply(root, path, v, themes, report);
             path.pop();
         }
         return;
@@ -169,9 +176,20 @@ fn apply(root: &mut Value, path: &mut Vec<String>, incoming: &Value, report: &mu
         Ok(settings) => {
             // Re-serialise so an unknown key (dropped by serde) doesn't linger or count.
             let Ok(loaded) = serde_json::to_value(&settings) else { return };
-            if path.iter().try_fold(&loaded, |c, k| c.get(k.as_str())).is_some() {
-                *root = loaded;
-                report.0 += 1;
+            let Some(value) = path.iter().try_fold(&loaded, |c, k| c.get(k.as_str())) else {
+                report.1.push(format!("{}: unknown setting", path.join(".")));
+                return;
+            };
+            // Both as written and as read: a number too large for its type is read as none, a list may stand
+            // for an object.
+            let refused =
+                limits::refusal(path, incoming, themes).or_else(|| limits::refusal(path, value, themes));
+            match refused {
+                Some(issue) => report.1.push(issue),
+                None => {
+                    *root = loaded;
+                    report.0 += 1;
+                }
             }
         }
         Err(e) => report.1.push(format!("{}: {e}", path.join("."))),
@@ -180,6 +198,15 @@ fn apply(root: &mut Value, path: &mut Vec<String>, incoming: &Value, report: &mu
 
 /// Imports a settings export onto `base` key by key; values that don't fit are reported and skipped.
 pub fn import_json(base: &Settings, json: &str) -> Result<ImportReport, String> {
+    import_json_with_themes(base, json, &[])
+}
+
+/// [`import_json`] where `themes` (ids) can be chosen besides the built-in ones.
+pub fn import_json_with_themes(
+    base: &Settings,
+    json: &str,
+    themes: &[String],
+) -> Result<ImportReport, String> {
     let file: Value = serde_json::from_str(json).map_err(|e| format!("not valid JSON: {e}"))?;
     let Value::Object(top) = &file else { return Err("not a settings file".into()) };
     let incoming = match top.get("settings") {
@@ -205,7 +232,7 @@ pub fn import_json(base: &Settings, json: &str) -> Result<ImportReport, String> 
         }
         let mut v = v.clone();
         strip_secrets(&mut v, shape.get(k));
-        apply(&mut root, &mut vec![k.clone()], &v, &mut report);
+        apply(&mut root, &mut vec![k.clone()], &v, themes, &mut report);
     }
     let mut settings: Settings = serde_json::from_value(root).map_err(|e| e.to_string())?;
     settings.sidebar.add_missing_items();
@@ -314,10 +341,66 @@ mod tests {
         assert_eq!(r.settings.playback.volume, 56, "bad value keeps the old one");
         assert!(!r.settings.playback.headphone_eq);
         assert_eq!(r.settings.lyrics.font_size, 31.0);
-        assert_eq!(r.issues.len(), 1, "{:?}", r.issues);
-        assert!(r.issues[0].starts_with("playback.volume"), "{:?}", r.issues);
-        assert_eq!(r.applied, 2, "the unknown key is ignored, not counted");
+        assert_eq!(r.issues.len(), 2, "{:?}", r.issues);
+        assert!(r.issues.iter().any(|i| i.starts_with("playback.volume")), "{:?}", r.issues);
+        assert!(r.issues.contains(&"playback.no_such_key: unknown setting".to_string()), "{:?}", r.issues);
+        assert_eq!(r.applied, 2, "the unknown key is not counted");
         assert_eq!(r.settings.playback.headphone_profiles, base.playback.headphone_profiles);
+    }
+
+    /// Each of these is refused by name, and nothing is changed.
+    #[test]
+    fn values_out_of_range_and_unknown_choices_are_refused() {
+        let base = Settings::default();
+        let refused = [
+            (r#"{"playback":{"gapless":"maybe"}}"#, r#"playback.gapless: "maybe" ("weak", "yes", "no")"#),
+            (r#"{"playback":{"track_fade_secs":-5}}"#, "playback.track_fade_secs: -5 (0 – 10)"),
+            (r#"{"playback":{"track_fade_secs":1e300}}"#, "playback.track_fade_secs: "),
+            (r#"{"playback":{"volume":200}}"#, "playback.volume: 200 (0 – 100)"),
+            (r#"{"playback":{"equalizer":[{"freq":31.5,"gain":40}]}}"#, "playback.equalizer.0.gain: 40"),
+            (
+                r#"{"playback":{"compressor":{"params":[-24,99,20,250,6,3]}}}"#,
+                "playback.compressor.params.ratio",
+            ),
+            (
+                r#"{"playback":{"custom_eq_presets":{"x":[{"freq":100,"gain":99}]}}}"#,
+                "playback.custom_eq_presets",
+            ),
+            (r#"{"appearance":{"zoom":9999}}"#, "appearance.zoom: 9999 (50 – 300)"),
+            (r#"{"appearance":{"theme":"nope"}}"#, r#"appearance.theme: "nope" ("#),
+            (r#"{"appearance":{"language":"xx"}}"#, "appearance.language: "),
+            (r#"{"player_bar":{"volume_width":60000}}"#, "player_bar.volume_width: 60000 (25 – 300)"),
+            (r#"{"sidebar":{"width":1e9}}"#, "sidebar.width: "),
+            (r#"{"ai_dj":{"set_max":99}}"#, "ai_dj.set_max: 99 (2 – 8)"),
+            (r#"{"ai_dj":{"persona":"nobody"}}"#, "ai_dj.persona: "),
+            (r#"{"mixing":{"long_blend_bars":9}}"#, "mixing.long_blend_bars: 9 (8, 16)"),
+            (r#"{"home":{"sections":["random","nope"]}}"#, r#"home.sections.1: "nope" ("#),
+            (r#"{"integrations":{"remote":{"bind":"abc"}}}"#, "integrations.remote.bind: "),
+            (r#"{"integrations":{"mcp":{"port":0}}}"#, "integrations.mcp.port: 0 (1024 – 65535)"),
+            (r#"{"playback":{"volum":5}}"#, "playback.volum: unknown setting"),
+            (r#"{"lyrics":{"sources":["nobody"]}}"#, "lyrics.sources.0: "),
+        ];
+        for (json, issue) in refused {
+            let r = import_json(&base, json).unwrap();
+            assert!(r.settings == base, "{json} changed something");
+            assert_eq!(r.applied, 0, "{json}");
+            assert!(matches!(&r.issues[..], [i] if i.starts_with(issue)), "{json}: {:?}", r.issues);
+        }
+        // The user's own themes are known to the app only.
+        let r =
+            import_json_with_themes(&base, r#"{"appearance":{"theme":"mine"}}"#, &["mine".into()]).unwrap();
+        assert_eq!((r.settings.appearance.theme.as_str(), r.issues.len()), ("mine", 0));
+        // A value that is already set was not chosen here.
+        let mut old = base.clone();
+        old.mixing.long_blend_bars = 32;
+        assert_eq!(import_json(&old, &export_json(&old, "1")).unwrap().settings, old);
+    }
+
+    #[test]
+    fn an_old_config_still_moves_to_another_computer() {
+        let old: Settings = toml::from_str(include_str!("golden_v0_23.toml")).unwrap();
+        let r = import_json(&Settings::default(), &export_json(&old, "0.23.0")).unwrap();
+        assert!(r.issues.is_empty(), "{:?}", r.issues);
     }
 
     #[test]

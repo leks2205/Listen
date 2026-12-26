@@ -4216,6 +4216,10 @@ impl Listen {
                 self.save_config();
             }
             Message::PlayQueueItem(uid) => {
+                // The entry a remote control or a row asked for can be gone by now.
+                if !self.queue.iter().any(|i| i.uid == uid) {
+                    return Task::none();
+                }
                 self.note_skip();
                 self.queue.jump_to(uid);
                 return self.start_current();
@@ -4384,7 +4388,10 @@ impl Listen {
             }
             Message::Connected(id, Ok(handle)) => {
                 self.connects.remove(&id);
+                // The user chose it and still waits for it.
+                let chosen = self.connecting_to.as_ref() == Some(&id) && !self.adding_server;
                 self.connect_ended(&id);
+                let waited_for = self.connecting_to.clone().filter(|_| !self.adding_server);
                 // What is kept of its library was read before.
                 self.lists.forget_albums(&id);
                 self.list_queries.parked_library_anew(&id);
@@ -4406,18 +4413,24 @@ impl Listen {
                 {
                     self.offline_refresh();
                 }
-                // Only the configured server is browsed. A background connection that answers
+                // Only the chosen or configured server is browsed. A background connection that answers
                 // first (Navidrome is usually ready before YouTube Music) must never take over:
                 // it used to be activated because nothing was connected yet, and that also saved
                 // it as the active server, so the intended one was only ever connected in the
                 // background and its Home page stayed empty until the user switched by hand.
-                let browse = match self.config.active_server.as_ref() {
-                    Some(active) => active == &id,
-                    // No server chosen yet (a fresh profile): the first answer is browsed.
-                    None => self.source.is_none(),
-                };
+                let browse = chosen
+                    || match self.config.active_server.as_ref() {
+                        Some(active) => active == &id,
+                        // No server chosen yet (a fresh profile): the first answer is browsed.
+                        None => self.source.is_none(),
+                    };
                 let task = if browse {
-                    self.on_connected(id.clone(), handle.0)
+                    let opened = self.on_connected(id.clone(), handle.0);
+                    // The user clicked another one that is not there yet (Listen has just started).
+                    if let Some(id) = waited_for {
+                        self.connect_begins(&id);
+                    }
+                    opened
                 } else {
                     // A background connection: available for switching and playback.
                     self.sources.insert(id.clone(), handle.0);
@@ -4471,10 +4484,15 @@ impl Listen {
             Message::SwitchServer(id) => {
                 self.adding_server = false;
                 if self.config.active_server.as_ref() == Some(&id) && self.source.is_some() {
+                    self.connecting_goes_behind();
                     return self.navigate(Route::Home);
                 }
                 if let Some(source) = self.sources.get(&id).cloned() {
                     return self.activate(id, source);
+                }
+                if self.still_connecting(&id) {
+                    self.connect_begins(&id);
+                    return Task::none();
                 }
                 return self.connect_server(id);
             }

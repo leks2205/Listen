@@ -640,6 +640,12 @@ impl Listen {
         if self.demo || self.ephemeral { std::env::temp_dir() } else { downloads_dir() }
     }
 
+    /// The settings with those in `json` (a settings export or a part of one) in their place.
+    pub(super) fn read_settings(&self, json: &str) -> Result<ImportReport, String> {
+        let themes: Vec<String> = self.appearance.loaded.themes.iter().map(|t| t.id.clone()).collect();
+        listen_core::settings::import_json_with_themes(&self.config.settings, json, &themes)
+    }
+
     fn import_ask(&mut self) -> Task<Message> {
         let path = super::shellexpand_home(self.adv.import_path.trim());
         let text = match std::fs::read_to_string(&path) {
@@ -652,7 +658,7 @@ impl Listen {
                 return Task::none();
             }
         };
-        match listen_core::settings::import_json(&self.config.settings, &text) {
+        match self.read_settings(&text) {
             Err(e) => self.toast_error(crate::i18n::trf("Cannot import: {}", &[&import_error(&e)])),
             Ok(report) => {
                 use crate::i18n::trf;
@@ -708,7 +714,8 @@ fn import_issue(line: &str) -> String {
     if let Some(k) = line.strip_suffix(": unknown setting") {
         return trf("{}: unknown setting", &[&k]);
     }
-    line.to_string()
+    // The choices can be many (the themes): the dialog has room for the first ones.
+    crate::ui::ellipsize(line, 120)
 }
 
 /// Why an import was refused (`core` builds the reason in English).
@@ -860,6 +867,68 @@ enabled = true
         }
         assert!(all.contains("x=1") && all.contains("Listen 1.0"));
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn an_import_line_stays_short() {
+        let line = format!("appearance.theme: {:?} ({})", "nope", "\"defaultDark\", ".repeat(40));
+        let shown = import_issue(&line);
+        assert!(shown.starts_with("appearance.theme: \"nope\" (\"defaultDark\"") && shown.ends_with('…'));
+        assert!(shown.chars().count() <= 120, "{shown}");
+        assert_eq!(import_issue("appearance.zoom: 9999 (50 – 300)"), "appearance.zoom: 9999 (50 – 300)");
+    }
+
+    /// The settings' own list of choices (what an import takes) is what the app offers.
+    #[test]
+    fn an_import_takes_every_choice_the_app_offers() {
+        use crate::app::list_query::sort_key;
+        use listen_source::sorting;
+        let same = |setting: &str, offered: Vec<String>| {
+            let mut choices = listen_core::settings::setting_choices(setting);
+            choices.sort_unstable();
+            let mut offered = offered;
+            offered.sort_unstable();
+            offered.dedup();
+            assert_eq!(choices, offered, "{setting}");
+        };
+        let names = |v: &[&str]| v.iter().map(ToString::to_string).collect::<Vec<String>>();
+        let languages: Vec<&str> =
+            std::iter::once("").chain(crate::i18n::LANGUAGES.iter().map(|(c, _)| *c)).collect();
+        same("appearance.language", names(&languages));
+        same("ai_dj.language", names(&languages));
+        same("ai_dj.persona", listen_dj::PERSONAS.iter().map(|p| p.id.to_string()).collect());
+        same("ai_dj.tts_model", names(&listen_dj::TTS_MODELS));
+        same("home.sections.0", crate::app::home::Section::ALL.map(|s| s.key().to_string()).to_vec());
+        use listen_lyrics::providers::Source;
+        same("lyrics.sources.0", Source::ALL.map(|s| s.name().to_string()).to_vec());
+        let kinds = listen_source::nsp::fields::Kind::NAMES;
+        same("query_builder.tags.0.kind", kinds.map(|(name, _)| name.to_string()).to_vec());
+        for (code, _) in listen_lyrics::translate::LANGUAGES {
+            let json = serde_json::json!({ "lyrics": { "translation_target_language": code } }).to_string();
+            let r = listen_core::settings::import_json(&Default::default(), &json).unwrap();
+            assert_eq!((r.issues, r.settings.lyrics.translation_target_language), (vec![], code.to_string()));
+        }
+        let mut providers = names(&["", listen_lyrics::gemini::PROVIDER]);
+        providers.extend(names(&listen_lyrics::translate::PROVIDERS));
+        same("lyrics.translation_api_provider", providers);
+        let albums = [
+            sorting::NAVIDROME_ALBUMS,
+            sorting::JELLYFIN_ALBUMS,
+            sorting::SUBSONIC_ALBUMS,
+            sorting::LIBRARY_ALBUMS,
+            sorting::LOCAL_ALBUMS,
+        ];
+        let songs = [
+            sorting::NAVIDROME_SONGS,
+            sorting::JELLYFIN_SONGS,
+            sorting::SUBSONIC_SONGS,
+            sorting::LIBRARY_SONGS,
+            sorting::LOCAL_SONGS,
+        ];
+        let mut sorts: Vec<String> = albums.iter().flat_map(|l| l.iter().map(|o| sort_key(o.sort))).collect();
+        sorts.extend(songs.iter().flat_map(|l| l.iter().map(|o| sort_key(o.sort))));
+        sorts.push(String::new());
+        same("lists.collections.0.sort", sorts);
     }
 
     #[test]
