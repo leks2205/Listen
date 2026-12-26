@@ -202,7 +202,7 @@ pub struct ListView<'a, T> {
     loading: bool,
     done: bool,
     header: bool,
-    extra: Option<Element<'a, Message>>,
+    extra: Vec<Element<'a, Message>>,
     empty: Option<String>,
     extras: Extras<'a>,
 }
@@ -218,7 +218,7 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
             loading: false,
             done: true,
             header: true,
-            extra: None,
+            extra: Vec::new(),
             empty: None,
             extras: Extras::default(),
         }
@@ -271,9 +271,16 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         self
     }
 
-    /// A widget in the header row, left of the display toggle.
+    /// A widget in the header row, left of the display toggle. Add several one by one: in a narrow window they
+    /// break into rows below the title.
     pub fn extra(mut self, element: impl Into<Element<'a, Message>>) -> Self {
-        self.extra = Some(element.into());
+        self.extra.push(element.into());
+        self
+    }
+
+    /// Several widgets for [`ListView::extra`].
+    pub fn extras(mut self, elements: Vec<Element<'a, Message>>) -> Self {
+        self.extra.extend(elements);
         self
     }
 
@@ -294,18 +301,17 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
 
         let mut main = Column::new();
         if self.header {
+            let title = label_w(self.title.unwrap_or_default(), 36.0, t.foreground, Weight::Bold);
             let mut bar = Row::new().align_y(Alignment::Center).spacing(metrics::space_md());
-            if let Some(title) = &self.title {
-                bar = bar.push(label_w(title.clone(), 36.0, t.foreground, Weight::Bold));
-            }
-            bar = bar.push(space::horizontal());
             if let Some(sub) = &self.subtitle {
                 bar = bar.push(label(sub.clone(), metrics::font_md(), t.muted));
             }
-            if let Some(extra) = self.extra {
-                bar = bar.push(extra);
-            }
-            bar = bar.push(header::toolbar(state, &id, &config));
+            bar = bar.extend(self.extra).push(header::toolbar(state, &id, &config));
+            let bar = crate::ui::spread::spread(
+                title,
+                bar.wrap().vertical_spacing(metrics::space_sm()),
+                metrics::space_md(),
+            );
             main = main.push(container(bar).padding(Padding {
                 top: 24.0,
                 right: metrics::PAGE_PADDING_X,

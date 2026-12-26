@@ -52,6 +52,7 @@ pub mod sleep_popover;
 pub mod smart_playlist;
 pub mod song_links;
 pub mod songs;
+pub mod spread;
 pub mod tip;
 pub mod title_bar;
 pub mod unheard;

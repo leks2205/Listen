@@ -95,7 +95,8 @@ pub fn genres(state: &Listen) -> Element<'_, Message> {
         ),
     ]
     .spacing(metrics::space_sm())
-    .align_y(Alignment::Center);
+    .align_y(Alignment::Center)
+    .wrap();
     ListView::new(state, ListId::Genres, &x.genres_view)
         .title("Genres")
         .subtitle(plural(x.genres_view.len(), "genre"))
@@ -173,6 +174,11 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
 
 const TREE_W: f32 = 260.0;
 
+/// The width of the folder beside the tree, inside the page's padding.
+fn folder_width(state: &Listen) -> f32 {
+    state.page_width() - TREE_W - 1.0 - 2.0 * metrics::PAGE_PADDING_X
+}
+
 fn tree_rows<'a>(
     state: &'a Listen,
     out: &mut Vec<Element<'a, Message>>,
@@ -205,7 +211,8 @@ fn tree_rows<'a>(
             )
         };
         let name = button(super::data_label(
-            ellipsize(&e.name, 28usize.saturating_sub(depth * 2).max(10)),
+            // Indent, chevron, paddings and the scrollbar.
+            super::ellipsize_px(&e.name, TREE_W - depth as f32 * 14.0 - 62.0, metrics::font_md()),
             metrics::font_md(),
             t.foreground,
         ))
@@ -284,7 +291,7 @@ fn crumbs<'a>(state: &'a Listen, current: &str) -> Element<'a, Message> {
             None => out.push(label("…", metrics::font_sm(), t.muted)),
         };
     }
-    container(out)
+    container(out.wrap())
         .padding(Padding {
             top: 16.0,
             right: metrics::PAGE_PADDING_X,
@@ -312,7 +319,8 @@ fn subfolders<'a>(state: &'a Listen, folder: &'a listen_core::model::Folder) -> 
                     row![
                         icon(Icon::RiFolder3Line, metrics::font_lg(), t.muted),
                         super::data_label_w(
-                            ellipsize(&entry.name, 80),
+                            // The folder icon, the play button, paddings and the scrollbar.
+                            super::ellipsize_px(&entry.name, folder_width(state) - 100.0, metrics::font_md()),
                             metrics::font_md(),
                             t.foreground,
                             Weight::Medium
@@ -333,10 +341,13 @@ fn subfolders<'a>(state: &'a Listen, folder: &'a listen_core::model::Folder) -> 
         ));
     }
     Some(
-        container(scrollable(col).style(style::scrollbar(t)))
-            .max_height(6.0 * metrics::ROW_HEIGHT_COMPACT)
-            .padding(Padding::from([0.0, metrics::PAGE_PADDING_X]))
-            .into(),
+        // The play buttons stay clear of the scrollbar.
+        container(
+            scrollable(col.padding(Padding { right: 12.0, ..Padding::ZERO })).style(style::scrollbar(t)),
+        )
+        .max_height(6.0 * metrics::ROW_HEIGHT_COMPACT)
+        .padding(Padding::from([0.0, metrics::PAGE_PADDING_X]))
+        .into(),
     )
 }
 
@@ -356,30 +367,28 @@ pub fn folder(state: &Listen) -> Element<'_, Message> {
                     .style(style::default_button(t))
                     .on_press(msg)
             };
-            let extra = row![
-                button(
-                    row![
-                        icon(Icon::LuPlay, metrics::font_md(), t.foreground),
-                        label(state.play_behavior().button_label(), metrics::font_md(), t.foreground)
-                    ]
-                    .spacing(metrics::space_sm())
-                    .align_y(Alignment::Center)
-                )
-                .padding(Padding::from([6.0, 14.0]))
-                .style(style::primary_button(t))
-                .on_press(Message::Extra(ExtraMsg::FolderPlay(id.clone(), state.play_behavior()))),
-                button_for("Play next", Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Next))),
-                button_for("Play last", Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Last))),
-                button_for("Shuffle", Message::Extra(ExtraMsg::FolderShuffle(id.clone()))),
-                button_for("Refresh", Message::Extra(ExtraMsg::FolderRefresh)),
-            ]
-            .spacing(metrics::space_sm())
-            .align_y(Alignment::Center);
+            let play = button(
+                row![
+                    icon(Icon::LuPlay, metrics::font_md(), t.foreground),
+                    label(state.play_behavior().button_label(), metrics::font_md(), t.foreground)
+                ]
+                .spacing(metrics::space_sm())
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([6.0, 14.0]))
+            .style(style::primary_button(t))
+            .on_press(Message::Extra(ExtraMsg::FolderPlay(id.clone(), state.play_behavior())));
+            let next = Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Next));
+            let last = Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Last));
             let list = ListView::new(state, ListId::Folder, &folder.songs)
-                .title(folder.name.clone())
+                .title(super::ellipsize_px(&folder.name, folder_width(state), 36.0))
                 .subtitle(plural(folder.songs.len(), "track"))
                 .loading(state.extra.folder_loading)
-                .extra(extra)
+                .extra(play)
+                .extra(button_for("Play next", next))
+                .extra(button_for("Play last", last))
+                .extra(button_for("Shuffle", Message::Extra(ExtraMsg::FolderShuffle(id))))
+                .extra(button_for("Refresh", Message::Extra(ExtraMsg::FolderRefresh)))
                 .empty(if folder.folders.is_empty() {
                     "This folder is empty"
                 } else {

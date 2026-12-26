@@ -9,6 +9,7 @@ use crate::app::list::{ConfigEdit, HPart, ITEMS_PER_PAGE_STEP, ListId, ListMsg};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
+use crate::ui::spread::spread;
 use crate::ui::tip::{Position, tip};
 use crate::ui::{icon, label, label_w};
 use iced::font::Weight;
@@ -641,14 +642,20 @@ pub fn page_header_with<'a>(
         PlayBehavior::Next => "Play next",
         PlayBehavior::Last => "Play last",
     };
-    let mut top = Row::new()
-        .push(label_w(title, 36.0, t.foreground, Weight::Bold))
-        .push(container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0])))
-        .push(space::horizontal());
-    if let Some(extra) = extra {
-        top = top.push(extra);
-    }
-    let top = top
+    // A long genre name leaves room for the count beside it.
+    let room = state.page_width()
+        - 2.0 * metrics::PAGE_PADDING_X
+        - metrics::space_md()
+        - crate::ui::text_px(&count, metrics::font_md())
+        - 40.0;
+    let title = row![
+        label_w(crate::ui::ellipsize_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
+        container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0]))
+    ]
+    .spacing(metrics::space_md())
+    .align_y(Alignment::Center);
+    let actions = Row::new()
+        .push(extra)
         .push(tip(
             state,
             play_long(play(false, Icon::LuPlay, Some(play_label))),
@@ -659,6 +666,7 @@ pub fn page_header_with<'a>(
         .push(tip(state, play(true, Icon::LuShuffle, None), "Shuffle play", None, Position::Bottom))
         .spacing(metrics::space_md())
         .align_y(Alignment::Center);
+    let top = spread(title, actions.wrap(), metrics::space_md());
 
     // Sort dropdown (opens a list under the button) and the order toggle.
     let sort_button = {
@@ -765,12 +773,12 @@ pub fn page_header_with<'a>(
         ),
         tool(state, Icon::LuRefreshCw, false, query(ListQueryMsg::Refresh(id.clone())), "Refresh", None),
         collections,
-        space::horizontal(),
-        search,
-        toolbar(state, id, &config),
     ]
     .spacing(metrics::space_xs())
     .align_y(Alignment::Center);
+    let find =
+        row![search, toolbar(state, id, &config)].spacing(metrics::space_xs()).align_y(Alignment::Center);
+    let controls = spread(controls.wrap(), find.wrap(), metrics::space_xs());
 
     container(Column::new().spacing(metrics::space_md()).push(top).push(controls))
         .padding(Padding {

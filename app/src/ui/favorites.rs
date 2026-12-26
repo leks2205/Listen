@@ -35,13 +35,13 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let tab = if items { x.fav_tab } else { FavoritesTab::Songs };
     let id = ListId::Favorites(tab);
 
-    let mut extra = row![].spacing(metrics::space_md()).align_y(Alignment::Center);
+    let mut extra = Vec::new();
     if items {
         let segments = [FavoritesTab::Songs, FavoritesTab::Albums, FavoritesTab::Artists]
             .into_iter()
             .map(|c| (tab_label(c, ytm).to_string(), c == tab, Message::Extra(ExtraMsg::FavTab(c))))
             .collect();
-        extra = extra.push(tabs(state, segments));
+        extra.push(tabs(state, segments));
     }
     // Nothing to play on an empty tab: the button is disabled (muted), not a bright no-op.
     let has_items = match tab {
@@ -49,7 +49,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
         FavoritesTab::Albums => !x.fav_albums.is_empty(),
         FavoritesTab::Artists => !x.fav_artists.is_empty(),
     };
-    extra = extra.push(
+    extra.push(
         button(
             row![
                 icon(Icon::LuPlay, metrics::font_md(), t.foreground),
@@ -60,7 +60,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
         )
         .padding(Padding::from([6.0, 14.0]))
         .style(style::primary_button(t))
-        .on_press_maybe(has_items.then(|| Message::Extra(ExtraMsg::FavPlay(state.play_behavior())))),
+        .on_press_maybe(has_items.then(|| Message::Extra(ExtraMsg::FavPlay(state.play_behavior()))))
+        .into(),
     );
 
     let empty = if ytm { "Nothing liked yet." } else { "No favorites yet." };
@@ -71,7 +72,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
                 .title("Favorites")
                 .subtitle(plural(songs.len(), "track"))
                 .loading(songs.is_empty() && !state.library.favorites_loaded)
-                .extra(extra)
+                .extras(extra)
                 .empty(empty)
                 .view()
         }
@@ -79,14 +80,14 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             .title("Favorites")
             .subtitle(plural(x.fav_albums.len(), "album"))
             .loading(x.fav_albums_load == Load::Loading && x.fav_albums.is_empty())
-            .extra(extra)
+            .extras(extra)
             .empty(empty)
             .view(),
         FavoritesTab::Artists => ListView::new(state, id, &x.fav_artists)
             .title("Favorites")
             .subtitle(plural(x.fav_artists.len(), "artist"))
             .loading(x.fav_artists_load == Load::Loading && x.fav_artists.is_empty())
-            .extra(extra)
+            .extras(extra)
             .empty(empty)
             .view(),
     }

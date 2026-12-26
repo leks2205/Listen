@@ -277,3 +277,60 @@ fn refresh_reloads_the_list() {
     q(&mut s, ListQueryMsg::Refresh(ListId::Albums));
     assert!(s.library.albums.len() > 2);
 }
+
+/// The boxes of `texts` on the page of `route`, in a window `width` wide.
+fn boxes(route: &Route, width: f32, texts: &[&str]) -> Vec<iced::Rectangle> {
+    use iced_test::selector::Candidate;
+    let window = iced::Size::new(width, 950.0);
+    let mut s = page(Route::Home);
+    let _ = s.update(Message::WindowResized(window));
+    let _ = s.update(Message::Navigate(route.clone()));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+    let find = |text: &&str| {
+        let wanted = text.to_string();
+        ui.find(move |c: Candidate<'_>| match c {
+            Candidate::Text { content, bounds, visible_bounds: Some(_), .. } if content == wanted => {
+                Some(bounds)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|_| panic!("{route:?} at {width}: {text:?} is not in the window"))
+    };
+    texts.iter().map(find).collect()
+}
+
+#[test]
+fn header_buttons_stay_whole_and_in_the_window_when_it_is_narrow() {
+    let long = "Progressive Psychedelic Folk Metal of the Seventies";
+    let genre = Route::Genre(long.into());
+    let folder = Route::Folder(Some(listen::demo::albums()[0].id.clone()));
+    for (route, texts) in [
+        (folder, vec!["Play", "Play next", "Play last", "Shuffle", "Refresh"]),
+        (Route::Genres, vec!["Genres", "5 genres"]),
+        (Route::Favorites, vec!["Tracks", "Albums", "Artists", "Play"]),
+        (genre, vec!["Albums", "Tracks", "Play"]),
+        (Route::Tracks, vec!["Play", "Name"]),
+        (Route::Playlists, vec!["Play", "Create playlist"]),
+    ] {
+        let wide = boxes(&route, 2600.0, &texts);
+        // Beside its tree a folder needs more room than the narrowest window with a sidebar has.
+        let widths = if matches!(route, Route::Folder(_)) { [1000.0, 640.0] } else { [780.0, 500.0] };
+        for width in widths {
+            let narrow = boxes(&route, width, &texts);
+            for (i, (text, b)) in texts.iter().zip(&narrow).enumerate() {
+                assert!(
+                    (b.width - wide[i].width).abs() < 1.0,
+                    "{route:?} at {width}: {text:?} is cut: {b:?}"
+                );
+                assert!(
+                    b.x + b.width <= width - 8.0,
+                    "{route:?} at {width}: {text:?} leaves the window: {b:?}"
+                );
+                for (other, o) in texts.iter().zip(&narrow).skip(i + 1) {
+                    assert!(!b.intersects(o), "{route:?} at {width}: {text:?} lies on {other:?}");
+                }
+            }
+        }
+    }
+}

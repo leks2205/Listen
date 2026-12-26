@@ -3,6 +3,7 @@
 //! playlist (Feishin `playlist-list-route.tsx`).
 
 use super::list::ListView;
+use super::spread::spread;
 use super::{icon, label, label_w, plural};
 use crate::app::list::ListId;
 use crate::app::playlists::{PlaylistPageMsg as P, PlaylistSort};
@@ -10,7 +11,7 @@ use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
 use iced::font::Weight;
-use iced::widget::{Column, Row, button, container, pick_list, row, space, text_input};
+use iced::widget::{Column, Row, button, container, pick_list, row, text_input};
 use iced::{Alignment, Element, Length, Padding};
 
 fn msg(m: P) -> Message {
@@ -54,14 +55,13 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     } else {
         format!("{} of {loaded} playlists", page.list.len())
     };
-    let top = row![
+    let title = row![
         label_w("Playlists", 36.0, t.foreground, Weight::Bold),
         container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0])),
-        space::horizontal(),
-        play,
     ]
     .spacing(metrics::space_md())
     .align_y(Alignment::Center);
+    let top = spread(title, play, metrics::space_md());
 
     let search = text_input(crate::i18n::tr("Search"), &page.list_search)
         .font(crate::ui::font_for(&page.list_search, crate::appearance::current_font()))
@@ -111,8 +111,10 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             .on_press(Message::Smart(crate::app::smart_playlist::SmartMsg::Create)),
         );
     }
-    controls =
-        controls.push(space::horizontal()).push(find).push(super::list::header::toolbar(state, &id, &config));
+    let find = row![find, super::list::header::toolbar(state, &id, &config)]
+        .spacing(metrics::space_xs())
+        .align_y(Alignment::Center);
+    let controls = spread(controls.wrap(), find.wrap(), metrics::space_xs());
 
     let header =
         container(Column::new().spacing(metrics::space_md()).push(top).push(controls)).padding(Padding {
