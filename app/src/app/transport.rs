@@ -1690,8 +1690,7 @@ mod tests {
             vec![PlayerEvent::Finished { at: Duration::from_secs(at), length: None }, PlayerEvent::Ended]
         };
         let failed = |_| vec![PlayerEvent::Error("loading failed".into())];
-        let ways: [(&str, &dyn Fn(u64) -> Vec<PlayerEvent>); 2] = [("cut", &cut), ("failed", &failed)];
-        for (way, events) in ways {
+        for (way, events) in [("cut", &cut as &dyn Fn(u64) -> Vec<PlayerEvent>), ("failed", &failed)] {
             // Scrobbled after 30 s of 40: the break comes before or after that.
             for at in [20, 34] {
                 let mut s = live();
