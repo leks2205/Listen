@@ -682,6 +682,8 @@ pub struct Listen {
     held: bool,
     /// mpv got the song but has not opened it: positions are still those of the song before it.
     opening: bool,
+    /// Where the listener went while mpv was `opening` the song: it takes a seek only once the file is there.
+    seek_open: Option<Duration>,
     /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
     /// the server is back.
     waiting: Option<transport::ServerWait>,
@@ -1343,6 +1345,7 @@ impl Listen {
             load_began: None,
             held: false,
             opening: false,
+            seek_open: None,
             waiting: None,
             away: Default::default(),
             queue_saved: None,
@@ -2965,6 +2968,7 @@ impl Listen {
         self.load_began = Some(std::time::Instant::now());
         self.held = false;
         self.opening = false;
+        self.seek_open = None;
         self.playback.playing = true;
     }
 
@@ -3276,6 +3280,7 @@ impl Listen {
         self.playback.playing = false;
         // Stopped on purpose: `keep_going` must not start the queue again.
         self.playback.idle = false;
+        self.opening = false;
         self.waiting = None;
         self.dj_not_stalled();
         if let Some(task) = self.dlna_stop_task() {
@@ -3325,8 +3330,15 @@ impl Listen {
     }
 
     fn on_player_event(&mut self, event: PlayerEvent) -> Task<Message> {
-        if matches!(event, PlayerEvent::Duration(_) | PlayerEvent::Restarted | PlayerEvent::Error(_)) {
-            self.opening = false;
+        let mut place = Task::none();
+        if self.opening
+            && matches!(event, PlayerEvent::Duration(_) | PlayerEvent::Restarted | PlayerEvent::Error(_))
+        {
+            // Until mpv is at the chosen place it tells where the stream began.
+            match self.seek_open.take().filter(|_| !matches!(event, PlayerEvent::Error(_))) {
+                Some(at) => place = self.player_task(move |p| async move { p.seek(at).await }),
+                None => self.opening = false,
+            }
         }
         // A DLNA renderer plays: mpv is parked, its late events mean nothing.
         if self.dlna_casting() {
@@ -3334,9 +3346,16 @@ impl Listen {
         }
         // The entry behind a song that failed or was replaced, not the song shown.
         if matches!(event, PlayerEvent::Duration(_)) && (self.is_loading() || self.restored.is_some()) {
-            return Task::none();
+            return place;
         }
-        self.apply_player_event(event)
+        Task::batch([place, self.apply_player_event(event)])
+    }
+
+    /// The listener went to another place of the current song: a retry goes on there, too.
+    fn retry_from(&mut self, at: Duration) {
+        if let Some((_, _, from)) = &mut self.retried {
+            *from = at;
+        }
     }
 
     /// What a player event does to the app's state (also fed by the DLNA poll).
@@ -4101,6 +4120,7 @@ impl Listen {
                     self.restored = Some(Duration::ZERO); // mpv holds the DJ's clip, not the song shown
                 }
                 self.dj_interrupt();
+                self.retry_from(Duration::ZERO);
                 if self.is_loading() {
                     self.held = true;
                     self.resume_at = None;
@@ -4110,11 +4130,15 @@ impl Listen {
                     self.restored = Some(Duration::ZERO);
                     return Task::batch([cancel, self.stop_player()]);
                 }
+                let opening = self.opening;
+                if opening {
+                    self.seek_open = Some(Duration::ZERO);
+                }
                 return Task::batch([
                     cancel,
-                    self.player_task(|p| async move {
+                    self.player_task(move |p| async move {
                         p.set_paused(true).await?;
-                        p.seek(Duration::ZERO).await
+                        if opening { Ok(()) } else { p.seek(Duration::ZERO).await }
                     }),
                     self.push_volume(true),
                 ]);
@@ -4167,6 +4191,7 @@ impl Listen {
                     self.demo_seek(pos);
                     return Task::none();
                 }
+                self.retry_from(pos);
                 if self.is_loading() {
                     self.resume_from(pos);
                     return Task::none();
@@ -4177,6 +4202,10 @@ impl Listen {
                     return Task::none();
                 }
                 let cancel = self.mix_cancel("seek");
+                if self.opening {
+                    self.seek_open = Some(pos);
+                    return cancel;
+                }
                 return Task::batch([cancel, self.player_task(move |p| async move { p.seek(pos).await })]);
             }
             Message::Volume(v) => {

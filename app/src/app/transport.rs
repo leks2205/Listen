@@ -2095,6 +2095,74 @@ mod tests {
         assert!(s.overlay.toasts[0].message.contains("Home"));
     }
 
+    // ---- a seek while the stream opens ------------------------------------------------------
+
+    /// Where mpv was told to go, in seconds.
+    fn seeks(recorded: &listen_player::mpv::Recorded) -> Vec<f64> {
+        let commands = recorded.lock().unwrap();
+        commands.iter().filter(|c| c[0] == "seek").filter_map(|c| c[1].as_f64()).collect()
+    }
+
+    #[test]
+    fn a_place_chosen_while_the_song_opens_holds() {
+        let place = Duration::from_secs;
+        let choices: [(&str, &[Message], u64); 4] = [
+            ("the seek bar", &[Message::Seek(30.0)], 30),
+            ("the last one counts", &[Message::Seek(30.0), Message::Seek(60.0)], 60),
+            ("the skip button", &[Message::SkipForward], 110),
+            ("stop", &[Message::Stop], 0),
+        ];
+        for (what, messages, wanted) in choices {
+            let mut s = live_on_long_songs(3);
+            let _ = s.start_current_at(place(100)); // a song restored there
+            let (player, recorded) = listen_player::Player::recording();
+            s.decks.set(0, Some(player));
+            resolved(&mut s);
+            for m in messages {
+                let task = s.update(m.clone());
+                settle(&mut s, task);
+            }
+            assert_eq!(s.playback.position, place(wanted), "{what}");
+            assert!(seeks(&recorded).is_empty(), "{what}: mpv has no file yet");
+            // The file is open; mpv still tells where the stream began.
+            let duration = PlayerEvent::Duration(place(300));
+            for event in [duration, PlayerEvent::Position(place(100)), PlayerEvent::Restarted] {
+                let task = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+                settle(&mut s, task);
+            }
+            assert_eq!(seeks(&recorded), [wanted as f64], "{what}");
+            assert_eq!(s.playback.position, place(wanted), "{what}");
+            // The song plays from there and says so.
+            stream_event(&mut s, PlayerEvent::Position(place(wanted + 1)));
+            assert_eq!(s.playback.position, place(wanted + 1), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_place_chosen_while_the_song_opens_outlives_the_retries() {
+        for loading in [false, true] {
+            let mut s = live_on_long_songs(3);
+            heard_until(&mut s, 100);
+            if !loading {
+                resolved(&mut s);
+            }
+            let _ = s.update(Message::Seek(30.0));
+            if loading {
+                resolved(&mut s);
+            }
+            // The break was the first of three.
+            for _ in 0..2 {
+                fail(&mut s);
+                assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(30))), "{loading}");
+                resolved(&mut s);
+            }
+            // A new start knows nothing of it.
+            let _ = s.start_current();
+            resolved(&mut s);
+            assert_eq!(s.seek_open, None);
+        }
+    }
+
     // ---- paused or stopped while a stream opens ---------------------------------------------
 
     #[test]
