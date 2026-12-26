@@ -90,21 +90,36 @@ pub fn end_tree(pid: u32) -> bool {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::time::Instant;
 
     #[test]
     fn end_tree_ends_a_process_and_its_children() {
         let mut parent =
-            std::process::Command::new("sh").args(["-c", "sleep 30 & sleep 30; wait"]).spawn().unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+            std::process::Command::new("sh").args(["-c", "sleep 60 & sleep 60; wait"]).spawn().unwrap();
         let pid = parent.id();
-        let child = std::process::Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
-        let kids: Vec<String> = String::from_utf8_lossy(&child.stdout).lines().map(str::to_string).collect();
-        assert!(!kids.is_empty());
+        let children = || {
+            let out = std::process::Command::new("pgrep").args(["-P", &pid.to_string()]).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).lines().map(str::to_string).collect::<Vec<_>>()
+        };
+        assert!(comes_true(|| children().len() == 2), "both children run");
+        let kids = children();
         assert!(end_tree(pid));
         let _ = parent.wait();
-        std::thread::sleep(Duration::from_millis(200));
         for k in kids {
-            assert!(!std::path::Path::new(&format!("/proc/{k}")).exists(), "child {k} still runs");
+            let gone = || !std::path::Path::new(&format!("/proc/{k}")).exists();
+            assert!(comes_true(gone), "child {k} still runs");
         }
+    }
+
+    /// Waits for it, on a busy computer too, but not until the children (60 s) end by themselves.
+    fn comes_true(what: impl Fn() -> bool) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(20) {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        what()
     }
 }

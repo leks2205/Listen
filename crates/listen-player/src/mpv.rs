@@ -93,6 +93,36 @@ type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, MpvError>>>>
 #[doc(hidden)]
 pub type Recorded = Arc<std::sync::Mutex<Vec<Value>>>;
 
+/// The playlist mpv would have after the commands an inert handle got: the position of the entry that plays
+/// and the addresses. A test notes mpv's own move to the next entry as `["playlist-next"]`.
+#[doc(hidden)]
+pub fn recorded_playlist(commands: &[Value]) -> (usize, Vec<String>) {
+    let (mut pos, mut list) = (0, Vec::new());
+    for c in commands {
+        let name = c[0].as_str().or_else(|| c["name"].as_str());
+        let arg = |at: usize, key: &str| c[at].as_str().or_else(|| c[key].as_str()).map(String::from);
+        match name {
+            Some("loadfile") => {
+                if arg(2, "flags").as_deref() == Some("replace") {
+                    (pos, list) = (0, Vec::new());
+                }
+                list.extend(arg(1, "url"));
+            }
+            Some("playlist-remove") => {
+                let at = c[1].as_u64().unwrap_or(0) as usize;
+                if at < list.len() {
+                    list.remove(at);
+                    pos -= usize::from(at < pos);
+                }
+            }
+            Some("playlist-next") => pos += 1,
+            Some("stop") => (pos, list) = (0, Vec::new()),
+            _ => {}
+        }
+    }
+    (pos, list)
+}
+
 /// Handle to a running mpv. Dropping it kills the process.
 pub struct Mpv {
     /// `None` for an inert handle (tests): no process, every command fails.
@@ -239,7 +269,7 @@ impl Mpv {
         }
     }
 
-    /// [`Mpv::inert`], but every command succeeds and is written down.
+    /// [`Mpv::inert`], but every command succeeds and is written down, and the playlist is answered.
     #[doc(hidden)]
     pub fn recording() -> (Self, Recorded) {
         let recorded = Recorded::default();
@@ -248,11 +278,24 @@ impl Mpv {
         (mpv, recorded)
     }
 
+    /// Whether mpv would have nothing loaded after the commands written down.
+    pub(crate) fn recorded_idle(&self) -> Option<bool> {
+        let recorded = self.recorded.as_ref()?.lock().expect("recorded commands");
+        Some(recorded_playlist(&recorded).1.is_empty())
+    }
+
     /// Sends a command array and waits for mpv's reply.
     pub async fn command(&self, command: Value) -> Result<Value, MpvError> {
         if let Some(recorded) = &self.recorded {
-            recorded.lock().expect("recorded commands").push(command);
-            return Ok(Value::Null);
+            let mut recorded = recorded.lock().expect("recorded commands");
+            let (pos, list) = recorded_playlist(&recorded);
+            let answer = match command[1].as_str() {
+                Some("playlist-pos") => json!(pos),
+                Some("playlist-count") => json!(list.len()),
+                _ => Value::Null,
+            };
+            recorded.push(command);
+            return Ok(answer);
         }
         if self.child.is_none() {
             return Err(MpvError::Closed);

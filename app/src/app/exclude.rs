@@ -117,7 +117,7 @@ impl Listen {
 
     /// Upcoming songs a DJ added that are now left out go from the queue (never the current one, never
     /// the user's own).
-    fn exclude_prune_queue(&mut self) {
+    fn exclude_prune_queue(&mut self) -> Task<Message> {
         let blocked = self.auto_blocked();
         let current = self.queue.current().map(|i| i.uid);
         let drop: Vec<u64> = self
@@ -129,9 +129,11 @@ impl Listen {
         for uid in &drop {
             self.queue.remove(*uid);
         }
-        if !drop.is_empty() {
-            tracing::info!("dropped {} DJ picks that are snoozed or not wanted", drop.len());
+        if drop.is_empty() {
+            return Task::none();
         }
+        tracing::info!("dropped {} DJ picks that are snoozed or not wanted", drop.len());
+        self.refresh_next()
     }
 
     /// Dislikes (or takes the dislike back of) the YouTube Music songs among `songs`.
@@ -166,25 +168,25 @@ impl Listen {
                 for s in &songs {
                     self.exclusions.set.snooze(s, now);
                 }
-                self.exclude_prune_queue();
+                let next = self.exclude_prune_queue();
                 self.toast_success(if songs.len() == 1 {
                     "Snoozed for 30 days: the DJs leave it out.".into()
                 } else {
                     "Snoozed for 30 days: the DJs leave them out.".into()
                 });
-                Task::none()
+                next
             }
             ExcludeMsg::NotInterested(songs) => {
                 self.exclude_remember(&songs);
                 for s in &songs {
                     self.exclusions.set.set_not_interested(&song_key(s), true, now);
                 }
-                self.exclude_prune_queue();
+                let next = self.exclude_prune_queue();
                 self.toast_success("The DJs won't pick it again. Undo in Settings → Hidden songs.".into());
                 if self.config.settings.history.dislike_not_interested {
-                    self.exclude_rate(&songs, true)
+                    Task::batch([next, self.exclude_rate(&songs, true)])
                 } else {
-                    Task::none()
+                    next
                 }
             }
             ExcludeMsg::HideIn(id, songs, on) => {
@@ -222,8 +224,9 @@ impl Listen {
                         if self.exclusions.set.merge(&theirs) {
                             tracing::info!("merged the hidden songs of the other devices");
                             self.exclude_save();
-                            self.exclude_prune_queue();
+                            let next = self.exclude_prune_queue();
                             self.refresh_history_views();
+                            return next;
                         }
                     }
                     Err(e) => tracing::warn!("merging the hidden songs: {e}"),

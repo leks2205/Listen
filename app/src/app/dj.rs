@@ -4,7 +4,7 @@
 //! which the music is ducked (see `fade`). Any failure falls back to the Auto-DJ; playback never waits.
 
 use super::substitute::{Substitutes, stream_for};
-use super::{Listen, Message, Setting, Sources, err};
+use super::{Listen, Message, Setting, Sources};
 use iced::Task;
 use listen_core::model::{ImageRef, ServerId, Song};
 use listen_core::versions::{dedupe_versions, song_key};
@@ -568,19 +568,8 @@ impl Listen {
         self.playback.duration = None;
         self.fader.pos_at = None;
         let player = self.decks.active_player()?;
-        let sources = self.sources.clone();
-        let subs = self.substitutes.clone();
-        let next = self.queue.peek_next().map(|i| i.song.clone());
-        Some(Task::perform(
-            async move {
-                let track = match next {
-                    Some(n) => stream_for(&sources, &subs, &n).await.ok(),
-                    None => None,
-                };
-                player.advanced(track.as_ref()).await.map_err(err)
-            },
-            Message::PlayerDone,
-        ))
+        let next = self.next_slot();
+        Some(self.advanced_next(player, next))
     }
 
     /// The clip failed to play: go on with the next set.

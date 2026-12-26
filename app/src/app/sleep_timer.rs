@@ -228,6 +228,15 @@ impl Listen {
         if self.sleep_due() { self.sleep_fire(finished) } else { Task::none() }
     }
 
+    /// The last song of the queue ended on its own: a timer that waited for that is used up.
+    pub(super) fn sleep_ended(&mut self) -> Option<Task<Message>> {
+        if self.queue.peek_next().is_some() || !self.sleep_stops_before(None) {
+            return None;
+        }
+        let finished = self.queue.current().map(|i| i.song.title.clone());
+        Some(self.sleep_fire(finished))
+    }
+
     /// The song before the current one ended: whether the timer waited for that.
     pub(super) fn sleep_due(&self) -> bool {
         self.sleep_stops_before(self.queue.current().map(|i| &i.song))

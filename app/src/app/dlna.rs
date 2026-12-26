@@ -652,7 +652,7 @@ impl Listen {
             self.playback.playing = false;
             self.playback.position = Duration::ZERO;
             self.playback.halt();
-            return Task::none();
+            return self.sleep_ended().unwrap_or_else(Task::none);
         }
         let finished = self.queue.current().map(|i| i.song.title.clone());
         self.queue.advance();

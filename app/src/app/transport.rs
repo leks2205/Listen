@@ -1869,17 +1869,44 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_song_sleep_timer_leaves_the_last_song_and_a_queue_without_a_timer_as_they_are() {
+    fn the_end_of_song_sleep_timer_holds_after_the_last_song() {
         use crate::app::sleep_timer::SleepTimer;
-        for (count, timer) in [(1, true), (2, false)] {
-            let mut s = live_on_long_songs(count);
+        for ai_dj in [false, true] {
+            let mut s = live_on_long_songs(1);
+            s.paths = None;
+            s.config.settings.ai_dj.enabled = ai_dj;
             let song = title(&s);
-            s.sleep_timer = timer.then(SleepTimer::end_of_song);
+            s.sleep_timer = Some(SleepTimer::end_of_song());
             resolved(&mut s);
             stream_event(&mut s, PlayerEvent::Restarted);
             ended(&mut s);
-            assert_eq!((title(&s), s.playback.idle), (song, true), "{count} songs");
+            assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (song.clone(), false, true));
+            assert!(messages(&s)[0].contains(&song), "{:?}", messages(&s));
+            // What a DJ was still looking for arrives.
+            let _ = s.autodj_queue(vec![(demo::album_songs(1)[0].clone(), dj_why())], false);
+            assert_eq!((title(&s), s.playback.playing), (song.clone(), false), "AI DJ: {ai_dj}");
+            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+            assert_eq!(title(&s), song);
         }
+    }
+
+    #[test]
+    fn the_end_of_song_sleep_timer_is_used_up_by_the_last_song_on_a_device() {
+        let mut s = live_on_long_songs(1);
+        s.sleep_timer = Some(crate::app::sleep_timer::SleepTimer::end_of_song());
+        let _ = s.dlna_song_ended();
+        assert!(s.sleep_timer.is_none() && !s.playback.playing);
+        assert_eq!(messages(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_queue_that_stops_without_a_timer_goes_on_when_songs_come() {
+        let mut s = live_on_long_songs(2);
+        let song = title(&s);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        ended(&mut s);
+        assert_eq!((title(&s), s.playback.idle), (song, true));
     }
 
     #[test]
@@ -2048,5 +2075,128 @@ mod tests {
         assert!(!s.playback.playing && s.waiting.is_some());
         assert!(s.keep_going().is_none(), "nobody to ask yet");
         assert!(s.overlay.toasts[0].message.contains("Home"));
+    }
+
+    // ---- what mpv plays next --------------------------------------------------------------
+
+    /// [`live_on_a_dead_server`] with the song loaded, and what mpv has after it: the song's id.
+    fn loaded() -> (Listen, impl Fn() -> Option<String>) {
+        let mut s = live_on_a_dead_server();
+        s.config.settings.lyrics.sources.clear();
+        s.paths = None;
+        let (player, recorded) = listen_player::Player::recording();
+        s.decks.set(0, Some(player));
+        let current = Ok(listen_player::Track::url("/music/song.flac"));
+        let task = s.update(Message::StreamsResolved { token: s.play_token, current, next: None });
+        settle(&mut s, task);
+        let next = move || {
+            let (pos, list) = listen_player::mpv::recorded_playlist(&recorded.lock().unwrap());
+            assert!(list.len() <= pos + 2, "one song after the playing one: {list:?}");
+            let url = list.get(pos + 1)?;
+            Some(url.split(['?', '&']).find_map(|p| p.strip_prefix("id=")).unwrap_or(url).to_string())
+        };
+        assert_eq!(next(), upcoming(&s, 1));
+        (s, next)
+    }
+
+    /// The id of the song `n` places after the playing one.
+    fn upcoming(s: &Listen, n: usize) -> Option<String> {
+        s.queue.item_at(s.queue.len() - s.queue.upcoming() - 1 + n).map(|i| i.song.id.clone())
+    }
+
+    fn elsewhere(mut song: Song) -> Song {
+        song.server_id = listen_core::model::ServerId("away".into());
+        song
+    }
+
+    #[test]
+    fn a_next_song_that_cannot_be_prepared_leaves_nothing_behind_the_playing_one() {
+        let (mut s, next) = loaded();
+        s.queue.enqueue_next(vec![elsewhere(demo::album_songs(1)[0].clone())]);
+        let task = s.refresh_next();
+        settle(&mut s, task);
+        assert_eq!(next(), None, "mpv would play a song that is not next any more");
+        // Repeat one, and off again.
+        for expected in [upcoming(&s, 0), None] {
+            s.queue.repeat = if expected.is_some() { Repeat::One } else { Repeat::Off };
+            let task = s.refresh_next();
+            settle(&mut s, task);
+            assert_eq!(next(), expected);
+        }
+    }
+
+    #[test]
+    fn a_late_lookup_does_not_replace_the_song_that_is_next_by_now() {
+        // The queue changed twice; the first lookup takes longer.
+        let (mut s, next) = loaded();
+        let late = s.refresh_next();
+        s.queue.remove(s.queue.peek_next().unwrap().uid);
+        let task = s.refresh_next();
+        settle(&mut s, task);
+        settle(&mut s, late);
+        assert_eq!(next(), upcoming(&s, 1));
+        // The song changed meanwhile.
+        let late = s.refresh_next();
+        let task = s.apply_player_event(PlayerEvent::Advanced);
+        settle(&mut s, task);
+        settle(&mut s, late);
+        assert_ne!(next(), upcoming(&s, 0));
+    }
+
+    #[test]
+    fn whatever_changes_the_queue_tells_mpv() {
+        type Change = fn(&mut Listen) -> Task<Message>;
+        let changes: [(&str, Change); 4] = [
+            ("a DJ pick is not wanted any more", |s| {
+                let songs = vec![s.queue.peek_next().unwrap().song.clone()];
+                s.on_exclude(super::super::exclude::ExcludeMsg::Snooze(songs))
+            }),
+            ("the hidden songs of another device arrive", |s| {
+                let mut theirs = s.exclusions.set.clone();
+                theirs.snooze(&s.queue.peek_next().unwrap().song.clone(), listen_core::history::now_secs());
+                s.on_exclude(super::super::exclude::ExcludeMsg::Synced(Ok(theirs)))
+            }),
+            ("the Auto-DJ adds songs behind the last one, with repeat on", |s| {
+                let mut song = demo::album_songs(1)[0].clone();
+                song.server_id = listen_core::model::ServerId("nd".into());
+                while s.queue.upcoming() > 0 {
+                    s.queue.remove(s.queue.peek_next().unwrap().uid);
+                }
+                s.queue.repeat = Repeat::All;
+                s.autodj_queue(vec![(song, dj_why())], false)
+            }),
+            ("a song is removed while the AI DJ talks", |s| {
+                s.dj.brk = super::super::dj::Break::Airing { clip: "/clip.wav".into() };
+                s.queue.remove(s.queue.peek_next().unwrap().uid);
+                s.refresh_next()
+            }),
+        ];
+        for (what, change) in changes {
+            let (mut s, next) = loaded();
+            s.config.settings.history.dislike_not_interested = false;
+            let playing = s.queue.current().unwrap().song.clone();
+            let picks = demo::album_songs(0).into_iter().skip(2).map(|mut song| {
+                song.server_id = playing.server_id.clone();
+                (song, dj_why())
+            });
+            let picks = picks.collect();
+            s.queue.set(vec![playing], 0);
+            s.queue.add_picked(picks);
+            let task = s.refresh_next();
+            settle(&mut s, task);
+            assert_eq!(next(), upcoming(&s, 1));
+            let before = next();
+            let task = change(&mut s);
+            settle(&mut s, task);
+            assert_ne!(next(), before, "{what}");
+            assert_eq!(next(), upcoming(&s, 1), "{what}");
+        }
+    }
+
+    fn dj_why() -> listen_core::queue::Why {
+        listen_core::queue::Why::new(
+            listen_core::queue::Picker::AutoDj,
+            listen_core::queue::WhyCode::NewToYou,
+        )
     }
 }
