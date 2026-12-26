@@ -31,8 +31,14 @@ fn tray_pixmaps() -> &'static Vec<ksni::Icon> {
     })
 }
 
+enum Event {
+    Command(TrayCmd),
+    /// Whether the desktop has a tray: it can start after Listen, or start anew with the desktop's shell.
+    Host(bool),
+}
+
 struct ListenTray {
-    tx: mpsc::UnboundedSender<TrayCmd>,
+    tx: mpsc::UnboundedSender<Event>,
     playing: bool,
     title: String,
 }
@@ -52,14 +58,22 @@ impl ksni::Tray for ListenTray {
         ksni::ToolTip { title: "Listen".into(), description: self.title.clone(), ..Default::default() }
     }
     fn activate(&mut self, _x: i32, _y: i32) {
-        let _ = self.tx.unbounded_send(TrayCmd::Toggle);
+        let _ = self.tx.unbounded_send(Event::Command(TrayCmd::Toggle));
+    }
+    fn watcher_online(&self) {
+        let _ = self.tx.unbounded_send(Event::Host(true));
+    }
+    fn watcher_offline(&self, reason: ksni::OfflineReason) -> bool {
+        tracing::info!("no tray on this desktop for now: {reason:?}");
+        let _ = self.tx.unbounded_send(Event::Host(false));
+        true
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let item = |label: &str, cmd: TrayCmd| -> MenuItem<Self> {
             StandardItem {
                 label: crate::i18n::tr(label).into(),
                 activate: Box::new(move |t: &mut Self| {
-                    let _ = t.tx.unbounded_send(cmd);
+                    let _ = t.tx.unbounded_send(Event::Command(cmd));
                 }),
                 ..Default::default()
             }
@@ -105,7 +119,7 @@ impl TrayHandle {
 pub enum TrayMsg {
     Ready(TrayHandle),
     Command(TrayCmd),
-    /// No tray host on the desktop.
+    /// No tray host on the desktop. `Ready` follows when one starts.
     Unavailable,
 }
 
@@ -126,15 +140,23 @@ fn worker() -> impl Stream<Item = Message> {
     iced::stream::channel(16, async move |mut out: mpsc::Sender<Message>| {
         let (tx, mut rx) = mpsc::unbounded();
         let tray = ListenTray { tx, playing: false, title: String::new() };
-        match tray.spawn().await {
+        // A desktop that is still starting has no tray yet: the icon waits for it.
+        match tray.assume_sni_available(true).spawn().await {
             Ok(handle) => {
                 let handle = TrayHandle(handle);
                 let _icon = CloseOnDrop(handle.clone());
-                let _ = out.send(Message::Tray(TrayMsg::Ready(handle))).await;
-                while let Some(cmd) = rx.next().await {
-                    if out.send(Message::Tray(TrayMsg::Command(cmd))).await.is_err() {
+                // An event before this says that there is no tray.
+                let mut next = rx.try_recv().ok().or(Some(Event::Host(true)));
+                while let Some(event) = next {
+                    let msg = match event {
+                        Event::Command(cmd) => TrayMsg::Command(cmd),
+                        Event::Host(true) => TrayMsg::Ready(handle.clone()),
+                        Event::Host(false) => TrayMsg::Unavailable,
+                    };
+                    if out.send(Message::Tray(msg)).await.is_err() {
                         break;
                     }
+                    next = rx.next().await;
                 }
             }
             Err(e) => {

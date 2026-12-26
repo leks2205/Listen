@@ -5117,8 +5117,9 @@ impl Listen {
             }
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Unavailable) => {
-                // Started hidden but there is no tray to bring the window back from.
-                if self.main_window.is_none() && self.hidden {
+                // Started hidden but there is no tray to bring the window back from. A tray that starts anew
+                // brings the icon back by itself.
+                if self.tray.take().is_none() && self.main_window.is_none() && self.hidden {
                     return self.reveal_main_window();
                 }
             }
