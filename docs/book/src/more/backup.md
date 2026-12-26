@@ -32,17 +32,18 @@ Listen writes a log while it runs, so you can find out why a song did not play.
 | File | Content |
 |---|---|
 | `listen.log` | What Listen itself does: connections, playback decisions, errors |
-| `mpv.log` | What the audio player (mpv) says |
+| `mpv.log` | What the audio player (mpv) says: which address it opens, and why one does not play |
+| `video-mpv.log` | The same of the player that shows music videos |
 | `rip-<date>-<disc id>.log` | One per CD rip (Linux) |
 
-The logs are in the `logs` folder of Listen's data folder: `~/.local/share/listen/logs` on Linux and `%APPDATA%\Listen\data\logs` on Windows. At each start the previous run is kept as `listen.log.1` and `mpv.log.1`, so a crash does not erase its own log. The row **Log level** shows the exact folder.
+The logs are in the `logs` folder of Listen's data folder: `~/.local/share/listen/logs` on Linux and `%APPDATA%\Listen\data\logs` on Windows. At each start the previous run is kept as `listen.log.1`, `mpv.log.1` and `video-mpv.log.1`, so a crash does not erase its own log. The row **Log level** shows the exact folder.
 
 **Log level** has two choices, and the change takes effect immediately without a restart:
 
 - **Debug** (the default) records everything Listen's own parts say. Use it when something does not work.
 - **Info** records less detail and keeps `listen.log` smaller.
 
-Cookies and stream URLs are not written to the logs, and obvious secrets are removed again when you export diagnostics.
+Cookies are not written to the logs, and stream addresses only without their login: user name, password, token and key read `***`. On Linux the logs of mpv are readable by your user only. Obvious secrets are removed again when you export diagnostics.
 
 If you start Listen from a terminal, it also prints log lines there. Set the environment variable `RUST_LOG` (for example `RUST_LOG=debug`) to change how much; see [Command line](../reference/command-line.md).
 

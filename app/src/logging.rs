@@ -1,9 +1,12 @@
 //! Log files for diagnosing problems (e.g. a track that doesn't play):
 //! `listen.log` from the app and `mpv.log` from the player, in the data
 //! directory's `logs/` (`~/.local/share/listen/logs` on Linux). The previous
-//! run is kept as `*.log.1`. Cookies and stream URLs are never logged.
+//! run is kept as `*.log.1`. Cookies and the logins in stream URLs are never logged: mpv does not write its
+//! files itself, its messages go through [`PlayerLog`].
 
-use std::path::PathBuf;
+use crate::app::advanced::redact_text;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tracing_subscriber::{EnvFilter, Layer, fmt, prelude::*};
 
@@ -66,16 +69,65 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 pub fn mpv_log() -> Option<PathBuf> {
-    dir().map(|d| d.join("mpv.log"))
+    dir().map(|d| d.join(MPV_LOGS[0]))
+}
+
+/// The log of the mpv that shows music videos.
+pub fn video_mpv_log() -> Option<PathBuf> {
+    dir().map(|d| d.join(MPV_LOGS[1]))
+}
+
+const MPV_LOGS: [&str; 2] = ["mpv.log", "video-mpv.log"];
+
+/// What an mpv says, without the logins in stream addresses and readable by its owner only.
+pub struct PlayerLog {
+    file: std::fs::File,
+    began: std::time::Instant,
+}
+
+impl PlayerLog {
+    /// Adds to the file at `path`.
+    pub fn open(path: &Path) -> Option<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).ok()?;
+        }
+        let mut opts = std::fs::OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let file = opts.open(path).inspect_err(|e| tracing::warn!("{}: {e}", path.display())).ok()?;
+        Some(Self { file, began: std::time::Instant::now() })
+    }
+
+    pub fn line(&mut self, line: &str) {
+        let line = format!("[{:>8.3}]{}\n", self.began.elapsed().as_secs_f64(), redact_text(line));
+        let _ = self.file.write_all(line.as_bytes());
+    }
+}
+
+/// Up to 0.49 mpv wrote its logs itself, with the logins of the servers: takes those out of an old log.
+fn redact_file(path: &Path) {
+    let Ok(old) = std::fs::read(path) else { return };
+    let new = redact_text(&String::from_utf8_lossy(&old));
+    if new.as_bytes() != old
+        && let Err(e) = listen_core::files::write_atomic_private(path, new.as_bytes())
+    {
+        tracing::warn!("{} is deleted, its addresses could not be taken out: {e}", path.display());
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// Keeps the previous run's log as `<name>.1`.
-fn rotate(path: &std::path::Path) {
+fn rotate(path: &Path) {
     if path.exists() {
-        let mut old = path.as_os_str().to_owned();
-        old.push(".1");
-        let _ = std::fs::rename(path, old);
+        let _ = std::fs::rename(path, previous(path));
     }
+}
+
+fn previous(path: &Path) -> PathBuf {
+    let mut old = path.as_os_str().to_owned();
+    old.push(".1");
+    old.into()
 }
 
 /// Sets up logging to the terminal and to `listen.log`. `running`: this start owns the logs; without
@@ -89,9 +141,10 @@ pub fn init(running: bool) {
         let path = dir.join("listen.log");
         if running {
             rotate(&path);
-            if let Some(mpv) = mpv_log() {
-                rotate(&mpv);
-            }
+            let mpv = MPV_LOGS.map(|name| dir.join(name));
+            mpv.iter().for_each(|log| rotate(log));
+            // Not waited for: a long session leaves a long log.
+            std::thread::spawn(move || mpv.iter().for_each(|log| redact_file(&previous(log))));
         }
         std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
     });
@@ -105,9 +158,45 @@ pub fn init(running: bool) {
     }
 }
 
+/// The player's log at `path` says what failed, without the login of the address, for its owner only.
+#[cfg(test)]
+pub(crate) fn assert_log_without_secrets(path: &Path, address: &str) {
+    let text = std::fs::read_to_string(path).unwrap();
+    for secret in ["SECRET", "SALT", "alex", "198.51.100.7"] {
+        assert!(!text.contains(secret), "{secret}: {text}");
+    }
+    for said in ["Connection refused", "Failed to open", address] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The log an older version left is cleaned at the start; what it says otherwise stays.
+    #[test]
+    fn an_old_player_log_loses_the_logins() {
+        let dir = std::env::temp_dir().join(format!("listen-old-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (log, clean) = (dir.join("mpv.log"), dir.join("clean.log"));
+        let said = "tcp: Connection refused\nFailed to open http://127.0.0.1:1/rest/stream?u=alex&t=SECRET&s=SALT.\n";
+        std::fs::write(&log, said).unwrap();
+        rotate(&log);
+        assert!(!log.exists());
+        redact_file(&previous(&log));
+        assert_log_without_secrets(&previous(&log), "http://127.0.0.1:1/rest/stream?u=***");
+        std::fs::write(&clean, "[   0.1][v][cplayer] caf\u{e9}\n").unwrap();
+        redact_file(&clean);
+        assert_eq!(std::fs::read_to_string(&clean).unwrap(), "[   0.1][v][cplayer] caf\u{e9}\n");
+        std::fs::remove_dir_all(dir).ok();
+    }
 
     #[test]
     fn every_workspace_crate_reaches_the_log_file() {

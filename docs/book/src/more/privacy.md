@@ -45,7 +45,7 @@ The Gemini key, the MCP token and the remote-control password are stored the sam
 
 ## Logs and diagnostics
 
-Log files stay on your computer. Cookies and stream URLs are not written to them. When you export diagnostics, Listen also removes passwords, tokens, cookies, keys and the login part of URLs. Server addresses and song names in the logs are not removed. Nothing is uploaded; you decide whom to send the zip to. Details: [Backup, logs and diagnostics](backup.md).
+Log files stay on your computer. Cookies are not written to them, and the addresses of songs only without their login (`t=***`). When you export diagnostics, Listen also removes passwords, tokens, cookies, keys and the login part of URLs. Server addresses and song names in the logs are not removed. Nothing is uploaded; you decide whom to send the zip to. Details: [Backup, logs and diagnostics](backup.md).
 
 ## Letting other programs and devices in
 

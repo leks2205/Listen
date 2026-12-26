@@ -4,8 +4,8 @@
 
 pub mod mpv;
 
+pub use mpv::{LOG_LEVEL, MpvError, MpvOptions, log_line};
 use mpv::{Mpv, MpvEvent};
-pub use mpv::{MpvError, MpvOptions};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
