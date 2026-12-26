@@ -499,9 +499,14 @@ impl Listen {
         if let Some(p) = &r.history_path {
             r.history = History::load(p);
         }
+        self.rip_reset_fields();
+    }
+
+    /// The text fields of the settings show what is set.
+    pub(super) fn rip_reset_fields(&mut self) {
         let s = &self.config.settings.ripping;
-        r.dest_input = s.destination.clone();
-        r.offset_input = s.read_offset.map(|o| format!("{o:+}")).unwrap_or_default();
+        self.rip.dest_input = s.destination.clone();
+        self.rip.offset_input = s.read_offset.map(|o| format!("{o:+}")).unwrap_or_default();
     }
 
     /// Show rip features (a drive exists and this is Linux).

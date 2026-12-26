@@ -194,7 +194,7 @@ async fn fetch(
     use iced::futures::SinkExt;
     use tokio::io::AsyncWriteExt;
     let mut resp =
-        http.get(&job.url).send().await.map_err(|e| format!("request failed: {}", e.without_url()))?;
+        http.get(&job.url).send().await.map_err(|e| listen_source::error_text(&e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
     }
@@ -266,6 +266,7 @@ impl Listen {
                 use iced::futures::SinkExt;
                 let http = reqwest::Client::builder()
                     .user_agent(listen_core::USER_AGENT)
+                    .redirect(listen_source::redirect_policy())
                     .connect_timeout(Duration::from_secs(10))
                     .read_timeout(Duration::from_secs(60))
                     .build()

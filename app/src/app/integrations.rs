@@ -162,6 +162,12 @@ impl State {
         self.discord_published = None;
     }
 
+    /// The remote control server runs or starts.
+    #[cfg(test)]
+    pub(super) fn remote_on(&self) -> bool {
+        self.remote.running.is_some() || self.remote.starting.is_some()
+    }
+
     /// The remote server runs on this address (for the settings page).
     pub fn remote_addr(&self) -> Option<std::net::SocketAddr> {
         self.remote.running.as_ref().map(|(_, r)| r.addr)

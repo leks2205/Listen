@@ -10,7 +10,7 @@ use crate::style::{self, metrics};
 use crate::ui::overlay::ModalParts;
 use iced::font::Weight;
 use iced::widget::{
-    Column, button, checkbox, column, container, pick_list, row, scrollable, space, text_input,
+    Column, Row, button, checkbox, column, container, pick_list, row, scrollable, space, text_input,
 };
 use iced::{Alignment, Element, Length, Padding};
 
@@ -19,6 +19,13 @@ fn para<'a>(state: &'a Listen, s: &'static str) -> Element<'a, Message> {
         .font(crate::appearance::current_font())
         .size(metrics::font_sm())
         .color(state.tokens.muted)
+        .into()
+}
+
+/// The title of a step; a long one wraps in a small window.
+fn title<'a>(state: &'a Listen, text: &'static str, size: f32) -> Element<'a, Message> {
+    label_w(text, size, state.tokens.foreground, Weight::Bold)
+        .wrapping(iced::widget::text::Wrapping::Word)
         .into()
 }
 
@@ -72,7 +79,7 @@ fn welcome(state: &Listen) -> Column<'_, Message> {
     let current = state.config.settings.appearance.language.as_str();
     let selected = options.iter().find(|o| o.0 == current).cloned();
     column![
-        label_w("Welcome to Listen", 28.0, t.foreground, Weight::Bold),
+        title(state, "Welcome to Listen", 28.0),
         para(
             state,
             "A music player for your Navidrome or Jellyfin server, YouTube Music and local files. \
@@ -85,11 +92,10 @@ fn welcome(state: &Listen) -> Column<'_, Message> {
 }
 
 fn features(state: &Listen) -> Column<'_, Message> {
-    let t = state.tokens;
     let s = &state.config.settings;
     let ytm_on = s.analysis.youtube_music && !s.analysis.shared_dir.trim().is_empty();
     column![
-        label_w("Choose your features", 24.0, t.foreground, Weight::Bold),
+        title(state, "Choose your features", 24.0),
         feature(
             state,
             "Auto-DJ",
@@ -167,7 +173,7 @@ fn analysis(state: &Listen) -> Column<'_, Message> {
         a.shared_dir.clone()
     };
     column![
-        label_w("Folder for analysis data", 24.0, t.foreground, Weight::Bold),
+        title(state, "Folder for analysis data", 24.0),
         para(
             state,
             "DJ transitions need to know each song's tempo, beats and key. Listen measures them once and keeps \
@@ -206,7 +212,7 @@ fn ai_dj(state: &Listen) -> Column<'_, Message> {
     let t = state.tokens;
     let has_key = state.dj.has_key();
     let mut c = column![
-        label_w("AI DJ: your Gemini API key", 24.0, t.foreground, Weight::Bold),
+        title(state, "AI DJ: your Gemini API key", 24.0),
         para(
             state,
             "The AI DJ uses Google's Gemini with your own key. Listen ships no key and has no server: requests go \
@@ -232,7 +238,9 @@ fn ai_dj(state: &Listen) -> Column<'_, Message> {
             ),
         ]
         .spacing(metrics::space_sm())
-        .align_y(Alignment::Center),
+        .align_y(Alignment::Center)
+        .wrap()
+        .vertical_spacing(metrics::space_sm()),
     ]
     .spacing(metrics::space_md());
     if let Some(status) = &state.dj.status {
@@ -273,10 +281,9 @@ fn helper_rows(state: &Listen) -> Column<'_, Message> {
 }
 
 fn helpers(state: &Listen) -> Column<'_, Message> {
-    let t = state.tokens;
     let missing = !state.helpers.missing.is_empty();
     let mut c = column![
-        label_w("Helper programs", 24.0, t.foreground, Weight::Bold),
+        title(state, "Helper programs", 24.0),
         para(
             state,
             "Listen plays through mpv, and YouTube Music needs yt-dlp and Deno. They are separate open-source \
@@ -304,22 +311,22 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
     let steps = Step::all();
     let at = steps.iter().position(|s| *s == state.onboard.step).unwrap_or(0);
-    let mut nav = Column::new().spacing(metrics::space_xs()).width(200);
-    for (i, step) in steps.iter().enumerate() {
+    // The steps stand beside the page, or above it when it would get too narrow for its title.
+    let narrow = state.window_size.width < 720.0;
+    let nav = steps.iter().enumerate().map(|(i, step)| {
         let active = i == at;
-        nav = nav.push(
-            button(label_w(
-                format!("{}. {}", i + 1, crate::i18n::tr(step.label())),
-                metrics::font_md(),
-                if active { t.foreground } else { t.muted },
-                Weight::Semibold,
-            ))
-            .width(Length::Fill)
-            .padding(Padding::from([8.0, 12.0]))
-            .style(style::nav_item(t, active))
-            .on_press(Message::Onboard(OnboardMsg::Go(*step))),
-        );
-    }
+        button(label_w(
+            format!("{}. {}", i + 1, crate::i18n::tr(step.label())),
+            metrics::font_md(),
+            if active { t.foreground } else { t.muted },
+            Weight::Semibold,
+        ))
+        .width(if narrow { Length::Shrink } else { Length::Fill })
+        .padding(Padding::from([8.0, 12.0]))
+        .style(style::nav_item(t, active))
+        .on_press(Message::Onboard(OnboardMsg::Go(*step)))
+        .into()
+    });
     let content = match state.onboard.step {
         Step::Welcome => welcome(state),
         Step::Features => features(state),
@@ -328,40 +335,39 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
         Step::Helpers => helpers(state),
     };
     let last = at + 1 == steps.len();
-    let footer = row![
-        btn(state, "Skip setup", false, Some(Message::Onboard(OnboardMsg::Finish))),
-        space().width(Length::Fill),
-        btn(state, "Back", false, (at > 0).then_some(Message::Onboard(OnboardMsg::Back))),
-        btn(
-            state,
-            if last { "Connect your music" } else { "Next" },
-            true,
-            Some(Message::Onboard(OnboardMsg::Next))
-        ),
-    ]
-    .spacing(metrics::space_sm())
-    .align_y(Alignment::Center);
-    let card = container(
-        column![
-            row![
-                nav,
-                scrollable(container(content).padding(Padding { right: 12.0, ..Padding::ZERO }))
-                    .height(Length::Fill)
-            ]
-            .spacing(metrics::space_xl())
-            .height(Length::Fill),
-            footer,
-        ]
-        .spacing(metrics::space_lg()),
-    )
-    .padding(28)
-    .max_width(960)
-    .max_height(680)
-    .style(move |_| container::Style {
-        background: Some(t.surface.into()),
-        border: iced::Border { color: t.border, width: 1.0, radius: metrics::radius_md().into() },
-        ..Default::default()
-    });
+    let skip = btn(state, "Skip setup", false, Some(Message::Onboard(OnboardMsg::Finish)));
+    let back = btn(state, "Back", false, (at > 0).then_some(Message::Onboard(OnboardMsg::Back)));
+    let next = btn(
+        state,
+        if last { "Connect your music" } else { "Next" },
+        true,
+        Some(Message::Onboard(OnboardMsg::Next)),
+    );
+    let gap = metrics::space_sm();
+    let footer: Element<'_, Message> = if narrow {
+        row![skip, back, next].spacing(gap).wrap().vertical_spacing(gap).into()
+    } else {
+        row![skip, space().width(Length::Fill), back, next].spacing(gap).align_y(Alignment::Center).into()
+    };
+    let content = scrollable(container(content).padding(Padding { right: 12.0, ..Padding::ZERO }))
+        .width(Length::Fill)
+        .height(Length::Fill);
+    let page: Element<'_, Message> = if narrow {
+        let nav = Row::with_children(nav).spacing(metrics::space_xs()).wrap();
+        column![nav.vertical_spacing(metrics::space_xs()), content].spacing(metrics::space_lg()).into()
+    } else {
+        let nav = Column::with_children(nav).spacing(metrics::space_xs()).width(200);
+        row![nav, content].spacing(metrics::space_xl()).height(Length::Fill).into()
+    };
+    let card = container(column![page, footer].spacing(metrics::space_lg()))
+        .padding(28)
+        .max_width(960)
+        .max_height(680)
+        .style(move |_| container::Style {
+            background: Some(t.surface.into()),
+            border: iced::Border { color: t.border, width: 1.0, radius: metrics::radius_md().into() },
+            ..Default::default()
+        });
     container(card).center(Length::Fill).padding(24).into()
 }
 

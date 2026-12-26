@@ -138,6 +138,31 @@ impl Listen {
         Task::batch(tasks)
     }
 
+    /// All settings were replaced, these were the old ones: font, blurred pictures and the language's notice.
+    pub(super) fn appearance_replaced(&mut self, old: &settings::Appearance) -> Task<Message> {
+        let a = self.config.settings.appearance.clone();
+        let mut tasks = Vec::new();
+        self.appearance.zoom_draft = None;
+        if (a.font_kind, &a.font, &a.font_path) != (old.font_kind, &old.font, &old.font_path) {
+            self.appearance.font_error = None;
+            tasks.push(self.appearance_boot());
+        }
+        self.appearance.font_path_input = a.font_path.clone();
+        let header = |a: &settings::Appearance| {
+            (a.album_background, a.artist_background, a.album_background_blur, a.artist_background_blur)
+        };
+        if header(&a) != header(old) {
+            tasks.push(self.reblur_headers());
+        }
+        if a.blur_explicit_images && !old.blur_explicit_images {
+            tasks.push(self.blur_cached_covers());
+        }
+        if a.language != old.language {
+            self.toast_restart_required("Restart the application to apply the new language");
+        }
+        Task::batch(tasks)
+    }
+
     fn list_system_fonts(&self) -> Task<Message> {
         if !self.appearance.system_fonts.is_empty() {
             return Task::none();

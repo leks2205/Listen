@@ -536,12 +536,9 @@ impl Listen {
             AdvancedMsg::ImportAsk => return self.import_ask(),
             AdvancedMsg::ImportApply => {
                 let Some(report) = self.adv.pending_import.take() else { return Task::none() };
-                let tab = self.config.settings.settings_tab;
-                self.config.settings =
-                    listen_core::settings::Settings { settings_tab: tab, ..report.settings };
-                self.after_settings_replaced();
+                let task = self.replace_settings(report.settings);
                 self.toast_success(format!("Imported {} settings.", report.applied));
-                return self.apply_audio();
+                return task;
             }
             AdvancedMsg::ExportDiagnostics => {
                 if self.adv.diagnostics_busy {
@@ -641,26 +638,6 @@ impl Listen {
     /// Where exports go: Downloads (the temp folder in demo mode and tests).
     fn export_dir(&self) -> PathBuf {
         if self.demo || self.ephemeral { std::env::temp_dir() } else { downloads_dir() }
-    }
-
-    /// Everything that follows from the settings being replaced wholesale (import).
-    pub(super) fn after_settings_replaced(&mut self) {
-        self.accent_input.clear();
-        self.settings_search.clear();
-        self.discord_id_input = None;
-        self.hotkey_recording = None;
-        self.desktop_theme = self
-            .config
-            .settings
-            .appearance
-            .follow_desktop_theme
-            .then(|| {
-                listen_core::theme::desktop::config_dir().and_then(|d| listen_core::theme::desktop::read(&d))
-            })
-            .flatten();
-        crate::logging::set_level(self.config.settings.advanced.log_level);
-        self.apply_theme();
-        self.save_config();
     }
 
     fn import_ask(&mut self) -> Task<Message> {

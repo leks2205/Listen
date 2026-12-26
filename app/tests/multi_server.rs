@@ -116,3 +116,220 @@ fn switching_back_keeps_the_library() {
     assert_eq!(state.library.home[0].title, "Quick picks");
     assert_eq!(state.library.albums.len(), demo::albums().len());
 }
+
+fn local(id: &str) -> ServerConfig {
+    ServerConfig {
+        kind: SourceKind::Local,
+        url: "/music".into(),
+        username: String::new(),
+        ..server(id, "Music")
+    }
+}
+
+/// Looking a server up again (a rescan, a reconnect) that fails leaves the connection that works alone.
+#[test]
+fn a_failed_rescan_or_reconnect_keeps_the_connection() {
+    use listen::app::servers::ServersMsg;
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a"), local("b")];
+    for id in ["a", "b"] {
+        let _ = state.update(Message::Connected(ServerId(id.into()), Ok(SourceHandle(source(id)))));
+    }
+    // "a" is browsed, "b" only plays.
+    for id in ["a", "b"].map(|id| ServerId(id.into())) {
+        for ask in
+            [Message::RescanServer(id.clone(), false), Message::Servers(ServersMsg::Reconnect(id.clone()))]
+        {
+            let what = format!("{ask:?}");
+            let _ = state.update(ask);
+            assert!(state.sources.contains_key(&id), "{what}: its songs play while it looks");
+            let _ = state.update(Message::Connected(id.clone(), Err("not a folder".into())));
+            assert!(state.sources.contains_key(&id), "{what}: and after it failed");
+        }
+    }
+}
+
+fn browser(name: &str, page_id: Option<&str>) -> listen_ytmusic::browser::Profile {
+    listen_ytmusic::browser::Profile {
+        browser: name.into(),
+        profile: "Default".into(),
+        engine: listen_ytmusic::browser::Engine::Firefox,
+        cookies: format!("/home/{name}/cookies.sqlite").into(),
+        keyring_apps: vec![],
+        page_id: page_id.map(Into::into),
+        channel: page_id.map(|p| format!("Channel {p}")),
+    }
+}
+
+/// Another YouTube Music channel is taken over when its sign-in works, not before.
+#[test]
+fn a_channel_that_cannot_be_used_changes_nothing() {
+    use listen::app::servers::ServersMsg;
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut yt = server("yt", "YouTube Music (One)");
+    yt.kind = SourceKind::YouTubeMusic;
+    state.config.servers = vec![yt];
+    let id = ServerId("yt".into());
+    let _ = state.update(Message::Connected(id.clone(), Ok(SourceHandle(source("yt")))));
+    let _ = state.update(Message::Servers(ServersMsg::Edit(id.clone())));
+    let profile = browser("Firefox", None);
+    let channel = listen_ytmusic::channels::Channel {
+        name: "Two".into(),
+        handle: "@two".into(),
+        page_id: Some("2".into()),
+        songs: 1,
+        more: false,
+    };
+    let edit = state.servers.edit.as_mut().unwrap();
+    (edit.ytm_profile, edit.ytm_channels) = (Some(profile), vec![channel]);
+    let _ = state.update(Message::Servers(ServersMsg::EditYtmPick(0)));
+    let _ = state.update(Message::Servers(ServersMsg::EditSaved(Err("no answer".into()))));
+    assert_eq!(state.config.servers[0].name, "YouTube Music (One)");
+    assert!(state.sources.contains_key(&id));
+    assert_eq!(state.servers.edit.as_ref().unwrap().error.as_deref(), Some("no answer"));
+}
+
+/// A rescan shows what it found, on the page that is open.
+#[test]
+fn a_rescan_shows_its_result_where_you_are() {
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a"), local("b")];
+    let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+    for id in [&a, &b] {
+        let _ = state.update(Message::Connected(id.clone(), Ok(SourceHandle(source(&id.0)))));
+    }
+    let shown = |state: &mut Listen| {
+        state.library.albums = demo::albums();
+        state.library.albums_done = true;
+    };
+    // The folder that is browsed, with a page behind the open one.
+    let _ = state.update(Message::Navigate(Route::Albums));
+    let _ = state.update(Message::Navigate(Route::Settings));
+    shown(&mut state);
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    assert!(state.still_connecting(&a), "its button is off");
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    assert!(!state.still_connecting(&a));
+    assert_eq!(state.route, Route::Settings, "the page stays");
+    let _ = state.update(Message::Back);
+    assert_eq!(state.route, Route::Albums, "and so does the way back");
+    assert!(state.library.albums.is_empty() && state.library.albums_loading, "the list is read anew");
+    // The same while another server is browsed.
+    shown(&mut state);
+    let _ = state.update(Message::SwitchServer(b.clone()));
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    assert!(state.still_connecting(&a) && !state.still_connecting(&b));
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    assert_eq!(state.config.active_server, Some(b));
+    let _ = state.update(Message::SwitchServer(a));
+    assert_eq!(state.route, Route::Albums);
+    assert!(state.library.albums.is_empty() && state.library.albums_loading, "not the list from before");
+}
+
+/// A sign-in page that is open is not closed by the server that is browsed being ready again.
+#[test]
+fn a_rescan_does_not_close_the_sign_in_page() {
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a")];
+    let a = ServerId("a".into());
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(source("a")))));
+    let _ = state.update(Message::RescanServer(a.clone(), false));
+    let _ = state.update(Message::AddServer);
+    let _ = state.update(Message::Connected(a, Ok(SourceHandle(source("a")))));
+    assert!(state.needs_login());
+}
+
+/// Folder "a" is browsed, "b" is not connected. Whatever is connected, and however it ends: what is still
+/// being connected says so, and nothing else does.
+#[test]
+fn every_connect_ends() {
+    let id = |s: &str| ServerId(s.into());
+    let ok = |s: &str| Message::Connected(ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |s: &str| Message::Connected(ServerId(s.into()), Err("no answer".into()));
+    let rescan = |s: &str| Message::RescanServer(ServerId(s.into()), false);
+    let switch = |s: &str| Message::SwitchServer(ServerId(s.into()));
+    // What happens, which servers are still being connected, which one is browsed.
+    type Row = (Vec<Message>, &'static str, Option<&'static str>);
+    let rows: Vec<Row> = vec![
+        (vec![rescan("a")], "a", Some("a")),
+        (vec![rescan("a"), ok("a")], "", Some("a")),
+        (vec![rescan("a"), failed("a")], "", Some("a")),
+        (vec![switch("b")], "b", Some("a")),
+        (vec![switch("b"), ok("b")], "", Some("a")),
+        (vec![switch("b"), failed("b")], "", Some("a")),
+        (vec![rescan("b")], "b", Some("a")),
+        (vec![rescan("b"), ok("b")], "", Some("a")),
+        (vec![rescan("b"), failed("b")], "", Some("a")),
+        // Two at once.
+        (vec![rescan("a"), switch("b")], "ab", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("b")], "a", Some("a")),
+        (vec![rescan("a"), switch("b"), failed("b")], "a", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("a")], "b", Some("a")),
+        (vec![rescan("a"), switch("b"), failed("a")], "b", Some("a")),
+        (vec![switch("b"), rescan("a"), ok("a"), ok("b")], "", Some("a")),
+        // Another one is browsed meanwhile.
+        (vec![rescan("a"), ok("b"), switch("b")], "a", Some("b")),
+        (vec![rescan("a"), ok("b"), switch("b"), ok("a")], "", Some("b")),
+    ];
+    let mut wrong = Vec::new();
+    for (messages, connecting, browsed) in rows {
+        let what = format!("{messages:?}").replace("ServerId", "");
+        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        state.config.servers = vec![local("a"), local("b")];
+        let _ = state.update(ok("a"));
+        for m in messages {
+            let _ = state.update(m);
+        }
+        let now: String = ["a", "b"].into_iter().filter(|s| state.still_connecting(&id(s))).collect();
+        let active = state.config.active_server.as_ref().map(|s| s.0.as_str());
+        let idle = connecting.is_empty();
+        if now != connecting || active != browsed || (idle && state.connecting) {
+            wrong.push(format!("{what}: connecting {now:?} ({}), browsed {active:?}", state.connecting));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}
+
+/// A connect that was started before its server was edited or removed changes nothing any more.
+#[test]
+fn only_the_newest_connect_counts() {
+    let a = ServerId("a".into());
+    let done = |n: u64, s: &str| Message::ConnectDone(n, ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |n: u64| Message::ConnectDone(n, ServerId("a".into()), Err("no answer".into()));
+    let rescan = || Message::RescanServer(ServerId("a".into()), false);
+    let start = |servers: &[&str]| {
+        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        state.config.servers = servers.iter().map(|s| local(s)).collect();
+        let _ = state.update(Message::Connected(ServerId("a".into()), Ok(SourceHandle(source("a")))));
+        state
+    };
+    // Its folder was changed while the old one was read.
+    let mut state = start(&["a"]);
+    let _ = state.update(rescan());
+    let edited = source("a");
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(edited.clone()))));
+    assert!(!state.still_connecting(&a));
+    let _ = state.update(done(1, "a"));
+    assert!(Arc::ptr_eq(&state.sources[&a], &edited), "not the old folder again");
+    // Two at once: the newer one is waited for, the older one only helps when that failed.
+    let _ = (state.update(rescan()), state.update(rescan()));
+    let _ = state.update(done(2, "a"));
+    assert!(state.still_connecting(&a) && Arc::ptr_eq(&state.sources[&a], &edited));
+    let _ = (state.update(failed(3)), state.update(done(2, "a")));
+    assert!(!state.still_connecting(&a) && !Arc::ptr_eq(&state.sources[&a], &edited));
+    // The only server is removed during its scan.
+    for answer in [done(1, "a"), failed(1)] {
+        let mut state = start(&["a"]);
+        let _ = (state.update(rescan()), state.update(Message::RemoveServer(a.clone())));
+        assert!(!state.connecting && state.needs_login());
+        let _ = state.update(answer);
+        assert!(state.needs_login() && state.sources.is_empty() && state.servers.failure.is_none());
+        assert_eq!(state.config.active_server, None);
+    }
+    // With another one, that one is opened.
+    let mut state = start(&["a", "b"]);
+    let _ = (state.update(rescan()), state.update(Message::RemoveServer(a.clone())));
+    let _ = (state.update(done(1, "a")), state.update(done(2, "b")));
+    assert_eq!(state.config.active_server, Some(ServerId("b".into())));
+    assert!(!state.connecting && !state.sources.contains_key(&a));
+}
