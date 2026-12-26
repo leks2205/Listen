@@ -217,7 +217,7 @@ fn header<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Message> {
     let mut type_row = Row::new().spacing(metrics::space_sm()).align_y(Alignment::Center);
     type_row = type_row.push(crate::ui::list::columns::link(
         t,
-        kind.to_uppercase(),
+        crate::i18n::tr(&kind.to_uppercase()).to_string(),
         metrics::font_md(),
         t.foreground,
         Some(Message::Navigate(Route::Albums)),

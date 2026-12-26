@@ -2,7 +2,7 @@
 //! "+" that adds it in one click (a Spotify-style playlist footer). The songs,
 //! their cache and the error state live in [`crate::app::playlists::Recommended`].
 
-use super::super::{ellipsize_px, icon, label, label_w, song_cover, with_menu};
+use super::super::{data_label, data_label_w, ellipsize_px, icon, label, label_w, song_cover, with_menu};
 use crate::app::menu::MenuTarget;
 use crate::app::playlists::PlaylistPageMsg;
 use crate::app::{Listen, Message};
@@ -112,13 +112,13 @@ fn song_row<'a>(state: &'a Listen, index: usize, song: &'a Song) -> Element<'a, 
         song_cover(state, song, COVER, metrics::radius_md()),
         container(
             column![
-                label_w(
+                data_label_w(
                     ellipsize_px(&song.title, text_px * 0.6, metrics::font_md()),
                     metrics::font_md(),
                     t.foreground,
                     Weight::Medium
                 ),
-                label(
+                data_label(
                     ellipsize_px(&song.artist_line(), text_px * 0.6, metrics::font_xs()),
                     metrics::font_xs(),
                     t.muted
@@ -128,7 +128,7 @@ fn song_row<'a>(state: &'a Listen, index: usize, song: &'a Song) -> Element<'a, 
         )
         .width(Length::FillPortion(3))
         .clip(true),
-        container(label(
+        container(data_label(
             ellipsize_px(song.album.as_deref().unwrap_or_default(), text_px * 0.4, metrics::font_sm()),
             metrics::font_sm(),
             t.muted

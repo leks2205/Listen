@@ -270,7 +270,7 @@ fn crumbs<'a>(state: &'a Listen, current: &str) -> Element<'a, Message> {
     let mut out = Row::new().spacing(metrics::space_xs()).align_y(Alignment::Center);
     out = out.push(link(
         t,
-        "Folders".into(),
+        crate::i18n::tr("Folders").into(),
         metrics::font_sm(),
         t.muted,
         (!current.is_empty()).then(|| Message::Navigate(Route::Folder(None))),
@@ -380,8 +380,10 @@ pub fn folder(state: &Listen) -> Element<'_, Message> {
             .on_press(Message::Extra(ExtraMsg::FolderPlay(id.clone(), state.play_behavior())));
             let next = Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Next));
             let last = Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Last));
+            // The name of the root comes from Listen, not from the server.
+            let name = if current.is_empty() { crate::i18n::tr(&folder.name) } else { &folder.name };
             let list = ListView::new(state, ListId::Folder, &folder.songs)
-                .title(super::ellipsize_px(&folder.name, folder_width(state), 36.0))
+                .data_title(super::ellipsize_px(name, folder_width(state), 36.0))
                 .subtitle(plural(folder.songs.len(), "track"))
                 .loading(state.extra.folder_loading)
                 .extra(play)

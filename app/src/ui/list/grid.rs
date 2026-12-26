@@ -11,7 +11,7 @@ use crate::app::{Message, ScrollState};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::album_detail::expanded::PANEL_H;
-use crate::ui::{icon, label_w};
+use crate::ui::{data_label_w, icon};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, column, container, scrollable, space, stack};
 use iced::{Alignment, Element, Length, Padding};
@@ -203,7 +203,7 @@ fn card<'a, T: ListItem>(
     let mut cover: Element<'a, Message> = item.cover(body.state, layout.card, metrics::radius_md());
     if grid.size == CardSize::Compact {
         // Only the cover: the name sits on a strip at its bottom.
-        let strip = container(label_w(
+        let strip = container(data_label_w(
             crate::ui::ellipsize_px(&item.title(), layout.card - 16.0, metrics::font_sm()),
             metrics::font_sm(),
             iced::Color::WHITE,

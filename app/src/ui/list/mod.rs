@@ -65,7 +65,7 @@ use crate::app::list::{DropTarget, ListId, ListMenu, ListMsg, ListState};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
-use crate::ui::{icon, label, label_w};
+use crate::ui::{data_label_w, icon, label, label_w};
 use columns::ListItem;
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, container, mouse_area, pin, responsive, row, space, stack};
@@ -242,7 +242,12 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         self
     }
 
-    pub fn title(mut self, title: impl Into<String>) -> Self {
+    pub fn title(self, title: &'static str) -> Self {
+        self.data_title(crate::i18n::tr(title))
+    }
+
+    /// A page title that is user data (a folder), shown untranslated.
+    pub fn data_title(mut self, title: impl Into<String>) -> Self {
         self.title = Some(title.into());
         self
     }
@@ -301,7 +306,7 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
 
         let mut main = Column::new();
         if self.header {
-            let title = label_w(self.title.unwrap_or_default(), 36.0, t.foreground, Weight::Bold);
+            let title = data_label_w(self.title.unwrap_or_default(), 36.0, t.foreground, Weight::Bold);
             let mut bar = Row::new().align_y(Alignment::Center).spacing(metrics::space_md());
             if let Some(sub) = &self.subtitle {
                 bar = bar.push(label(sub.clone(), metrics::font_md(), t.muted));

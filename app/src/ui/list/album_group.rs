@@ -10,7 +10,7 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::album_detail::format::{duration_words, partial_date, size_string};
 use crate::ui::tip::{Position, tip, tip_raw};
-use crate::ui::{ellipsize_px, icon, label, song_cover};
+use crate::ui::{data_label, ellipsize_px, icon, song_cover};
 use iced::widget::{Column, Row, button, container};
 use iced::{Alignment, Element, Length, Padding};
 use listen_core::model::Song;
@@ -106,9 +106,7 @@ fn fact(m: &GroupMeta, item: AlbumGroupItem) -> Option<String> {
         AlbumGroupItem::AlbumArtists => (!s.album_artists.is_empty()).then(String::new),
         AlbumGroupItem::ReleaseDate => s.extra.release_date.as_deref().map(partial_date),
         AlbumGroupItem::ReleaseYear => s.release_year().filter(|y| *y > 0).map(|y| y.to_string()),
-        AlbumGroupItem::SongCount => {
-            Some(if m.count == 1 { "1 track".into() } else { format!("{} tracks", m.count) })
-        }
+        AlbumGroupItem::SongCount => Some(crate::ui::plural(m.count, "track")),
         AlbumGroupItem::Duration => (m.duration.as_secs() > 0).then(|| duration_words(m.duration)),
         // Songs do not say which kind of release they are on.
         AlbumGroupItem::ReleaseType => None,
@@ -180,7 +178,7 @@ pub fn view<'a>(state: &'a Listen, id: &ListId, m: &GroupMeta, song: &'a Song) -
         let line: Element<'a, Message> = if item == AlbumGroupItem::AlbumArtists {
             artist_links(&cx, &song.album_artists, true)
         } else {
-            label(ellipsize_px(&text, cx.width, metrics::font_sm()), metrics::font_sm(), t.muted).into()
+            data_label(ellipsize_px(&text, cx.width, metrics::font_sm()), metrics::font_sm(), t.muted).into()
         };
         info = info.push(container(line).height(FACT_H));
     }

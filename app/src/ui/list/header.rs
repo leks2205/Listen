@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::spread::spread;
 use crate::ui::tip::{Position, tip};
-use crate::ui::{icon, label, label_w};
+use crate::ui::{data_label, data_label_w, icon, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, checkbox, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -592,10 +592,10 @@ pub fn page_header<'a>(
     title: &'static str,
     count: String,
 ) -> Element<'a, Message> {
-    page_header_with(state, id, title.to_string(), count, None)
+    page_header_with(state, id, crate::i18n::tr(title).to_string(), count, None)
 }
 
-/// [`page_header`] with an owned title and an extra widget next to the Play buttons.
+/// [`page_header`] with a title that is user data (shown as it is) and an extra widget next to the Play buttons.
 pub fn page_header_with<'a>(
     state: &'a Listen,
     id: &ListId,
@@ -649,7 +649,7 @@ pub fn page_header_with<'a>(
         - crate::ui::text_px(&count, metrics::font_md())
         - 40.0;
     let title = row![
-        label_w(crate::ui::ellipsize_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
+        data_label_w(crate::ui::ellipsize_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
         container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0]))
     ]
     .spacing(metrics::space_md())
@@ -847,7 +847,7 @@ pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, 
                 shown += 1;
                 col = col.push(
                     row![
-                        button(label(c.name.clone(), metrics::font_md(), t.foreground))
+                        button(data_label(c.name.clone(), metrics::font_md(), t.foreground))
                             .width(Length::Fill)
                             .height(SORT_ITEM)
                             .padding(Padding::from([0.0, metrics::space_md()]))
