@@ -1947,6 +1947,8 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "Власних тем: {}{} у {}. Додайте файли .json або .toml; overrides.json|toml змінює кольори, радіуси, відступи та розміри шрифтів будь-якої теми.",
 "{} dB": "{} дБ",
 "{} was scanned again.": "{}: пересканування завершено.",
+"Could not change the playlist: {}": "Не вдалося змінити плейлист: {}",
+"Could not create the playlist: {}": "Не вдалося створити плейлист: {}",
 "{} days": "{} дн.",
 "{} doesn't exist": "{} не існує",
 "{} downloads failed (see Downloads).": "Не вдалося виконати завантажень: {} (див. «Завантаження»).",

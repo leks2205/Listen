@@ -84,6 +84,8 @@ impl Form {
 pub enum FormDone {
     Created(Playlist),
     Updated(Playlist),
+    /// The playlist as it is now, and why the rest could not be saved.
+    Partly(Playlist, String),
 }
 
 /// The type of an image file by its extension.
@@ -300,7 +302,16 @@ impl Listen {
                 };
                 Task::perform(
                     async move {
-                        source.create_playlist_full(&new, &ids).await.map(FormDone::Created).map_err(err)
+                        let mut p = source.create_playlist_full(&new, &ids).await.map_err(err)?;
+                        let missing = new.missing_in(&p);
+                        if missing != PlaylistUpdate::default() {
+                            // Once more, this time to say why.
+                            match source.update_playlist(&p.id, &missing).await {
+                                Ok(()) => missing.apply_to(&mut p),
+                                Err(e) => return Ok(FormDone::Partly(p, err(e))),
+                            }
+                        }
+                        Ok(FormDone::Created(p))
                     },
                     done,
                 )
@@ -308,15 +319,7 @@ impl Listen {
             FormKind::Edit(p) => {
                 let update = form.update();
                 let mut done_playlist = p.clone();
-                if let Some(n) = &update.name {
-                    done_playlist.name = n.clone();
-                }
-                if let Some(c) = &update.comment {
-                    done_playlist.description = Some(c.clone()).filter(|c| !c.is_empty());
-                }
-                if let Some(v) = update.public {
-                    done_playlist.public = v;
-                }
+                update.apply_to(&mut done_playlist);
                 if self.demo {
                     return Task::done(done(Ok(FormDone::Updated(done_playlist))));
                 }
@@ -328,20 +331,23 @@ impl Listen {
                 let metadata = form.caps.contains(Capabilities::PLAYLIST_UPDATE);
                 Task::perform(
                     async move {
-                        if metadata {
+                        let changed = update != PlaylistUpdate::default();
+                        if metadata && changed {
                             source.update_playlist(&id, &update).await.map_err(err)?;
                         } else if let Some(name) = &update.name {
                             source.rename_playlist(&id, name).await.map_err(err)?;
                         }
-                        if let Some(image) = image {
-                            source
-                                .upload_playlist_image(&id, &image.bytes, &image.mime)
-                                .await
-                                .map_err(err)?;
+                        let cover = if let Some(image) = image {
+                            source.upload_playlist_image(&id, &image.bytes, &image.mime).await
                         } else if remove_image {
-                            source.delete_playlist_image(&id).await.map_err(err)?;
+                            source.delete_playlist_image(&id).await
+                        } else {
+                            Ok(())
+                        };
+                        match cover {
+                            Err(e) if changed => Ok(FormDone::Partly(done_playlist, err(e))),
+                            cover => cover.map(|()| FormDone::Updated(done_playlist)).map_err(err),
                         }
-                        Ok(FormDone::Updated(done_playlist))
                     },
                     done,
                 )
@@ -369,26 +375,51 @@ impl Listen {
                 self.close_modal();
                 self.toast_success(format!("Created “{}”.", p.name));
                 self.playlist_page.recent.insert(p.server_id.clone(), p.id.clone());
-                if self.config.active_server.as_ref().is_none_or(|active| *active == p.server_id) {
-                    self.library.playlists.push(p);
-                    self.playlists_changed();
-                }
+                self.list_created(p);
                 if self.demo { Task::none() } else { self.load_playlists() }
+            }
+            Ok(FormDone::Partly(p, e)) => {
+                if creating {
+                    self.toast_success(format!("Created “{}”.", p.name));
+                    self.playlist_page.recent.insert(p.server_id.clone(), p.id.clone());
+                    self.list_created(p.clone());
+                } else {
+                    self.list_updated(&p);
+                }
+                self.toast_error(format!("Could not change the playlist: {e}"));
+                // The dialog keeps what is not saved; **Save** sends that again.
+                if let Some(f) = self.playlist_page.form.as_mut() {
+                    f.busy = false;
+                    f.kind = FormKind::Edit(p);
+                }
+                self.load_playlists()
             }
             Ok(FormDone::Updated(p)) => {
                 self.playlist_page.form = None;
                 self.close_modal();
                 self.toast_success("Playlist updated.".into());
-                let patch = |q: &mut Playlist| {
-                    q.name = p.name.clone();
-                    q.description = p.description.clone();
-                    q.public = p.public;
-                };
-                self.library.playlists.iter_mut().filter(|q| q.id == p.id).for_each(patch);
-                self.playlists_changed();
+                self.list_updated(&p);
                 if self.demo { Task::none() } else { self.load_playlists() }
             }
         }
+    }
+
+    /// Shows a new playlist until the list has been read again.
+    fn list_created(&mut self, p: Playlist) {
+        if self.config.active_server.as_ref().is_none_or(|active| *active == p.server_id) {
+            self.library.playlists.push(p);
+            self.playlists_changed();
+        }
+    }
+
+    /// Shows a changed playlist until the list has been read again.
+    fn list_updated(&mut self, p: &Playlist) {
+        for q in self.library.playlists.iter_mut().filter(|q| q.id == p.id) {
+            q.name.clone_from(&p.name);
+            q.description.clone_from(&p.description);
+            q.public = p.public;
+        }
+        self.playlists_changed();
     }
 }
 
@@ -435,6 +466,55 @@ mod tests {
             run(&mut s, task);
             assert_eq!(uploaded(&s), then, "{:?}", server.done.lock().unwrap());
         }
+    }
+
+    fn say(s: &mut Listen, msg: PlaylistPageMsg) {
+        let task = s.update(Message::PlaylistPage(msg));
+        crate::app::test_server::run(s, task);
+    }
+
+    #[test]
+    fn a_playlist_made_without_its_description_is_there_and_the_description_can_be_saved_again() {
+        use crate::app::test_server::{connected, notices};
+        let (mut s, server) = connected(&["1"]);
+        *server.refuses_to.lock().unwrap() = Some("update");
+        say(&mut s, PlaylistPageMsg::Create(vec![]));
+        say(&mut s, PlaylistPageMsg::FormName("Road".into()));
+        say(&mut s, PlaylistPageMsg::FormComment("for the car".into()));
+        say(&mut s, PlaylistPageMsg::FormSubmit);
+        assert!(s.library.playlists.iter().any(|p| p.name == "Road"), "{:?}", s.library.playlists);
+        let said = notices(&s);
+        assert!(said.iter().any(|n| n.starts_with("Could not change the playlist: ")), "{said:?}");
+        assert!(!said.iter().any(|n| n.starts_with("Could not create")), "{said:?}");
+        // The dialog still has the text. Saving again changes the playlist, no second one is made.
+        *server.refuses_to.lock().unwrap() = None;
+        say(&mut s, PlaylistPageMsg::FormSubmit);
+        assert!(s.playlist_page.form.is_none());
+        assert_eq!(server.done.lock().unwrap().iter().filter(|d| d.starts_with("create")).count(), 1);
+        let made: Vec<_> = s.library.playlists.iter().filter(|p| p.name == "Road").collect();
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].description.as_deref(), Some("for the car"));
+    }
+
+    #[test]
+    fn a_refused_cover_does_not_hide_that_the_name_was_saved() {
+        use crate::app::test_server::{connected, notices};
+        let (mut s, server) = connected(&["1"]);
+        *server.refuses_to.lock().unwrap() = Some("cover");
+        let p = s.library.playlists[0].clone();
+        say(&mut s, PlaylistPageMsg::EditPlaylist(p));
+        say(&mut s, PlaylistPageMsg::FormName("Road".into()));
+        let image = PendingImage { name: "a.png".into(), bytes: Arc::new(vec![1]), mime: "image/png".into() };
+        say(&mut s, PlaylistPageMsg::FormImagePicked(Some(image)));
+        say(&mut s, PlaylistPageMsg::FormSubmit);
+        assert_eq!(s.library.playlists[0].name, "Road");
+        assert!(notices(&s).iter().any(|n| n.starts_with("Could not change the playlist: ")));
+        // Only the cover is still to be sent.
+        *server.refuses_to.lock().unwrap() = None;
+        server.told.lock().unwrap().clear();
+        say(&mut s, PlaylistPageMsg::FormSubmit);
+        assert_eq!(*server.told.lock().unwrap(), ["cover p"]);
+        assert!(s.playlist_page.form.is_none());
     }
 
     #[test]

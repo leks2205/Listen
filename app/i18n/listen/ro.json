@@ -2558,6 +2558,8 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "Teme personalizate: {}{} în {}. Adaugă fișiere .json sau .toml; overrides.json|toml modifică culorile, razele, spațierea și dimensiunile fonturilor oricărei teme.",
 "{} dB": "{} dB",
 "{} was scanned again.": "{} a fost scanat din nou.",
+"Could not change the playlist: {}": "Lista de redare nu a putut fi modificată: {}",
+"Could not create the playlist: {}": "Lista de redare nu a putut fi creată: {}",
 "{} days": "{} zile",
 "{} doesn't exist": "{} nu există",
 "{} downloads failed (see Downloads).": "{} descărcări au eșuat (vezi Descărcări).",

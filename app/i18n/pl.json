@@ -2640,6 +2640,8 @@
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} własny motyw{} w {}. Dodaj pliki .json lub .toml; overrides.json|toml zmienia kolory, zaokrąglenia, odstępy i rozmiary czcionek każdego motywu.",
 "{} dB": "{} dB",
 "{} was scanned again.": "{}: ponowne skanowanie zakończone.",
+"Could not change the playlist: {}": "Nie można zmienić playlisty: {}",
+"Could not create the playlist: {}": "Nie można utworzyć playlisty: {}",
 "{} days": "{} dni",
 "{} did not answer within {} s": "{} nie odpowiedział w ciągu {} s",
 "{} doesn't exist": "{} nie istnieje",

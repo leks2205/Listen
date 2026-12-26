@@ -2651,6 +2651,8 @@
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} سمة مخصصة{} في {}. أضف ملفات .json أو .toml؛ يغيّر overrides.json|toml ألوان أي سمة وأنصاف الأقطار والمسافات وأحجام الخطوط.",
 "{} dB": "{} dB",
 "{} was scanned again.": "تمت إعادة فحص {}.",
+"Could not change the playlist: {}": "تعذّر تغيير قائمة التشغيل: {}",
+"Could not create the playlist: {}": "تعذّر إنشاء قائمة التشغيل: {}",
 "{} days": "{} أيام",
 "{} did not answer within {} s": "لم يستجب {} خلال {} ث",
 "{} doesn't exist": "{} غير موجود",

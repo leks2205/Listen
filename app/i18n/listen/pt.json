@@ -2184,6 +2184,8 @@
 "{} could not play this song: {}": "{} não conseguiu tocar esta música: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} tema(s) personalizado(s){} em {}. Adicione ficheiros .json ou .toml; overrides.json|toml altera as cores, raios, espaçamentos e tamanhos de letra de qualquer tema.",
 "{} was scanned again.": "{} foi analisado novamente.",
+"Could not change the playlist: {}": "Não foi possível alterar a playlist: {}",
+"Could not create the playlist: {}": "Não foi possível criar a playlist: {}",
 "{} days": "{} dias",
 "{} doesn't exist": "{} não existe",
 "{} downloads failed (see Downloads).": "{} transferências falharam (consulte Transferências).",

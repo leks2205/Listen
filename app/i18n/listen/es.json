@@ -1917,6 +1917,8 @@
 "{} could not play this song: {}": "{} no pudo reproducir esta canción: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} tema(s) personalizado(s){} en {}. Añade archivos .json o .toml; overrides.json|toml cambia los colores, radios, espaciados y tamaños de fuente de cualquier tema.",
 "{} was scanned again.": "{} se ha vuelto a analizar.",
+"Could not change the playlist: {}": "No se pudo modificar la lista de reproducción: {}",
+"Could not create the playlist: {}": "No se pudo crear la lista de reproducción: {}",
 "{} days": "{} días",
 "{} doesn't exist": "{} no existe",
 "{} downloads failed (see Downloads).": "Fallaron {} descargas (consulta Descargas).",

@@ -2528,6 +2528,8 @@
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} कस्टम थीम{} {} में। .json या .toml फ़ाइलें जोड़ें; overrides.json|toml किसी भी थीम के रंग, त्रिज्या, अंतर और फ़ॉन्ट आकार बदलती है।",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} कस्टम थीम{} {} में। .json या .toml फ़ाइलें जोड़ें; overrides.json|toml किसी भी थीम के रंग, त्रिज्या, अंतर और फ़ॉन्ट आकार बदलती है।",
 "{} was scanned again.": "{} फिर से स्कैन किया गया।",
+"Could not change the playlist: {}": "प्लेलिस्ट बदली नहीं जा सकी: {}",
+"Could not create the playlist: {}": "प्लेलिस्ट बनाई नहीं जा सकी: {}",
 "{} days": "{} दिन",
 "{} did not answer within {} s": "{} ने {} सेकंड में जवाब नहीं दिया",
 "{} doesn't exist": "{} मौजूद नहीं है",

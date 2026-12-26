@@ -78,7 +78,7 @@ The strip is cached per playlist for ten minutes, so scrolling up and down or co
 
 ### Name, description, visibility and cover
 
-Right-click the playlist (in the sidebar, the Playlists page or its own page) and choose **Edit playlist...**. Change the **Name**, **Description** or **Public**, and press **Save**. This is also how you rename a playlist. On YouTube Music the window reminds you that the current description and visibility are not shown; only the changes you make are sent.
+Right-click the playlist (in the sidebar, the Playlists page or its own page) and choose **Edit playlist...**. Change the **Name**, **Description** or **Public**, and press **Save**. This is also how you rename a playlist. On YouTube Music the window reminds you that the current description and visibility are not shown; only the changes you make are sent. If the server takes only a part of them (the name, but not the cover), Listen says why and the window stays open, so that **Save** can send the rest again. The same goes for a new playlist whose description was not accepted.
 
 If your Navidrome server can store playlist covers, a small **+** button appears over the cover of your own playlists. The **+** asks for an image file (PNG, JPEG, WebP or GIF, up to 10 MB). Next to it, a bin removes a cover that was uploaded; it is not there while the playlist shows a cover the server made from its songs.
 

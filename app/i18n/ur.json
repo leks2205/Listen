@@ -2644,6 +2644,8 @@
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} حسبِ ضرورت تھیم{} میں {}۔ .json یا .toml فائلیں شامل کریں؛ overrides.json|toml کسی بھی تھیم کے رنگ، رداس، فاصلے اور فونٹ سائز بدلتی ہے۔",
 "{} dB": "{} dB",
 "{} was scanned again.": "{} دوبارہ اسکین ہو گیا۔",
+"Could not change the playlist: {}": "پلے لسٹ تبدیل نہیں ہو سکی: {}",
+"Could not create the playlist: {}": "پلے لسٹ نہیں بن سکی: {}",
 "{} days": "{} دن",
 "{} did not answer within {} s": "{} نے {} سیکنڈ میں جواب نہیں دیا",
 "{} doesn't exist": "{} موجود نہیں",

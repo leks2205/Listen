@@ -1954,6 +1954,8 @@
 "{} could not play this song: {}": "{} kon dit nummer niet afspelen: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} aangepast(e) thema('s){} in {}. Voeg .json- of .toml-bestanden toe; overrides.json|toml wijzigt kleuren, stralen, afstanden en lettergroottes van elk thema.",
 "{} was scanned again.": "{} is opnieuw gescand.",
+"Could not change the playlist: {}": "Kon de afspeellijst niet wijzigen: {}",
+"Could not create the playlist: {}": "Kon de afspeellijst niet maken: {}",
 "{} days": "{} dagen",
 "{} doesn't exist": "{} bestaat niet",
 "{} downloads failed (see Downloads).": "{} downloads mislukt (zie Downloads).",

@@ -1947,6 +1947,8 @@
 "{} could not play this song: {}": "{} n'a pas pu lire ce titre : {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} thème(s) personnalisé(s){} dans {}. Ajoutez des fichiers .json ou .toml ; overrides.json|toml modifie les couleurs, rayons, espacements et tailles de police de n'importe quel thème.",
 "{} was scanned again.": "{} a été réanalysé.",
+"Could not change the playlist: {}": "Impossible de modifier la liste de lecture : {}",
+"Could not create the playlist: {}": "Impossible de créer la liste de lecture : {}",
 "{} days": "{} jours",
 "{} doesn't exist": "{} n'existe pas",
 "{} downloads failed (see Downloads).": "{} téléchargements ont échoué (voir Téléchargements).",

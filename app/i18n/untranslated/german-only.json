@@ -27,8 +27,6 @@
 "Continuing from {}.",
 "Corrects your headphones to a neutral sound (AutoEq profiles, applied before the equalizer). The profile belongs to an output: it switches when you change between Bluetooth and wired.",
 "Could not build the mix: {}",
-"Could not change the playlist: {}",
-"Could not create the playlist: {}",
 "Could not look up this song: {}",
 "Could not merge: {}",
 "Credits",

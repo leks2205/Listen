@@ -11,6 +11,8 @@ pub(crate) struct Server {
     pub playlists: Mutex<Vec<(Playlist, Vec<Song>)>>,
     /// It refuses every change.
     pub refuses: AtomicBool,
+    /// It refuses the changes whose text in `told` starts like this.
+    pub refuses_to: Mutex<Option<&'static str>>,
     /// The changes asked for, in the order they arrived.
     pub told: Mutex<Vec<String>>,
     /// The changes made, in the order they were done.
@@ -63,7 +65,8 @@ impl Server {
         self.told.lock().unwrap().push(what.clone());
         let takes = self.takes.lock().unwrap().pop().unwrap_or(5);
         tokio::time::sleep(Duration::from_millis(takes)).await;
-        if self.refuses.load(Ordering::SeqCst) {
+        let refused = self.refuses_to.lock().unwrap().is_some_and(|start| what.starts_with(start));
+        if refused || self.refuses.load(Ordering::SeqCst) {
             return Err(SourceError::Network("down".into()));
         }
         self.done.lock().unwrap().push(what);
@@ -79,6 +82,7 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
     let server = Arc::new(Server {
         playlists: Mutex::new(vec![(playlist("p"), songs.iter().map(|id| song(id)).collect())]),
         refuses: false.into(),
+        refuses_to: Mutex::default(),
         told: Mutex::default(),
         done: Mutex::default(),
         takes: Mutex::default(),
@@ -169,6 +173,19 @@ impl MusicSource for Server {
         let songs = songs.iter().map(|id| song(id)).collect();
         self.playlists.lock().unwrap().push((playlist(name), songs));
         Ok(playlist(name))
+    }
+    async fn update_playlist(
+        &self,
+        id: &str,
+        update: &listen_source::PlaylistUpdate,
+    ) -> listen_source::Result<()> {
+        self.told(format!("update {id}")).await?;
+        for (p, _) in self.playlists.lock().unwrap().iter_mut().filter(|(p, _)| p.id == id) {
+            p.name = update.name.clone().unwrap_or(p.name.clone());
+            p.description = update.comment.clone().or(p.description.clone());
+            p.public = update.public.unwrap_or(p.public);
+        }
+        Ok(())
     }
     async fn delete_playlist(&self, id: &str) -> listen_source::Result<()> {
         self.told(format!("delete {id}")).await?;

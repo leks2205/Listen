@@ -2200,6 +2200,8 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "사용자 지정 테마 {}개{}({}). .json 또는 .toml 파일을 추가하세요. overrides.json|toml은 모든 테마의 색상, 모서리 반경, 간격, 글꼴 크기를 변경합니다.",
 "{} dB": "{} dB",
 "{} was scanned again.": "{} 다시 스캔이 끝났습니다.",
+"Could not change the playlist: {}": "플레이리스트를 변경할 수 없습니다: {}",
+"Could not create the playlist: {}": "플레이리스트를 만들 수 없습니다: {}",
 "{} days": "{}일",
 "{} doesn't exist": "{}이(가) 존재하지 않음",
 "{} downloads failed (see Downloads).": "다운로드 {}개에 실패했습니다(다운로드 참조).",
