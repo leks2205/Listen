@@ -4391,6 +4391,7 @@ impl Listen {
                 // The user chose it and still waits for it.
                 let chosen = self.connecting_to.as_ref() == Some(&id) && !self.adding_server;
                 self.connect_ended(&id);
+                let waited_for = self.connecting_to.clone().filter(|_| !self.adding_server);
                 // What is kept of its library was read before.
                 self.lists.forget_albums(&id);
                 self.list_queries.parked_library_anew(&id);
@@ -4424,7 +4425,12 @@ impl Listen {
                         None => self.source.is_none(),
                     };
                 let task = if browse {
-                    self.on_connected(id.clone(), handle.0)
+                    let opened = self.on_connected(id.clone(), handle.0);
+                    // The user clicked another one that is not there yet (Listen has just started).
+                    if let Some(id) = waited_for {
+                        self.connect_begins(&id);
+                    }
+                    opened
                 } else {
                     // A background connection: available for switching and playback.
                     self.sources.insert(id.clone(), handle.0);

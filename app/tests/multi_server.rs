@@ -297,6 +297,40 @@ fn every_connect_ends() {
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
 
+/// The app starts with "a" as its server and "b" in the background; nothing is open yet.
+#[test]
+fn a_server_clicked_during_startup_is_opened() {
+    let id = |s: &str| ServerId(s.into());
+    let ok = |s: &str| Message::Connected(ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |s: &str| Message::Connected(ServerId(s.into()), Err("no answer".into()));
+    let switch = |s: &str| Message::SwitchServer(ServerId(s.into()));
+    let rows = [
+        (vec![ok("a"), ok("b")], "a"),
+        (vec![switch("b"), ok("a"), ok("b")], "b"),
+        (vec![switch("b"), ok("b"), ok("a")], "b"),
+        (vec![switch("b"), failed("a"), ok("b")], "b"),
+        (vec![switch("b"), ok("a"), failed("b")], "a"),
+        // Back to "a", or to the sign-in page.
+        (vec![switch("b"), ok("a"), switch("a"), ok("b")], "a"),
+        (vec![switch("b"), switch("a"), ok("a"), ok("b")], "a"),
+        (vec![switch("b"), Message::AddServer, ok("a"), ok("b")], "a"),
+    ];
+    for (messages, browsed) in rows {
+        let what = format!("{messages:?}").replace("ServerId", "");
+        let mut state = common::boot_offline();
+        state.config.servers = vec![local("a"), local("b")];
+        state.config.active_server = Some(id("a"));
+        for start in ["a", "b"] {
+            let _ = state.update(Message::RescanServer(id(start), false));
+        }
+        for m in messages {
+            let _ = state.update(m);
+        }
+        assert_eq!(state.config.active_server, Some(id(browsed)), "{what}");
+        assert!(!state.connecting && !state.still_connecting(&id("a")) && !state.still_connecting(&id("b")));
+    }
+}
+
 /// A connect that was started before its server was edited or removed changes nothing any more.
 #[test]
 fn only_the_newest_connect_counts() {
