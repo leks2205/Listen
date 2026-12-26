@@ -237,10 +237,8 @@ fn modal_layers<'a>(panel: Element<'a, Message>, close: Message) -> [Element<'a,
 /// of them comes or goes.
 pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    let mut out = stack![root];
-    if let Some(modal) = &state.overlay.modal {
-        let close = Message::Overlay(OverlayMsg::CloseModal);
-        let panel = match modal {
+    let panel = state.overlay.modal.as_ref().and_then(|modal| {
+        match modal {
             Modal::Confirm(c) => Some(confirm_panel(t, c)),
             Modal::Custom(crate::app::palette::MODAL_KEY) => Some(super::palette::panel(state)),
             Modal::Custom(crate::app::smart_playlist::MODAL_KEY) => Some(super::smart_playlist::panel(state)),
@@ -259,10 +257,11 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
                     modal_panel_sized(t, title, fit_body(state, body), actions, width)
                 })
             }
-        };
-        if let Some(panel) = panel {
-            out = out.extend(modal_layers(panel, close));
         }
+    });
+    let mut out = stack![super::unheard::unheard(root, panel.is_some())];
+    if let Some(panel) = panel {
+        out = out.extend(modal_layers(panel, Message::Overlay(OverlayMsg::CloseModal)));
     }
     if let Some(toasts) = toasts(state) {
         out = out.push(toasts);

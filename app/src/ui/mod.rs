@@ -54,6 +54,7 @@ pub mod song_links;
 pub mod songs;
 pub mod tip;
 pub mod title_bar;
+pub mod unheard;
 pub mod update_dialog;
 pub mod visualizer;
 pub mod waveform;

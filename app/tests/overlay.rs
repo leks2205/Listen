@@ -2,15 +2,19 @@
 
 mod common;
 
+use iced::advanced::InputMethod;
 use iced::advanced::widget::Id;
 use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
 use iced::advanced::widget::operation::{Focusable, Operation, Scrollable};
+use iced::event::Status;
+use iced::keyboard::Key;
+use iced::keyboard::key::{Named, NativeCode, Physical};
 use iced::{Rectangle, Vector};
 use iced_runtime::user_interface::{Cache, UserInterface};
 use iced_test::simulator::Simulator;
 use listen::app::list::{ListId, ListMenu};
 use listen::app::list_query::ListQueryMsg;
-use listen::app::menu::{MenuMsg, MenuTarget};
+use listen::app::menu::{MenuAction, MenuMsg, MenuTarget};
 use listen::app::overlay::{Confirm, OverlayMsg, Toast};
 use listen::app::{Listen, Message, Route};
 use listen::{Args, demo};
@@ -150,6 +154,50 @@ impl Frames {
         ui.operate(&self.renderer, &mut widgets);
         self.cache = ui.into_cache();
         widgets
+    }
+
+    /// Presses `key` as the window gets it: the messages it caused, and whether no widget took it (only then
+    /// it reaches the hotkeys and the Escape that closes a dialog).
+    fn press(&mut self, s: &Listen, key: Key) -> (Vec<Message>, bool) {
+        let text = match &key {
+            Key::Character(c) => Some(c.clone()),
+            _ => None,
+        };
+        let press = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: Physical::Unidentified(NativeCode::Unidentified),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::default(),
+            text,
+            repeat: false,
+        });
+        let (messages, status, _) = self.send(s, press);
+        (messages, status == Status::Ignored)
+    }
+
+    /// Sends `event`; also tells whether a text field asks for the input method.
+    fn send(&mut self, s: &Listen, event: iced::Event) -> (Vec<Message>, Status, bool) {
+        let mut ui = UserInterface::build(
+            s.view(),
+            s.window_size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        let mut messages = Vec::new();
+        let (state, statuses) = ui.update(
+            &[event],
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        self.cache = ui.into_cache();
+        let ime = matches!(
+            state,
+            iced_runtime::user_interface::State::Updated { input_method: InputMethod::Enabled { .. }, .. }
+        );
+        (messages, statuses[0], ime)
     }
 }
 
@@ -291,4 +339,93 @@ fn the_queue_panel_and_the_title_bar_leave_the_page_alone() {
         }
     }
     assert!(lost.is_empty(), "the page started over with {lost:?}");
+}
+
+/// The keys a dialog has no use for go to the hotkeys and close it (Escape); they never reach the text field
+/// of the page behind it, although that one keeps the focus for afterwards.
+#[test]
+fn typing_in_a_dialog_does_not_reach_the_page_behind_it() {
+    let letter = || Key::Character("x".into());
+    let redraw = || iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()));
+    let commit = || iced::Event::InputMethod(iced::advanced::input_method::Event::Commit("か".into()));
+    let page = |route: Route| {
+        let mut s = state();
+        let _ = s.update(Message::Navigate(route));
+        s.config.settings.settings_tab = listen_core::settings::SettingsTab::Advanced; // Enter imports a file
+        s
+    };
+    let mut wrong = Vec::new();
+    let dialogs: [(&str, Route, Change); 3] = [
+        ("a question over Tracks", Route::Tracks, |s| {
+            s.confirm(Confirm::new("Delete it?", "Really?", Message::Noop));
+        }),
+        ("a question over the settings", Route::Settings, |s| {
+            s.confirm(Confirm::new("Import the settings?", "Really?", Message::Noop));
+        }),
+        ("a song's details", Route::Tracks, |s| {
+            let song = s.library.songs[0].clone();
+            let _ = s.update(Message::Menu(MenuMsg::OpenAt(MenuTarget::song(&song), iced::Point::ORIGIN)));
+            let _ = s.update(Message::Menu(MenuMsg::Do(MenuAction::GetInfo)));
+        }),
+    ];
+    for (name, route, open) in dialogs {
+        let mut s = page(route);
+        let mut frames = Frames::new();
+        frames.frame(&s, true);
+        let (messages, ignored) = frames.press(&s, letter());
+        assert!(!messages.is_empty() && !ignored, "{name}: the page's field has the focus");
+        assert!(frames.send(&s, redraw()).2, "{name}: and the input method");
+        open(&mut s);
+        assert!(s.overlay.modal.is_some(), "{name}");
+        for key in [letter(), Key::Named(Named::Enter), Key::Named(Named::Escape)] {
+            let (messages, ignored) = frames.press(&s, key.clone());
+            if !messages.is_empty() || !ignored {
+                wrong.push(format!("{name}: {key:?} sent {messages:?}, free for the hotkeys: {ignored}"));
+            }
+        }
+        if !frames.send(&s, commit()).0.is_empty() {
+            wrong.push(format!("{name}: the input method wrote into the page"));
+        }
+        if frames.send(&s, redraw()).2 {
+            wrong.push(format!("{name}: the page holds the input method"));
+        }
+        s.overlay.modal = None;
+        let (messages, _) = frames.press(&s, letter());
+        if messages.is_empty() {
+            wrong.push(format!("{name}: the page's field lost the focus"));
+        }
+    }
+
+    // Ctrl pressed over the page and released in the dialog it opened (Ctrl+K) is not held afterwards.
+    let ctrl = |m| iced::Event::Keyboard(iced::keyboard::Event::ModifiersChanged(m));
+    let mut s = page(Route::Tracks);
+    let mut frames = Frames::new();
+    frames.frame(&s, true);
+    frames.send(&s, ctrl(iced::keyboard::Modifiers::CTRL));
+    s.open_modal(listen::app::palette::MODAL_KEY);
+    frames.send(&s, ctrl(iced::keyboard::Modifiers::default()));
+    s.overlay.modal = None;
+    let (messages, _) = frames.press(&s, Key::Character("c".into()));
+    assert!(!messages.is_empty(), "the page's field still writes");
+    drop(frames);
+
+    // A dialog's own field takes the keys.
+    let mut s = page(Route::Tracks);
+    s.open_modal(listen::app::palette::MODAL_KEY);
+    let mut frames = Frames::new();
+    frames.frame(&s, true);
+    let (messages, ignored) = frames.press(&s, letter());
+    assert!(!ignored && matches!(messages[..], [Message::Palette(_)]), "{messages:?}");
+    drop(frames);
+
+    // A toast leaves the typing alone; the full-screen player has the page's place, and its field is gone.
+    let mut s = page(Route::Tracks);
+    let mut frames = Frames::new();
+    frames.frame(&s, true);
+    s.toast_info("Saved.".into());
+    assert!(!frames.press(&s, letter()).1, "typing goes on under a toast");
+    s.fullscreen = true;
+    let (messages, ignored) = frames.press(&s, letter());
+    assert!(messages.is_empty() && ignored, "the full-screen player: {messages:?}");
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }
