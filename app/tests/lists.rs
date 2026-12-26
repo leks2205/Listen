@@ -385,6 +385,16 @@ fn keys_do_not_reach_the_page_behind_a_dialog() {
 }
 
 #[test]
+fn a_dialog_that_has_nothing_to_show_any_more_does_not_hold_the_keys() {
+    let mut s = tracks();
+    ctrl_click(&mut s, &titles()[3]);
+    // The word it explained is gone.
+    s.open_modal(listen::app::lyrics_state::GLOSS_MODAL);
+    key(&mut s, Named::Enter, Modifiers::default());
+    assert_eq!(current_title(&s), titles()[3]);
+}
+
+#[test]
 fn enter_plays_nothing_behind_a_question_in_the_menu_or_the_full_screen_player() {
     use listen::app::menu::{MenuAction, MenuMsg, MenuPage, MenuTarget};
     let mut s = tracks();

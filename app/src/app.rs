@@ -3562,6 +3562,10 @@ impl Listen {
         {
             return self.on_menu(menu::MenuMsg::Key(k));
         }
+        // A dialog that has nothing to show any more is not open.
+        if self.overlay.modal.is_some() && ui::overlay::dialog(self).is_none() {
+            self.close_modal();
+        }
         // Esc cancels a confirmation or closes a dialog. The palette handles its own Esc (back, then close).
         if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
             && self.menu.is_none()

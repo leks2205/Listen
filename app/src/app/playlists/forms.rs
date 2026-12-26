@@ -420,6 +420,20 @@ mod tests {
     }
 
     #[test]
+    fn the_dialog_stays_open_when_a_playlist_behind_it_has_loaded() {
+        use crate::app::test_server::{connected, run};
+        let (mut s, server) = connected(&["1"]);
+        let songs = vec![crate::app::test_server::song("2")];
+        server.playlists.lock().unwrap().push((crate::app::test_server::playlist("q"), songs));
+        let open = s.open_playlist("q".into());
+        let _ = s.update(Message::PlaylistPage(PlaylistPageMsg::Create(vec![])));
+        let _ = s.update(Message::PlaylistPage(PlaylistPageMsg::FormName("Road".into())));
+        run(&mut s, open);
+        assert_eq!(s.playlist_page.id.as_deref(), Some("q"));
+        assert_eq!(s.playlist_page.form.as_ref().map(|f| f.name.as_str()), Some("Road"));
+    }
+
+    #[test]
     fn an_edit_sends_only_what_changed() {
         let mut f = form(Capabilities::PLAYLIST_UPDATE);
         assert_eq!(f.update(), PlaylistUpdate::default());

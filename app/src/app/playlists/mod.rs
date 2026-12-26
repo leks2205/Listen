@@ -504,6 +504,8 @@ impl Listen {
             let page = std::mem::take(&mut self.playlist_page);
             self.playlist_page = PlaylistPage {
                 id: Some(id.clone()),
+                // The dialog belongs to the button that opened it, not to the page.
+                form: page.form,
                 recent: page.recent,
                 turns: page.turns,
                 list: page.list,

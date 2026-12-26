@@ -232,33 +232,36 @@ fn modal_layers<'a>(panel: Element<'a, Message>, close: Message) -> [Element<'a,
     [opaque(backdrop), centred.into()]
 }
 
+/// The open modal; `None` when there is none, or nothing is left of what it was about.
+pub fn dialog(state: &Listen) -> Option<Element<'_, Message>> {
+    let t = state.tokens;
+    match state.overlay.modal.as_ref()? {
+        Modal::Confirm(c) => Some(confirm_panel(t, c)),
+        Modal::Custom(crate::app::palette::MODAL_KEY) => Some(super::palette::panel(state)),
+        Modal::Custom(crate::app::smart_playlist::MODAL_KEY) => Some(super::smart_playlist::panel(state)),
+        Modal::Custom(key) if super::item::is_modal(key) => super::item::panel(state, key),
+        Modal::Custom(key) if super::lyrics::is_modal(key) => super::lyrics::panel(state, key),
+        Modal::Custom(key) => {
+            custom_modal(state, key).map(|(title, body, actions)| {
+                // The visualizer options need more room than the usual dialog.
+                let width = if *key == crate::app::viz::MODAL {
+                    620.0
+                } else if *key == crate::app::updater::MODAL {
+                    560.0
+                } else {
+                    MODAL_WIDTH
+                };
+                modal_panel_sized(t, title, fit_body(state, body), actions, width)
+            })
+        }
+    }
+}
+
 /// `root` with the open modal and the toasts on top. One stack in every case, `root` first and the toasts
 /// last, so that neither the page nor an open modal loses its scroll position or the typing focus when one
 /// of them comes or goes.
 pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, Message> {
-    let t = state.tokens;
-    let panel = state.overlay.modal.as_ref().and_then(|modal| {
-        match modal {
-            Modal::Confirm(c) => Some(confirm_panel(t, c)),
-            Modal::Custom(crate::app::palette::MODAL_KEY) => Some(super::palette::panel(state)),
-            Modal::Custom(crate::app::smart_playlist::MODAL_KEY) => Some(super::smart_playlist::panel(state)),
-            Modal::Custom(key) if super::item::is_modal(key) => super::item::panel(state, key),
-            Modal::Custom(key) if super::lyrics::is_modal(key) => super::lyrics::panel(state, key),
-            Modal::Custom(key) => {
-                custom_modal(state, key).map(|(title, body, actions)| {
-                    // The visualizer options need more room than the usual dialog.
-                    let width = if *key == crate::app::viz::MODAL {
-                        620.0
-                    } else if *key == crate::app::updater::MODAL {
-                        560.0
-                    } else {
-                        MODAL_WIDTH
-                    };
-                    modal_panel_sized(t, title, fit_body(state, body), actions, width)
-                })
-            }
-        }
-    });
+    let panel = dialog(state);
     let mut out = stack![super::unheard::unheard(root, panel.is_some())];
     if let Some(panel) = panel {
         out = out.extend(modal_layers(panel, Message::Overlay(OverlayMsg::CloseModal)));
