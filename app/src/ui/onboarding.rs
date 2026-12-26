@@ -15,11 +15,8 @@ use iced::widget::{
 use iced::{Alignment, Element, Length, Padding};
 
 fn para<'a>(state: &'a Listen, s: &'static str) -> Element<'a, Message> {
-    crate::ui::t_text(s)
-        .font(crate::appearance::current_font())
-        .size(metrics::font_sm())
-        .color(state.tokens.muted)
-        .into()
+    let text = super::wrapped(s, metrics::font_sm(), state.tokens.muted);
+    super::aligned::fitted(crate::i18n::tr(s), text)
 }
 
 /// The title of a step; a long one wraps in a small window.
@@ -54,7 +51,7 @@ fn feature<'a>(
         .label(crate::i18n::tr(name))
         .size(18)
         .text_size(metrics::font_md())
-        .font(super::font(Weight::Medium));
+        .font(super::font_for(crate::i18n::tr(name), super::font(Weight::Medium)));
     if let Some(f) = msg {
         b = b.on_toggle(f);
     }

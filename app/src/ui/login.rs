@@ -50,7 +50,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
         if primary { b.style(style::primary_button(t)) } else { b.style(style::default_button(t)) }
     };
     let para = |s: &'static str| {
-        crate::ui::t_text(s).font(crate::appearance::current_font()).size(metrics::font_sm()).color(t.muted)
+        crate::ui::aligned::fitted(crate::i18n::tr(s), crate::ui::wrapped(s, metrics::font_sm(), t.muted))
     };
 
     let tab = |kind: SourceKind, title: &'static str| {

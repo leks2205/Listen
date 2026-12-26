@@ -70,12 +70,10 @@ pub(super) fn servers(state: &Listen) -> Option<Element<'_, Message>> {
         // The name and the detail line wrap inside their column (they were one unbroken line that
         // ran under the buttons).
         let text = column![
-            iced::widget::text(server.name.clone())
-                .font(crate::ui::font(Weight::Medium))
+            crate::ui::verbatim(server.name.clone(), crate::ui::font(Weight::Medium))
                 .size(metrics::font_md())
                 .color(t.foreground),
-            iced::widget::text(detail)
-                .font(crate::appearance::current_font())
+            crate::ui::verbatim(detail, crate::ui::font(Weight::Normal))
                 .size(metrics::font_sm())
                 .color(t.muted),
         ]

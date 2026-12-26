@@ -249,8 +249,7 @@ fn rail_playlists(state: &Listen) -> Element<'_, Message> {
     col = col.push(
         button(super::aligned::aligned(
             crate::i18n::tr("Playlists"),
-            crate::ui::t_text("Playlists")
-                .font(super::font(Weight::Semibold))
+            crate::ui::text_in("Playlists", super::font(Weight::Semibold))
                 .size(metrics::font_xs())
                 .color(t.muted),
             iced::alignment::Horizontal::Center,

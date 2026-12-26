@@ -107,7 +107,8 @@ fn is_hangul(c: char) -> bool {
 }
 
 /// Scripts Inter doesn't cover, each drawn with its own system font: iced's fallback
-/// splits Hangul syllables and mis-shapes Indic conjuncts.
+/// splits Hangul syllables, mis-shapes Indic conjuncts and draws medium or semibold Arabic, Hebrew and Thai with
+/// whatever font has that weight, monospaced ones too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     Hangul,
@@ -115,10 +116,13 @@ enum Script {
     Arabic,
     Bengali,
     Devanagari,
+    Hebrew,
+    Thai,
 }
 
 impl Script {
-    const ALL: [Script; 5] = [Self::Hangul, Self::Han, Self::Arabic, Self::Bengali, Self::Devanagari];
+    const ALL: [Script; 7] =
+        [Self::Hangul, Self::Han, Self::Arabic, Self::Bengali, Self::Devanagari, Self::Hebrew, Self::Thai];
 
     fn of(c: char) -> Option<Script> {
         match c {
@@ -133,6 +137,8 @@ impl Script {
             | '\u{FE70}'..='\u{FEFF}' => Some(Self::Arabic),
             '\u{0980}'..='\u{09FF}' => Some(Self::Bengali),
             '\u{0900}'..='\u{097F}' => Some(Self::Devanagari),
+            '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}' => Some(Self::Hebrew),
+            '\u{0E00}'..='\u{0E7F}' => Some(Self::Thai),
             _ => None,
         }
     }
@@ -156,15 +162,17 @@ impl Script {
             Self::Arabic => &["Noto Sans Arabic", "Noto Naskh Arabic", "Segoe UI", "Tahoma"],
             Self::Bengali => &["Noto Sans Bengali", "Nirmala UI", "Vrinda"],
             Self::Devanagari => &["Noto Sans Devanagari", "Nirmala UI", "Mangal"],
+            Self::Hebrew => &["Noto Sans Hebrew", "Segoe UI", "Arial"],
+            Self::Thai => &["Noto Sans Thai", "Leelawadee UI", "Tahoma"],
         }
     }
 
     /// The first preferred font that is installed (looked up once per script).
     fn family(self) -> Option<&'static str> {
-        static FAMILIES: OnceLock<[Option<&'static str>; 5]> = OnceLock::new();
+        static FAMILIES: OnceLock<[Option<&'static str>; 7]> = OnceLock::new();
         let all = FAMILIES.get_or_init(|| {
             let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() else {
-                return [None; 5];
+                return [None; 7];
             };
             let db = fonts.raw().db();
             Script::ALL.map(|script| {
