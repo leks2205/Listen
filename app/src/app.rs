@@ -3611,9 +3611,14 @@ impl Listen {
         } else {
             Default::default()
         };
+        // Behind a dialog only the player is within reach, as from another window.
+        let covered = self.overlay.modal.is_some();
+        let anywhere =
+            |id: &str| listen_core::settings::hotkey_action(id).is_some_and(|action| action.allow_global);
         let actions: Vec<String> =
             crate::hotkeys::actions_for(&self.config.settings.hotkeys, &global, &name, modifiers)
                 .into_iter()
+                .filter(|id| !covered || anywhere(id))
                 .map(str::to_string)
                 .collect();
         let mut tasks = Vec::new();

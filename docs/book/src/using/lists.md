@@ -141,7 +141,7 @@ Shuffle play, the Auto-DJ and the AI DJ do not depend on it. The other rows of t
 
 ## Keyboard
 
-Keys act on the list you are looking at, when no text field has the focus.
+Keys act on the list you are looking at, when no text field has the focus and no dialog is open.
 
 | Key | Action |
 |---|---|
