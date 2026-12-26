@@ -134,7 +134,10 @@ pub fn file_manager_commands(path: &Path) -> Vec<Vec<String>> {
     if cfg!(target_os = "macos") {
         return vec![vec!["open".into(), "-R".into(), p]];
     }
-    let uri = url::Url::from_file_path(path).map(String::from).unwrap_or_else(|_| format!("file://{p}"));
+    // dbus-send splits an array at its commas.
+    let uri = url::Url::from_file_path(path)
+        .map_or_else(|_| format!("file://{p}"), String::from)
+        .replace(',', "%2C");
     let folder = path.parent().unwrap_or(path).display().to_string();
     vec![
         // FileManager1.ShowItems selects the file in Dolphin, Nautilus, Nemo, ...
@@ -162,8 +165,12 @@ pub fn show_in_file_manager(path: &Path) {
             tracing::warn!("Explorer did not open for {}: {e}", path.display());
         }
     }
+    // The file manager answers when it has opened, which can take a while.
     #[cfg(not(windows))]
-    show_with_commands(path);
+    {
+        let path = path.to_path_buf();
+        std::thread::spawn(move || show_with_commands(&path));
+    }
 }
 
 #[cfg(not(windows))]
@@ -469,6 +476,9 @@ mod tests {
         assert_eq!(cmds[0][0], "dbus-send");
         assert!(cmds[0].contains(&"array:string:file:///music/a%20b/x.flac".to_string()));
         assert_eq!(cmds[1], ["xdg-open", "/music/a b"]);
+        // dbus-send splits an array at its commas.
+        let cmds = file_manager_commands(Path::new("/music/A, B/1, 2 #%.flac"));
+        assert!(cmds[0].contains(&"array:string:file:///music/A%2C%20B/1%2C%202%20%23%25.flac".to_string()));
     }
 
     #[test]
