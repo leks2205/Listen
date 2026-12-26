@@ -1495,7 +1495,7 @@ mod tests {
         drop(lookup);
         let found = ["[00:01.00]하나", "[00:01.00]둘"].map(listen_lyrics::parse_lrc).to_vec();
         let lookup = s.lyrics_ui.lookup;
-        let mut act = |s: &mut Listen, msg: LyricsMsg| {
+        let act = |s: &mut Listen, msg: LyricsMsg| {
             let task = say(s, msg);
             run(s, task);
             asked.swap(0, Ordering::SeqCst)
