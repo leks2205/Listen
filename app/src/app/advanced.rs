@@ -903,8 +903,11 @@ enabled = true
         same("lyrics.sources.0", Source::ALL.map(|s| s.name().to_string()).to_vec());
         let kinds = listen_source::nsp::fields::Kind::NAMES;
         same("query_builder.tags.0.kind", kinds.map(|(name, _)| name.to_string()).to_vec());
-        let translate = listen_lyrics::translate::LANGUAGES.iter().map(|(c, _)| c.to_string()).collect();
-        same("lyrics.translation_target_language", translate);
+        for (code, _) in listen_lyrics::translate::LANGUAGES {
+            let json = serde_json::json!({ "lyrics": { "translation_target_language": code } }).to_string();
+            let r = listen_core::settings::import_json(&Default::default(), &json).unwrap();
+            assert_eq!((r.issues, r.settings.lyrics.translation_target_language), (vec![], code.to_string()));
+        }
         let mut providers = names(&["", listen_lyrics::gemini::PROVIDER]);
         providers.extend(names(&listen_lyrics::translate::PROVIDERS));
         same("lyrics.translation_api_provider", providers);

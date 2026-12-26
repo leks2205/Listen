@@ -270,16 +270,15 @@ pub fn rows<'a>(state: &'a Listen, mk: Mk<'a, '_>, fetch: Element<'a, Message>) 
             switch(s.enable_netease_translation, LyricsSetting::NeteaseTranslation),
         ),
     ];
-    let lang = Lang(
-        LANGUAGES.iter().find(|(c, _)| *c == s.translation_target_language).map_or("en", |l| l.0),
-        LANGUAGES.iter().find(|(c, _)| *c == s.translation_target_language).map_or("English", |l| l.1),
-    );
+    let lang = LANGUAGES.iter().find(|(c, _)| *c == s.translation_target_language).map(|(c, n)| Lang(c, n));
     v.push(mk(
         "Translation language",
         "The language online translation translates into.",
-        pick_list(LANGUAGES.iter().map(|(c, n)| Lang(c, n)).collect::<Vec<_>>(), Some(lang), |l| {
+        pick_list(LANGUAGES.iter().map(|(c, n)| Lang(c, n)).collect::<Vec<_>>(), lang, |l| {
             set(LyricsSetting::TranslationLanguage(l.0.into()))
         })
+        // One from a Feishin file that is not in the list.
+        .placeholder(s.translation_target_language.clone())
         .into(),
     ));
     let mut providers_list = vec![Provider(String::new())];

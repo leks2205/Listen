@@ -19,7 +19,7 @@ The import works the same on Linux and Windows, because it only reads the file y
 
 ## What is imported
 
-Values that are missing from the file, or have a type Listen does not accept, keep their current value in Listen. Only what the file contains is applied.
+Values that are missing from the file, or have a type Listen does not accept, keep their current value in Listen. A number outside the range Listen can use becomes the nearest one it can. Only what the file contains is applied.
 
 | Area | Taken over |
 |---|---|

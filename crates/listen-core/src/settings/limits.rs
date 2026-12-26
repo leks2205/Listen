@@ -44,8 +44,9 @@ const LIMITS: &[(&str, Limit)] = &[
     ("artist.items.*.id", OneOf(|| ArtistSection::ALL.map(ArtistSection::id).to_vec())),
     ("artist.radio_count", Range(1.0, 100.0)),
     ("artist.release_types.*.id", OneOf(|| RELEASE_TYPES.map(|(id, ..)| id).to_vec())),
-    ("auto_dj.item_count", Range(1.0, 20.0)),
-    ("auto_dj.strategy", OneOf(|| vec!["similar", "random"])),
+    ("auto_dj.item_count", Range(1.0, 50.0)),
+    // The last one is an older word for `random`.
+    ("auto_dj.strategy", OneOf(|| vec!["similar", "random", "library_random"])),
     ("auto_dj.timing", Range(0.0, 100.0)),
     ("fullscreen.auto_open_minutes", Range(0.0, 120.0)),
     ("fullscreen.cover_size", Range(55.0, 100.0)),
@@ -81,7 +82,7 @@ const LIMITS: &[(&str, Limit)] = &[
     ("lyrics.scale_non_active", Range(0.5, 1.0)),
     ("lyrics.sources.*", OneOf(|| vec!["NetEase", "lrclib.net", "Genius", "SimpMusic"])),
     ("lyrics.translation_api_provider", OneOf(|| vec!["", "Microsoft Azure", "Google Cloud", "Gemini"])),
-    ("lyrics.translation_target_language", OneOf(translation_languages)),
+    ("lyrics.translation_target_language", Like(language_code, "pt-BR")),
     ("milkdrop.blend_time", Range(0.0, 10.0)),
     ("milkdrop.cycle_time", Range(1.0, 300.0)),
     ("milkdrop.max_fps", Range(0.0, MilkdropSettings::FPS_RANGE.1 as f32)),
@@ -127,13 +128,13 @@ const LIMITS: &[(&str, Limit)] = &[
     ("player_bar.button_size", Range(15.0, 30.0)),
     ("player_bar.info_items.*", OneOf(|| BADGES.iter().map(|(id, _)| *id).collect())),
     ("player_bar.right_controls.*.id", OneOf(|| RIGHT_CONTROLS.iter().map(|(id, _)| *id).collect())),
-    ("player_bar.skip_backward_secs", Range(0.0, 120.0)),
-    ("player_bar.skip_forward_secs", Range(0.0, 120.0)),
+    ("player_bar.skip_backward_secs", Range(0.0, 86_400.0)),
+    ("player_bar.skip_forward_secs", Range(0.0, 86_400.0)),
     ("player_bar.volume_wheel_step", Range(1.0, 20.0)),
     ("player_bar.volume_width", Range(25.0, 300.0)),
-    ("player_bar.waveform_bar_width", Range(1.0, 10.0)),
-    ("player_bar.waveform_delay_secs", Range(0.0, 10.0)),
-    ("player_bar.waveform_gap", Range(0.0, 10.0)),
+    ("player_bar.waveform_bar_width", Range(0.0, 20.0)),
+    ("player_bar.waveform_delay_secs", Range(0.0, 60.0)),
+    ("player_bar.waveform_gap", Range(0.0, 20.0)),
     ("player_bar.waveform_radius", Range(0.0, 20.0)),
     ("query_builder.tags.*.kind", OneOf(query_kinds)),
     ("queue.autosave_every", Range(1.0, 20.0)),
@@ -193,11 +194,11 @@ fn app_languages() -> Vec<&'static str> {
     ]
 }
 
-fn translation_languages() -> Vec<&'static str> {
-    vec![
-        "ar", "bg", "zh-Hans", "zh-Hant", "cs", "da", "nl", "en", "fi", "fr", "de", "el", "he", "hi", "hu",
-        "id", "it", "ja", "ko", "nb", "pl", "pt", "ro", "ru", "sk", "es", "sv", "th", "tr", "uk", "vi",
-    ]
+/// `en`, `pt-BR`, `zh-Hans`: Feishin's list is longer than Listen's, and the translation services know more too.
+fn language_code(s: &str) -> bool {
+    let mut parts = s.split('-');
+    parts.next().is_some_and(|p| (2..=3).contains(&p.len()) && p.chars().all(|c| c.is_ascii_lowercase()))
+        && parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 fn home_sections() -> Vec<&'static str> {
@@ -324,6 +325,44 @@ pub(super) fn refusal(path: &mut Vec<String>, value: &Value, themes: &[String]) 
         Theme => one_of(crate::theme::theme_names().map(|(id, _)| id).collect()),
     }?;
     Some(format!("{}: {value} ({allowed})", path.join(".")))
+}
+
+/// Brings what is not the same as in `old` into the limits: a number to the nearest allowed one, anything else
+/// back to the old value. An entry of a list that is not allowed goes; a list keeps its old entries when none is.
+pub(super) fn keep_within(path: &mut Vec<String>, value: &mut Value, old: Option<&Value>) {
+    if Some(&*value) == old {
+        return;
+    }
+    match value {
+        Value::Object(map) => {
+            for (k, v) in map {
+                path.push(k.clone());
+                keep_within(path, v, old.and_then(|o| o.get(k)));
+                path.pop();
+            }
+        }
+        Value::Array(list) if !list.is_empty() => {
+            list.retain_mut(|v| {
+                path.push("0".into());
+                keep_within(path, v, None);
+                let allowed = refusal(path, v, &[]).is_none();
+                path.pop();
+                allowed
+            });
+            if let (true, Some(old)) = (list.is_empty(), old) {
+                *value = old.clone();
+            }
+        }
+        _ if refusal(path, value, &[]).is_none() => {}
+        _ => match (value.as_f64(), limit_of(path), old) {
+            (Some(v), Some(Range(from, to)), _) => {
+                let v = v.clamp(f64::from(*from), f64::from(*to));
+                *value = if value.is_f64() { v.into() } else { (v as i64).into() };
+            }
+            (_, _, Some(old)) => *value = old.clone(),
+            _ => {}
+        },
+    }
 }
 
 #[cfg(test)]
