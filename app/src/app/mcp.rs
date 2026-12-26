@@ -1088,6 +1088,9 @@ impl Listen {
                         if !caps.contains(Capabilities::PLAYLIST_RENAME) {
                             return Err("This server can't rename playlists.".into());
                         }
+                        if !self.playlist_is_mine(&p) {
+                            return Err("This playlist can't be renamed.".into());
+                        }
                         let name = arg_str(args, "name").ok_or("name is missing")?.trim().to_string();
                         if name.is_empty() {
                             return Err("the name is empty".into());
@@ -1445,5 +1448,22 @@ mod tests {
             let now: Vec<_> = s.queue.iter().map(|i| i.song.id.clone()).collect();
             assert_eq!(now, order, "{moved:?} to {position}");
         }
+    }
+
+    #[test]
+    fn a_playlist_of_someone_else_is_not_renamed() {
+        let (mut s, server) = connected(&["a"]);
+        let mut theirs = playlist("p");
+        (theirs.editable, theirs.owner) = (false, Some("someone".into()));
+        let mut mine = playlist("p");
+        mine.owner = Some("me".into());
+        let r = known(&mut s, vec![Item::Playlist(theirs)]).remove(0);
+        let e = call(&mut s, "rename_playlist", json!({ "playlist": r, "name": "New" })).unwrap_err();
+        assert_eq!(e, "This playlist can't be renamed.");
+        assert!(server.told.lock().unwrap().is_empty());
+        let r = known(&mut s, vec![Item::Playlist(mine)]).remove(0);
+        // It gets as far as the server (which can't do it here).
+        let e = call(&mut s, "rename_playlist", json!({ "playlist": r, "name": "New" })).unwrap_err();
+        assert_ne!(e, "This playlist can't be renamed.");
     }
 }
