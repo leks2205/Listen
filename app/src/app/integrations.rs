@@ -733,7 +733,7 @@ impl Listen {
                         let q = AlbumQuery { search, start, limit, ..Default::default() };
                         match source.albums(&q).await {
                             Ok(page) => {
-                                let more = page.has_more();
+                                let more = page.has_more() && !page.items.is_empty();
                                 let items = page
                                     .items
                                     .iter()
@@ -784,7 +784,7 @@ impl Listen {
                         let q = SongQuery { search, start, limit, ..Default::default() };
                         match source.songs(&q).await {
                             Ok(page) => {
-                                let more = page.has_more();
+                                let more = page.has_more() && !page.items.is_empty();
                                 let items = page
                                     .items
                                     .iter()

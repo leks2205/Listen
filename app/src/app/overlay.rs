@@ -213,6 +213,15 @@ impl Listen {
     pub fn open_modal(&mut self, key: &'static str) {
         self.overlay.modal = Some(Modal::Custom(key));
     }
+    /// Closes the menus and small windows a button opened over the page; whether one was open.
+    pub(super) fn close_popovers(&mut self) -> bool {
+        let mut closed = self.list_queries.popup.take().is_some();
+        closed |= self.lists.menu.take().is_some();
+        closed |= self.sb.popup.take().is_some();
+        closed |= self.queue_ui.more_menu.take().is_some();
+        closed |= self.audio.popup.take().is_some();
+        closed | std::mem::take(&mut self.dlna.open)
+    }
     pub fn close_modal(&mut self) {
         self.overlay.modal = None;
     }

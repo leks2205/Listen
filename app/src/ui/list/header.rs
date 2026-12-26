@@ -9,8 +9,9 @@ use crate::app::list::{ConfigEdit, HPart, ITEMS_PER_PAGE_STEP, ListId, ListMsg};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
-use crate::ui::tip::{Position, tip};
-use crate::ui::{icon, label, label_w};
+use crate::ui::spread::spread;
+use crate::ui::tip::{Position, tip, tip_in_menu};
+use crate::ui::{button_label, data_label, data_label_w, icon, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, checkbox, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -20,7 +21,7 @@ use listen_core::settings::{
 use std::ops::Range;
 
 const HEADER_H: f32 = 40.0;
-const RESIZE_W: f32 = 6.0;
+pub(super) const RESIZE_W: f32 = 6.0;
 
 /// The label a column has in the header (icons for the narrow ones).
 /// `room` is the width the label may use, `row_size` the table's row height class (a title cell that
@@ -584,22 +585,25 @@ fn tool<'a>(
 }
 
 /// A list page header: title, count, Play buttons, sort / filter / search controls, display toggle.
-/// Pages using it draw the list with `ListView::no_header`.
+/// Pages using it draw the list with `ListView::no_header`. `playable`: the list has something to play, or it
+/// is not known yet; else the Play buttons are off.
 pub fn page_header<'a>(
     state: &'a Listen,
     id: &ListId,
     title: &'static str,
     count: String,
+    playable: bool,
 ) -> Element<'a, Message> {
-    page_header_with(state, id, title.to_string(), count, None)
+    page_header_with(state, id, crate::i18n::tr(title).to_string(), count, playable, None)
 }
 
-/// [`page_header`] with an owned title and an extra widget next to the Play buttons.
+/// [`page_header`] with a title that is user data (shown as it is) and an extra widget next to the Play buttons.
 pub fn page_header_with<'a>(
     state: &'a Listen,
     id: &ListId,
     title: String,
     count: String,
+    playable: bool,
     extra: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let t = state.tokens;
@@ -610,13 +614,17 @@ pub fn page_header_with<'a>(
     let play = |shuffle: bool, glyph: Icon, text: Option<&'static str>| {
         let content: Element<'a, Message> = match text {
             Some(text) => row![
-                icon(glyph, metrics::font_lg(), iced::Color::WHITE),
-                label_w(text, metrics::font_md(), iced::Color::WHITE, Weight::Semibold)
+                icon(
+                    glyph,
+                    metrics::font_lg(),
+                    style::alpha(iced::Color::WHITE, if playable { 1.0 } else { 0.6 })
+                ),
+                button_label(text, metrics::font_md(), Weight::Semibold)
             ]
             .spacing(metrics::space_sm())
             .align_y(Alignment::Center)
             .into(),
-            None => icon(glyph, metrics::font_lg(), t.foreground),
+            None => icon(glyph, metrics::font_lg(), if playable { t.foreground } else { style::dimmed(t) }),
         };
         button(content)
             .padding(Padding::from([6.0, if shuffle { 8.0 } else { 14.0 }]))
@@ -627,10 +635,15 @@ pub fn page_header_with<'a>(
                     style::primary_button(t)(theme, status)
                 }
             })
-            .on_press(query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), shuffle)))
+            .on_press_maybe(
+                playable.then(|| query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), shuffle))),
+            )
     };
     // A long press on Play plays the shuffled version of what it does.
     let play_long = |btn: iced::widget::Button<'a, Message>| -> Element<'a, Message> {
+        if !playable {
+            return btn.into();
+        }
         crate::ui::long_press::long_press(
             btn,
             query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), true)),
@@ -641,14 +654,21 @@ pub fn page_header_with<'a>(
         PlayBehavior::Next => "Play next",
         PlayBehavior::Last => "Play last",
     };
-    let mut top = Row::new()
-        .push(label_w(title, 36.0, t.foreground, Weight::Bold))
-        .push(container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0])))
-        .push(space::horizontal());
-    if let Some(extra) = extra {
-        top = top.push(extra);
-    }
-    let top = top
+    let count = if state.count_known(id) { count } else { String::new() };
+    // A long genre name leaves room for the count beside it.
+    let room = state.page_width()
+        - 2.0 * metrics::PAGE_PADDING_X
+        - metrics::space_md()
+        - crate::ui::text_px(&count, metrics::font_md())
+        - 40.0;
+    let title = row![
+        data_label_w(crate::ui::ellipsize_bold_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
+        container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0]))
+    ]
+    .spacing(metrics::space_md())
+    .align_y(Alignment::Center);
+    let actions = Row::new()
+        .push(extra)
         .push(tip(
             state,
             play_long(play(false, Icon::LuPlay, Some(play_label))),
@@ -659,6 +679,7 @@ pub fn page_header_with<'a>(
         .push(tip(state, play(true, Icon::LuShuffle, None), "Shuffle play", None, Position::Bottom))
         .spacing(metrics::space_md())
         .align_y(Alignment::Center);
+    let top = spread(title, actions.wrap(), metrics::space_md());
 
     // Sort dropdown (opens a list under the button) and the order toggle.
     let sort_button = {
@@ -765,12 +786,12 @@ pub fn page_header_with<'a>(
         ),
         tool(state, Icon::LuRefreshCw, false, query(ListQueryMsg::Refresh(id.clone())), "Refresh", None),
         collections,
-        space::horizontal(),
-        search,
-        toolbar(state, id, &config),
     ]
     .spacing(metrics::space_xs())
     .align_y(Alignment::Center);
+    let find =
+        row![search, toolbar(state, id, &config)].spacing(metrics::space_xs()).align_y(Alignment::Center);
+    let controls = spread(controls.wrap(), find.wrap(), metrics::space_xs());
 
     container(Column::new().spacing(metrics::space_md()).push(top).push(controls))
         .padding(Padding {
@@ -809,15 +830,18 @@ pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, 
             for (i, (name, selected)) in labels.into_iter().enumerate() {
                 col = col.push(
                     button(
-                        row![
-                            container(label(name, metrics::font_md(), t.foreground)).width(Length::Fill),
-                            if selected {
-                                icon(Icon::LuCheck, metrics::font_md(), t.primary)
-                            } else {
-                                space().width(metrics::font_md()).into()
-                            }
-                        ]
-                        .align_y(Alignment::Center),
+                        container(
+                            row![
+                                container(label(name, metrics::font_md(), t.foreground)).width(Length::Fill),
+                                if selected {
+                                    icon(Icon::LuCheck, metrics::font_md(), t.primary)
+                                } else {
+                                    space().width(metrics::font_md()).into()
+                                }
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .center_y(Length::Fill),
                     )
                     .width(Length::Fill)
                     .height(SORT_ITEM)
@@ -839,19 +863,23 @@ pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, 
                 shown += 1;
                 col = col.push(
                     row![
-                        button(label(c.name.clone(), metrics::font_md(), t.foreground))
-                            .width(Length::Fill)
-                            .height(SORT_ITEM)
-                            .padding(Padding::from([0.0, metrics::space_md()]))
-                            .style(style::nav_item(t, false))
-                            .on_press(query(ListQueryMsg::ApplyCollection(i))),
-                        tool(
+                        button(
+                            container(data_label(c.name.clone(), metrics::font_md(), t.foreground))
+                                .center_y(Length::Fill)
+                        )
+                        .width(Length::Fill)
+                        .height(SORT_ITEM)
+                        .padding(Padding::from([0.0, metrics::space_md()]))
+                        .style(style::nav_item(t, false))
+                        .on_press(query(ListQueryMsg::ApplyCollection(i))),
+                        tip_in_menu(
                             state,
-                            Icon::LuTrash2,
-                            false,
-                            query(ListQueryMsg::DeleteCollection(i)),
+                            button(icon(Icon::LuTrash2, metrics::font_lg(), t.muted))
+                                .padding(6)
+                                .style(style::icon_button(t, false))
+                                .on_press(query(ListQueryMsg::DeleteCollection(i))),
                             "Delete collection",
-                            None
+                            Position::Bottom,
                         ),
                     ]
                     .align_y(Alignment::Center),

@@ -528,6 +528,21 @@ mod tests {
     }
 
     #[test]
+    fn a_song_of_a_later_part_of_a_long_playlist_is_removed() {
+        use crate::app::test_server::song;
+        let (mut s, server) = connected(&["1", "2"]);
+        server.change("p", |songs| songs.extend(["3", "4"].map(song)));
+        let part = (vec![song("3"), song("4")], None);
+        let task = s.update(Message::PlaylistMore(s.library.playlist_gen, Ok(part)));
+        run(&mut s, task);
+        ask_to_remove(&mut s, &["3"]);
+        let task = yes(&mut s);
+        run(&mut s, task);
+        assert_eq!(server.ids("p"), ["1", "2", "4"]);
+        assert_eq!(shown(&s), ["1", "2", "4"]);
+    }
+
+    #[test]
     fn a_song_that_is_gone_already_is_not_replaced_by_another() {
         let (mut s, server) = connected(&["1", "2", "3"]);
         ask_to_remove(&mut s, &["2"]);

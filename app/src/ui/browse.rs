@@ -4,7 +4,7 @@
 use super::item_controls::tabs;
 use super::list::ListView;
 use super::list::columns::{Cx, ListItem, actions_cell, index_cell, link, text_cell};
-use super::{ellipsize, icon, label, label_w, plural};
+use super::{button_label, ellipsize, icon, label, label_w, plural};
 use crate::app::library_extra::{ExtraMsg, GenreSort, breadcrumbs};
 use crate::app::list::ListId;
 use crate::app::menu::MenuTarget;
@@ -72,19 +72,20 @@ impl ListItem for Genre {
 pub fn genres(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
     let x = &state.extra;
-    let controls = row![
+    let controls = vec![
         text_input(crate::i18n::tr("Search genres"), &x.genre_search)
             .font(crate::ui::font_for(&x.genre_search, crate::appearance::current_font()))
             .on_input(|v| Message::Extra(ExtraMsg::GenreSearch(v)))
             .width(200)
-            .style(style::input(t)),
-        pick_list(GenreSort::ALL, Some(x.genre_sort), |s| Message::Extra(ExtraMsg::GenreSort(s))),
+            .style(style::input(t))
+            .into(),
+        pick_list(GenreSort::ALL, Some(x.genre_sort), |s| Message::Extra(ExtraMsg::GenreSort(s))).into(),
         crate::ui::tip::tip(
             state,
             button(icon(
                 if x.genre_descending { Icon::LuArrowDown } else { Icon::LuArrowUp },
                 metrics::font_lg(),
-                t.foreground
+                t.foreground,
             ))
             .padding(6)
             .style(style::icon_button(t, false))
@@ -93,14 +94,12 @@ pub fn genres(state: &Listen) -> Element<'_, Message> {
             None,
             crate::ui::tip::Position::Bottom,
         ),
-    ]
-    .spacing(metrics::space_sm())
-    .align_y(Alignment::Center);
+    ];
     ListView::new(state, ListId::Genres, &x.genres_view)
         .title("Genres")
         .subtitle(plural(x.genres_view.len(), "genre"))
         .loading(!state.library.genres_loaded)
-        .extra(controls)
+        .extras(controls)
         .empty("No genres")
         .view()
 }
@@ -132,16 +131,23 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
         GenreTarget::Albums => {
             let id = ListId::Genre(name.clone());
             let albums = view.map_or(&NO_ALBUMS, |g| &g.albums);
-            let loaded = view.is_some_and(|g| g.albums_load != crate::app::library_extra::Load::Idle);
+            let loading = view.is_none_or(|g| g.albums_load == crate::app::library_extra::Load::Loading);
             let done = view.is_some_and(|g| g.albums_load == crate::app::library_extra::Load::Done);
             let count =
                 if done { plural(albums.len(), "album") } else { format!("{}+ albums", albums.len()) };
             let narrowed = !q.genre_albums.search.trim().is_empty() || q.genre_albums.filters.active();
             column![
-                super::list::header::page_header_with(state, &id, name.clone(), count, Some(toggle)),
+                super::list::header::page_header_with(
+                    state,
+                    &id,
+                    name.clone(),
+                    count,
+                    !albums.is_empty() || !done,
+                    Some(toggle)
+                ),
                 ListView::new(state, id, albums)
                     .no_header()
-                    .loading(!loaded)
+                    .loading(loading)
                     .done(done)
                     .empty(if narrowed { "No albums match." } else { "No albums in this genre" })
                     .view()
@@ -151,15 +157,22 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
         GenreTarget::Tracks => {
             let id = ListId::GenreSongs(name.clone());
             let songs = view.map_or(&NO_SONGS, |g| &g.songs);
-            let loaded = view.is_some_and(|g| g.songs_load != crate::app::library_extra::Load::Idle);
+            let loading = view.is_none_or(|g| g.songs_load == crate::app::library_extra::Load::Loading);
             let done = view.is_some_and(|g| g.songs_load == crate::app::library_extra::Load::Done);
             let count = if done { plural(songs.len(), "track") } else { format!("{}+ tracks", songs.len()) };
             let narrowed = !q.genre_songs.search.trim().is_empty() || q.genre_songs.filters.active();
             column![
-                super::list::header::page_header_with(state, &id, name.clone(), count, Some(toggle)),
+                super::list::header::page_header_with(
+                    state,
+                    &id,
+                    name.clone(),
+                    count,
+                    !songs.is_empty() || !done,
+                    Some(toggle)
+                ),
                 ListView::new(state, id, songs)
                     .no_header()
-                    .loading(!loaded)
+                    .loading(loading)
                     .done(done)
                     .empty(if narrowed { "No tracks match." } else { "No tracks in this genre" })
                     .view()
@@ -172,6 +185,11 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
 // ---- folders -----------------------------------------------------------------------
 
 const TREE_W: f32 = 260.0;
+
+/// The width of the folder beside the tree, inside the page's padding.
+fn folder_width(state: &Listen) -> f32 {
+    state.page_width() - TREE_W - 1.0 - 2.0 * metrics::PAGE_PADDING_X
+}
 
 fn tree_rows<'a>(
     state: &'a Listen,
@@ -205,7 +223,8 @@ fn tree_rows<'a>(
             )
         };
         let name = button(super::data_label(
-            ellipsize(&e.name, 28usize.saturating_sub(depth * 2).max(10)),
+            // Indent, chevron, paddings and the scrollbar.
+            super::ellipsize_px(&e.name, TREE_W - depth as f32 * 14.0 - 62.0, metrics::font_md()),
             metrics::font_md(),
             t.foreground,
         ))
@@ -263,7 +282,7 @@ fn crumbs<'a>(state: &'a Listen, current: &str) -> Element<'a, Message> {
     let mut out = Row::new().spacing(metrics::space_xs()).align_y(Alignment::Center);
     out = out.push(link(
         t,
-        "Folders".into(),
+        crate::i18n::tr("Folders").into(),
         metrics::font_sm(),
         t.muted,
         (!current.is_empty()).then(|| Message::Navigate(Route::Folder(None))),
@@ -284,7 +303,7 @@ fn crumbs<'a>(state: &'a Listen, current: &str) -> Element<'a, Message> {
             None => out.push(label("…", metrics::font_sm(), t.muted)),
         };
     }
-    container(out)
+    container(out.wrap())
         .padding(Padding {
             top: 16.0,
             right: metrics::PAGE_PADDING_X,
@@ -309,17 +328,25 @@ fn subfolders<'a>(state: &'a Listen, folder: &'a listen_core::model::Folder) -> 
         col = col.push(super::with_menu(
             row![
                 button(
-                    row![
-                        icon(Icon::RiFolder3Line, metrics::font_lg(), t.muted),
-                        super::data_label_w(
-                            ellipsize(&entry.name, 80),
-                            metrics::font_md(),
-                            t.foreground,
-                            Weight::Medium
-                        ),
-                    ]
-                    .spacing(metrics::space_md())
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            icon(Icon::RiFolder3Line, metrics::font_lg(), t.muted),
+                            super::data_label_w(
+                                // The folder icon, the play button, paddings and the scrollbar.
+                                super::ellipsize_px(
+                                    &entry.name,
+                                    folder_width(state) - 100.0,
+                                    metrics::font_md()
+                                ),
+                                metrics::font_md(),
+                                t.foreground,
+                                Weight::Medium
+                            ),
+                        ]
+                        .spacing(metrics::space_md())
+                        .align_y(Alignment::Center)
+                    )
+                    .center_y(Length::Fill)
                 )
                 .width(Length::Fill)
                 .height(metrics::ROW_HEIGHT_COMPACT)
@@ -333,10 +360,13 @@ fn subfolders<'a>(state: &'a Listen, folder: &'a listen_core::model::Folder) -> 
         ));
     }
     Some(
-        container(scrollable(col).style(style::scrollbar(t)))
-            .max_height(6.0 * metrics::ROW_HEIGHT_COMPACT)
-            .padding(Padding::from([0.0, metrics::PAGE_PADDING_X]))
-            .into(),
+        // The play buttons stay clear of the scrollbar.
+        container(
+            scrollable(col.padding(Padding { right: 12.0, ..Padding::ZERO })).style(style::scrollbar(t)),
+        )
+        .max_height(6.0 * metrics::ROW_HEIGHT_COMPACT)
+        .padding(Padding::from([0.0, metrics::PAGE_PADDING_X]))
+        .into(),
     )
 }
 
@@ -347,39 +377,46 @@ pub fn folder(state: &Listen) -> Element<'_, Message> {
         _ => "",
     };
     let main: Element<'_, Message> = match &state.extra.folder {
-        None => container(label("Loading…", metrics::font_md(), t.muted)).padding(48).into(),
+        None => super::list::waiting(state, &ListId::Folder),
         Some(folder) => {
             let id = folder.id.clone();
-            let button_for = |text: &'static str, msg: Message| {
-                button(label(text, metrics::font_md(), t.foreground))
+            let button_for = |text: &'static str, msg: Option<Message>| {
+                button(button_label(text, metrics::font_md(), Weight::Normal))
                     .padding(Padding::from([6.0, 14.0]))
                     .style(style::default_button(t))
-                    .on_press(msg)
+                    .on_press_maybe(msg)
             };
-            let extra = row![
-                button(
-                    row![
-                        icon(Icon::LuPlay, metrics::font_md(), t.foreground),
-                        label(state.play_behavior().button_label(), metrics::font_md(), t.foreground)
-                    ]
-                    .spacing(metrics::space_sm())
-                    .align_y(Alignment::Center)
-                )
-                .padding(Padding::from([6.0, 14.0]))
-                .style(style::primary_button(t))
-                .on_press(Message::Extra(ExtraMsg::FolderPlay(id.clone(), state.play_behavior()))),
-                button_for("Play next", Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Next))),
-                button_for("Play last", Message::Extra(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Last))),
-                button_for("Shuffle", Message::Extra(ExtraMsg::FolderShuffle(id.clone()))),
-                button_for("Refresh", Message::Extra(ExtraMsg::FolderRefresh)),
-            ]
-            .spacing(metrics::space_sm())
-            .align_y(Alignment::Center);
+            // Nothing in the folder or below it: the Play buttons are off.
+            let playable = !folder.songs.is_empty() || !folder.folders.is_empty();
+            let songs = |msg: ExtraMsg| playable.then_some(Message::Extra(msg));
+            let play = button(
+                row![
+                    icon(
+                        Icon::LuPlay,
+                        metrics::font_md(),
+                        if playable { t.foreground } else { style::dimmed(t) }
+                    ),
+                    button_label(state.play_behavior().button_label(), metrics::font_md(), Weight::Normal)
+                ]
+                .spacing(metrics::space_sm())
+                .align_y(Alignment::Center),
+            )
+            .padding(Padding::from([6.0, 14.0]))
+            .style(style::primary_button(t))
+            .on_press_maybe(songs(ExtraMsg::FolderPlay(id.clone(), state.play_behavior())));
+            let next = songs(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Next));
+            let last = songs(ExtraMsg::FolderPlay(id.clone(), PlayBehavior::Last));
+            // The name of the root comes from Listen, not from the server.
+            let name = if current.is_empty() { crate::i18n::tr(&folder.name) } else { &folder.name };
             let list = ListView::new(state, ListId::Folder, &folder.songs)
-                .title(folder.name.clone())
+                .data_title(super::ellipsize_bold_px(name, folder_width(state), 36.0))
                 .subtitle(plural(folder.songs.len(), "track"))
                 .loading(state.extra.folder_loading)
-                .extra(extra)
+                .extra(play)
+                .extra(button_for("Play next", next))
+                .extra(button_for("Play last", last))
+                .extra(button_for("Shuffle", songs(ExtraMsg::FolderShuffle(id))))
+                .extra(button_for("Refresh", Some(Message::Extra(ExtraMsg::FolderRefresh))))
                 .empty(if folder.folders.is_empty() {
                     "This folder is empty"
                 } else {

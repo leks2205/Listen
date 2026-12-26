@@ -3,9 +3,7 @@
 //! featured genres. The source's own feed (YouTube Music's Quick picks,
 //! mixes, ...) is shown first, its shelves page like the others.
 
-use super::{
-    album_cover, cover_on, data_label, data_label_w, ellipsize_px, icon, label, label_w, song_cover,
-};
+use super::{album_cover, cover_on, data_label, data_label_w, ellipsize_px, icon, label_w, song_cover};
 use crate::app::home::{HomeMsg, RowId, Section, SectionRow, can_next, section_list, slide_offsets};
 use crate::app::menu::MenuTarget;
 use crate::app::{Listen, Message, Route};
@@ -61,12 +59,15 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     }
 
     if !any {
-        let text = if state.library.home_loaded || !h.rows.is_empty() {
-            "Your library looks empty."
-        } else {
-            "Loading…"
+        let loading = h.feed_loading || h.rows.values().any(|r| r.loading);
+        let text = match &h.failed {
+            _ if loading => crate::i18n::tr("Loading…").into(),
+            Some(e) => crate::i18n::trf("Loading Home failed: {}", &[e]),
+            None if !state.library.home_loaded => crate::i18n::tr("Loading…").into(),
+            None => crate::i18n::tr("Your library looks empty.").into(),
         };
-        page = page.push(label(text, metrics::font_md(), t.muted));
+        page = page
+            .push(data_label(text, metrics::font_md(), t.muted).wrapping(iced::widget::text::Wrapping::Word));
     }
     let page = page
         .padding(Padding {
@@ -299,10 +300,7 @@ fn feature_single<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Messag
     )
     .padding(Padding::from([9.0, 24.0]))
     .style(style::wide_play_button(state.tokens))
-    .on_press(match state.play_behavior() {
-        listen_core::settings::PlayBehavior::Now => Message::PlayAlbum(album.id.clone()),
-        other => Message::PlayAlbumWith(Box::new(album.clone()), other),
-    });
+    .on_press(Message::PlayAlbumWith(Box::new(album.clone()), state.play_behavior()));
     // Page width minus the arrows' room, the cover, the gaps and the backdrop's padding. The text keeps
     // room for the Play button (about 170 px): a narrow window gets a smaller cover instead.
     let room = state.page_width() - 2.0 * ARROW_ROOM - metrics::space_md() * 2.0 - 2.0 * FEATURE_PAD;

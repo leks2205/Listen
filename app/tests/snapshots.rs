@@ -102,8 +102,9 @@ fn folder_browser_demo() {
 
 #[test]
 fn login_page() {
-    // Not demo and signed in nowhere: the sign-in page.
-    render("login", Args { theme: Some("tokyoNight".into()), ..Args::default() });
+    // Not demo and signed in nowhere: the sign-in page. Ephemeral: the settings and the downloads folder of
+    // whoever runs the tests stay out of it.
+    render("login", Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
 }
 
 fn fullscreen_state(tab: listen::app::FullscreenTab) -> Listen {
@@ -2214,7 +2215,7 @@ fn artists_grid_with_album_counts() {
     use listen::app::{Message, Route};
     let (mut state, _) = Listen::boot(&demo("tokyoNight", false));
     let _ = state.update(Message::WindowResized(iced::Size::new(1600.0, 950.0)));
-    state.library.artists = ["Neon Coast", "Ivy Lane", "The Harbours", "Glass Cities"]
+    state.library.artists.rows = ["Neon Coast", "Ivy Lane", "The Harbours", "Glass Cities"]
         .iter()
         .enumerate()
         .map(|(i, n)| listen_core::model::Artist {
@@ -2231,7 +2232,7 @@ fn artists_grid_with_album_counts() {
             similar: vec![],
         })
         .collect();
-    state.library.artists_done = true;
+    state.library.artists.done = true;
     let _ = state.update(Message::Navigate(Route::Artists));
     let _ = state.update(Message::List(ListMsg::Config(
         ListId::Artists,

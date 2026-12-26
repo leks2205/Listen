@@ -1,7 +1,7 @@
 //! The command palette panel (`app/palette.rs`), shown by the overlay modal.
 
 use super::{cover, ellipsize, icon, label, label_w};
-use crate::app::palette::{Cmd, INPUT_ID, PaletteMsg, Row as PRow};
+use crate::app::palette::{Cmd, INPUT_ID, LIST_ID, Page, PaletteMsg, Row as PRow, SELECTED_ID};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
@@ -134,7 +134,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
                     content = content.push(l);
                 }
                 content = content.push(text);
-                list = list.push(
+                let row = container(
                     button(content)
                         .width(Length::Fill)
                         .padding(Padding::from([6.0, 8.0]))
@@ -147,12 +147,24 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
                         })
                         .on_press(Message::Palette(PaletteMsg::Choose(at))),
                 );
+                list = list.push(if selected { row.id(SELECTED_ID) } else { row });
                 at += 1;
             }
         }
     }
-    if at == 0 {
+    // Only the first page searches the library, and only for a text.
+    let found = p.found.as_ref().filter(|_| p.page() == Page::Home && !p.query.trim().is_empty());
+    let r = &p.results;
+    let nothing = r.albums.is_empty() && r.artists.is_empty() && r.songs.is_empty() && r.playlists.is_empty();
+    if let Some(Err(e)) = found {
+        let e = super::data_label(ellipsize(e, 80), metrics::font_md(), t.error);
+        list = list.push(container(e).padding(Padding::from([4.0, 8.0])));
+    } else if at == 0 {
         list = list.push(container(label("No results", metrics::font_md(), t.muted)).padding(12));
+    } else if found.is_some() && nothing {
+        list = list.push(
+            container(label("No results", metrics::font_md(), t.muted)).padding(Padding::from([4.0, 8.0])),
+        );
     }
     if p.loading {
         list = list.push(
@@ -186,7 +198,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
         column![
             input,
             super::divider_h(t),
-            scrollable(list).style(style::scrollbar(t)).height(Length::Fixed(LIST_HEIGHT)),
+            scrollable(list).id(LIST_ID).style(style::scrollbar(t)).height(Length::Fixed(LIST_HEIGHT)),
             super::divider_h(t),
             footer,
         ]

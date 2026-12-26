@@ -2,7 +2,7 @@
 //! plus Playlists when the source returns some.
 
 use super::list::{ListView, header};
-use super::{icon, label, label_w};
+use super::{icon, label_w, wrapped};
 use crate::app::list::{ListId, SearchTab};
 use crate::app::search::SearchMsg;
 use crate::app::{Listen, Message};
@@ -129,10 +129,11 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let mut body = column![bar];
     if let Some(e) = &s.error {
         body = body.push(
-            container(label(e.clone(), metrics::font_md(), t.error)).padding(Padding::from([0.0, 32.0])),
+            container(wrapped(e.clone(), metrics::font_md(), t.error)).padding(Padding::from([0.0, 32.0])),
         );
     }
     let empty = match (s.describe, s.query.trim().is_empty()) {
+        _ if s.error.is_some() => "",
         (true, true) => "Describe what you want to hear and press Enter: a mood, an era, a scene, a singer.",
         (false, true) => "Type to search your library.",
         _ => "No results.",

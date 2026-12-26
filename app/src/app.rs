@@ -18,7 +18,7 @@ use listen_core::model::{
 use listen_core::queue::{Queue, SavedQueue};
 use listen_core::theme;
 use listen_player::{Player, PlayerEvent, Track};
-use listen_source::{AlbumQuery, AlbumSort, HomeShelf, ListQuery, MusicSource, ScrobbleEvent, SongQuery};
+use listen_source::{AlbumQuery, AlbumSort, ArtistQuery, HomeShelf, MusicSource, ScrobbleEvent, SongQuery};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -108,6 +108,8 @@ const PING_TIMEOUT: Duration = Duration::from_secs(20);
 const STARTUP_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 const ALBUM_PAGE: usize = 200;
 const SONG_PAGE: usize = 200;
+/// The most a Subsonic server gives at once.
+const ARTIST_PAGE: usize = 500;
 
 /// Pages, matching Feishin's routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -431,6 +433,14 @@ impl SearchState {
     }
 }
 
+/// One of the two lists of artists, loaded page by page.
+#[derive(Debug, Default)]
+pub struct ArtistRows {
+    pub rows: Vec<Artist>,
+    pub loading: bool,
+    pub done: bool,
+}
+
 /// Loaded library data for the pages.
 #[derive(Debug, Default)]
 pub struct Library {
@@ -448,9 +458,10 @@ pub struct Library {
     pub home_loaded: bool,
     /// Home sections, feature carousel and genres (`app/home.rs`).
     pub home_state: home::HomeState,
-    pub artists: Vec<Artist>,
-    pub artists_loading: bool,
-    pub artists_done: bool,
+    /// The Artists page: everyone credited on a track.
+    pub artists: ArtistRows,
+    /// The Album Artists page: those who are the artist of an album.
+    pub album_artists: ArtistRows,
     pub artist: Option<ArtistDetail>,
     pub playlists: Vec<Playlist>,
     pub playlist: Option<PlaylistDetail>,
@@ -464,6 +475,27 @@ pub struct Library {
     pub favorites_loaded: bool,
     pub genres: Vec<listen_core::model::Genre>,
     pub genres_loaded: bool,
+}
+
+impl Library {
+    /// The server is left: answers that are still on their way are dropped, so nothing waits for them.
+    fn forget_requests(&mut self) {
+        self.albums_loading = false;
+        self.songs_loading = false;
+        self.artists.loading = false;
+        self.album_artists.loading = false;
+        self.playlist_loading_more = false;
+        self.home_state.forget_requests();
+    }
+
+    /// The rows of the Album Artists page, or else of the Artists page.
+    pub fn artist_rows(&self, id: &list::ListId) -> &ArtistRows {
+        if *id == list::ListId::AlbumArtists { &self.album_artists } else { &self.artists }
+    }
+
+    pub fn artist_rows_mut(&mut self, id: &list::ListId) -> &mut ArtistRows {
+        if *id == list::ListId::AlbumArtists { &mut self.album_artists } else { &mut self.artists }
+    }
 }
 
 /// Scroll position of a virtualized list.
@@ -933,7 +965,8 @@ pub enum Message {
     ConfirmRemoveServer(Option<ServerId>),
     /// Forget a server (and its stored credentials).
     RemoveServer(ServerId),
-    ArtistsLoaded(Result<Page<Artist>, String>),
+    /// A page of the Artists or the Album Artists list.
+    ArtistsLoaded(u64, list::ListId, Result<Page<Artist>, String>),
     Artist(artist_page::ArtistMsg),
     ArtistLoaded(Result<ArtistDetail, String>),
     PlaylistsLoaded(Result<Vec<Playlist>, String>),
@@ -1021,8 +1054,9 @@ pub enum Message {
     Sidebar(sidebar_state::SidebarMsg),
     Logout,
     OpenAlbum(String),
+    /// Plays an album without asking (`--autoplay`).
     PlayAlbum(String),
-    /// Add an album next / last (the Play button of the home feature follows the setting).
+    /// Play an album, or add it next / last (the Play button of the home feature).
     PlayAlbumWith(Box<Album>, listen_core::settings::PlayBehavior),
     AlbumLoaded(Result<Album, String>),
     /// Album fetched by `PlayAlbum`, to be played right away.
@@ -2098,6 +2132,7 @@ impl Listen {
             return Task::none();
         }
         self.library.albums_loading = true;
+        self.lists.entry(&list::ListId::Albums).failed = None;
         let q = self.album_page_query(self.library.albums.len());
         let gen_ = self.list_queries.albums_gen;
         Task::perform(
@@ -2112,6 +2147,7 @@ impl Listen {
             return Task::none();
         }
         self.library.songs_loading = true;
+        self.lists.entry(&list::ListId::Songs).failed = None;
         let q = self.song_page_query(self.library.songs.len());
         let gen_ = self.list_queries.songs_gen;
         Task::perform(
@@ -2189,7 +2225,7 @@ impl Listen {
         let refs: Vec<ImageRef> =
             self.library.albums[first..last].iter().filter_map(|a| a.image.clone()).collect();
         let mut tasks: Vec<Task<Message>> = refs.iter().map(|r| self.request_image(Some(r))).collect();
-        if last + 24 >= self.library.albums.len() {
+        if last + 24 >= self.library.albums.len() && self.lists.get(&list::ListId::Albums).failed.is_none() {
             tasks.push(self.load_albums());
         }
         tasks.push(self.load_detail(&list::ListId::Albums, first, last));
@@ -2201,7 +2237,7 @@ impl Listen {
         let refs: Vec<ImageRef> =
             self.library.songs[first..last].iter().filter_map(|s| s.image.clone()).collect();
         let mut tasks: Vec<Task<Message>> = refs.iter().map(|r| self.request_image(Some(r))).collect();
-        if last + 40 >= self.library.songs.len() {
+        if last + 40 >= self.library.songs.len() && self.lists.get(&list::ListId::Songs).failed.is_none() {
             tasks.push(self.load_songs());
         }
         Task::batch(tasks)
@@ -2263,9 +2299,12 @@ impl Listen {
         if let Some(previous) = previous_server.clone()
             && self.source.is_some()
         {
-            let library = std::mem::take(&mut self.library);
+            let mut library = std::mem::take(&mut self.library);
+            library.forget_requests();
             let loaded = self.library_loaded_at;
-            self.library_cache.insert(previous, (library, self.route.clone(), loaded));
+            self.library_cache.insert(previous.clone(), (library, self.route.clone(), loaded));
+            self.lists.switch_server(previous, &id);
+            self.extra.reset();
         }
         if self.config.active_server.as_ref() != Some(&id) {
             self.config.active_server = Some(id.clone());
@@ -2289,6 +2328,8 @@ impl Listen {
             if loaded.elapsed() > FRESH {
                 self.library_loaded_at = std::time::Instant::now();
                 tasks.push(self.load_home());
+                tasks.push(self.load_playlists());
+            } else if self.library.playlists.is_empty() {
                 tasks.push(self.load_playlists());
             }
             return Task::batch(tasks);
@@ -2316,16 +2357,25 @@ impl Listen {
         }
     }
 
-    fn load_artists(&mut self) -> Task<Message> {
+    /// The next page of the Artists or the Album Artists list.
+    fn load_artists(&mut self, id: &list::ListId) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
-        if self.library.artists_loading || self.library.artists_done {
+        let list = self.library.artist_rows_mut(id);
+        if list.loading || list.done {
             return Task::none();
         }
-        self.library.artists_loading = true;
-        let q = ListQuery { start: self.library.artists.len(), limit: 500, ..Default::default() };
+        list.loading = true;
+        self.lists.entry(id).failed = None;
+        let q = ArtistQuery {
+            album_artists: *id == list::ListId::AlbumArtists,
+            start: list.rows.len(),
+            limit: ARTIST_PAGE,
+            ..Default::default()
+        };
+        let (gen_, id) = (self.list_queries.artists_gen, id.clone());
         Task::perform(
-            async move { source.artists(&q).await.map_err(err) },
-            self.scoped(Message::ArtistsLoaded),
+            async move { source.artists_query(&q).await.map_err(err) },
+            self.scoped(move |r| Message::ArtistsLoaded(gen_, id, r)),
         )
     }
 
@@ -2334,6 +2384,7 @@ impl Listen {
         if self.library.artist.as_ref().map(|a| &a.artist.id) != Some(&id) {
             self.library.artist = None;
         }
+        self.lists.entry(&list::ListId::Artist(id.clone())).failed = None;
         Task::perform(
             async move {
                 let artist = source.artist(&id).await.map_err(err)?;
@@ -2381,6 +2432,7 @@ impl Listen {
             .cloned();
         self.library.playlist_gen += 1;
         self.library.playlist_loading_more = false;
+        self.lists.entry(&list::ListId::Playlist(id.clone())).failed = None;
         let generation = self.library.playlist_gen;
         Task::perform(
             async move {
@@ -2421,6 +2473,7 @@ impl Listen {
 
     fn load_favorites(&mut self) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
+        self.lists.entry(&list::ListId::Favorites(list::FavoritesTab::Songs)).failed = None;
         let q = SongQuery { favorites_only: true, limit: 5000, ..Default::default() };
         Task::perform(
             async move { source.songs(&q).await.map(|p| p.items).map_err(err) },
@@ -3367,10 +3420,15 @@ impl Listen {
     fn on_enter_page(&mut self, route: Route) -> Task<Message> {
         match route {
             Route::Home => self.home_enter(),
-            Route::Albums if self.library.albums.is_empty() => self.load_albums(),
-            Route::Tracks if self.library.songs.is_empty() => self.load_songs(),
+            Route::Albums if self.list_unloaded(&list::ListId::Albums) => self.load_albums(),
+            Route::Tracks if self.list_unloaded(&list::ListId::Songs) => self.load_songs(),
             Route::Album(id) => self.open_album(id),
-            Route::AlbumArtists | Route::Artists if self.library.artists.is_empty() => self.load_artists(),
+            Route::AlbumArtists if self.list_unloaded(&list::ListId::AlbumArtists) => {
+                self.load_artists(&list::ListId::AlbumArtists)
+            }
+            Route::Artists if self.list_unloaded(&list::ListId::Artists) => {
+                self.load_artists(&list::ListId::Artists)
+            }
             Route::Artist(id) | Route::ArtistList(id, _) => self.open_artist(id),
             Route::Playlist(id) => self.open_playlist(id),
             Route::Playlists => self.playlists_enter(),
@@ -3511,6 +3569,12 @@ impl Listen {
             && self.overlay.modal.is_some()
         {
             self.close_modal();
+            return Task::none();
+        }
+        if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
+            && self.menu.is_none()
+            && self.close_popovers()
+        {
             return Task::none();
         }
         if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
@@ -4456,13 +4520,13 @@ impl Listen {
                 self.library.albums_loading = false;
                 match result {
                     Ok(page) => {
-                        self.library.albums_done = !page.has_more() || page.items.len() < ALBUM_PAGE;
-                        self.library.albums.extend(page.items);
+                        let more = page.has_more() && page.items.len() >= ALBUM_PAGE;
+                        let new = list::add_page(&mut self.library.albums, page.items, |a| &a.id);
+                        self.library.albums_done = !more || !new;
                         return self.albums_visible();
                     }
                     Err(e) => {
-                        self.library.albums_done = true;
-                        self.toast_error(format!("Loading albums failed: {e}"));
+                        self.list_failed(&list::ListId::Albums, format!("Loading albums failed: {e}"));
                     }
                 }
             }
@@ -4471,13 +4535,13 @@ impl Listen {
                 self.library.songs_loading = false;
                 match result {
                     Ok(page) => {
-                        self.library.songs_done = page.items.len() < SONG_PAGE;
-                        self.library.songs.extend(page.items);
+                        let more = page.items.len() >= SONG_PAGE;
+                        let new = list::add_page(&mut self.library.songs, page.items, |s| &s.id);
+                        self.library.songs_done = !more || !new;
                         return self.songs_visible();
                     }
                     Err(e) => {
-                        self.library.songs_done = true;
-                        self.toast_error(format!("Loading tracks failed: {e}"));
+                        self.list_failed(&list::ListId::Songs, format!("Loading tracks failed: {e}"));
                     }
                 }
             }
@@ -4486,6 +4550,7 @@ impl Listen {
                     rows.iter().map(|r| r.albums.len() + r.playlists.len() + r.songs.len()).sum();
                 tracing::info!("home: {} shelves, {cards} cards", rows.len());
                 self.library.home_loaded = true;
+                self.library.home_state.feed_loading = false;
                 let refs: Vec<ImageRef> = rows
                     .iter()
                     .flat_map(|row| {
@@ -4621,17 +4686,17 @@ impl Listen {
             Message::YtmLoudness(id, r) => self.on_ytm_loudness(id, r),
             Message::LevelSent(deck, db, r) => self.on_level_sent(deck, db, r),
             Message::PlayerDone(Err(e)) => tracing::warn!("player/server command failed: {e}"),
-            Message::ArtistsLoaded(result) => {
-                self.library.artists_loading = false;
-                self.library.artists_done = true;
+            Message::ArtistsLoaded(gen_, ..) if gen_ != self.list_queries.artists_gen => {}
+            Message::ArtistsLoaded(_, id, result) => {
+                let list = self.library.artist_rows_mut(&id);
+                list.loading = false;
                 match result {
                     Ok(page) => {
-                        let refs: Vec<ImageRef> =
-                            page.items.iter().take(60).filter_map(|a| a.image.clone()).collect();
-                        self.library.artists.extend(page.items);
-                        return self.request_images(refs.iter().map(Some));
+                        let more = page.has_more();
+                        list.done = !list::add_page(&mut list.rows, page.items, |a| &a.id) || !more;
+                        return self.artists_visible(&id);
                     }
-                    Err(e) => self.toast_error(format!("Loading artists failed: {e}")),
+                    Err(e) => self.list_failed(&id, format!("Loading artists failed: {e}")),
                 }
             }
             Message::Artist(msg) => return self.on_artist(msg),
@@ -4647,15 +4712,27 @@ impl Listen {
             }
             Message::ArtistLoaded(Err(e)) => {
                 tracing::warn!("loading the artist page failed: {e}");
-                self.toast_error(format!("Could not load the artist page: {e}"))
+                let reason = format!("Could not load the artist page: {e}");
+                match &self.route {
+                    Route::Artist(id) | Route::ArtistList(id, _) => {
+                        self.list_failed(&list::ListId::Artist(id.clone()), reason);
+                    }
+                    _ => self.toast_error(reason),
+                }
             }
             Message::PlaylistsLoaded(Ok(list)) => {
+                self.lists.entry(&list::ListId::Playlists).failed = None;
                 let refs: Vec<ImageRef> = list.iter().filter_map(|p| p.image.clone()).collect();
                 self.library.playlists = list;
                 self.playlists_changed();
                 return Task::batch([self.request_images(refs.iter().map(Some)), self.smart_ids_task()]);
             }
-            Message::PlaylistsLoaded(Err(e)) => tracing::warn!("playlists: {e}"),
+            Message::PlaylistsLoaded(Err(e)) => {
+                // Asked for on every start and switch: only the page says so.
+                tracing::warn!("playlists: {e}");
+                self.lists.entry(&list::ListId::Playlists).failed =
+                    Some(format!("Loading playlists failed: {e}"));
+            }
             Message::PlaylistLoaded(Ok(detail)) => {
                 let image = detail.playlist.image.clone();
                 let covers: Vec<ImageRef> =
@@ -4695,7 +4772,15 @@ impl Listen {
                 self.library.playlist_loading_more = false;
                 self.toast_error(format!("Could not load the rest of the playlist: {e}"));
             }
-            Message::PlaylistLoaded(Err(e)) => self.toast_error(format!("Could not load the playlist: {e}")),
+            Message::PlaylistLoaded(Err(e)) => {
+                let reason = format!("Could not load the playlist: {e}");
+                match &self.route {
+                    Route::Playlist(id) => {
+                        self.list_failed(&list::ListId::Playlist(id.clone()), reason);
+                    }
+                    _ => self.toast_error(reason),
+                }
+            }
             Message::PlaylistDragStart(i) => self.playlist_drag_start(i),
             Message::PlaylistDragOver(i) => self.playlist_drag_over(i),
             Message::PlaylistDragEnd => self.playlist_drag_end(),
@@ -4703,19 +4788,20 @@ impl Listen {
             Message::Queue(msg) => return self.on_queue(msg),
             Message::FavoritesLoaded(result) => {
                 self.library.favorites_loaded = true;
+                let id = list::ListId::Favorites(list::FavoritesTab::Songs);
                 match result {
                     Ok(songs) => {
                         self.library.favorites = songs;
-                        return self.extra_visible(&list::ListId::Favorites(list::FavoritesTab::Songs));
+                        return self.extra_visible(&id);
                     }
-                    Err(e) => self.toast_error(format!("Loading favorites failed: {e}")),
+                    Err(e) => self.list_failed(&id, format!("Loading favorites failed: {e}")),
                 }
             }
             Message::GenresLoaded(result) => {
                 self.library.genres_loaded = true;
                 match result {
                     Ok(genres) => self.library.genres = genres,
-                    Err(e) => self.toast_error(format!("Loading genres failed: {e}")),
+                    Err(e) => self.list_failed(&list::ListId::Genres, format!("Loading genres failed: {e}")),
                 }
                 self.refresh_genres_view();
             }
@@ -4740,7 +4826,11 @@ impl Listen {
                             self.search.results = results;
                             return self.search_results_changed();
                         }
-                        Err(e) => self.search.error = Some(e),
+                        Err(e) => {
+                            // The results of the text before do not stay under the new one.
+                            self.search.error = Some(e);
+                            self.search.results = Default::default();
+                        }
                     }
                 }
             }

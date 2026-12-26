@@ -9,13 +9,18 @@ use crate::app::{Listen, Message};
 use iced::Element;
 
 pub fn view(state: &Listen, id: ListId) -> Element<'_, Message> {
-    let artists = &state.library.artists;
+    let list = state.library.artist_rows(&id);
     let title = if id == ListId::AlbumArtists { "Album Artists" } else { "Artists" };
-    ListView::new(state, id, artists)
+    let count = if list.done {
+        plural(list.rows.len(), "artist")
+    } else {
+        crate::i18n::trf("{}+ artists", &[&list.rows.len()])
+    };
+    ListView::new(state, id, &list.rows)
         .title(title)
-        .subtitle(plural(artists.len(), "artist"))
-        .loading(state.library.artists_loading)
-        .done(state.library.artists_done)
+        .subtitle(count)
+        .loading(list.loading)
+        .done(list.done)
         .empty("No artists.")
         .view()
 }

@@ -2,7 +2,7 @@
 //! edit-server dialog and the action-required page.
 
 use super::overlay::ModalParts;
-use super::{button_label, icon, label, label_w};
+use super::{button_label, data_label_w, icon, label, label_w};
 use crate::app::servers::{EditForm, Failure, ServersMsg as S, failure_text};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
@@ -123,7 +123,12 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
         list = list.push(
             row![
                 column![
-                    label_w(super::ellipsize(&f.name, 36), metrics::font_md(), t.foreground, Weight::Medium),
+                    data_label_w(
+                        super::ellipsize(&f.name, 36),
+                        metrics::font_md(),
+                        t.foreground,
+                        Weight::Medium
+                    ),
                     label(super::ellipsize(&f.url, 48), metrics::font_xs(), t.muted),
                 ]
                 .spacing(2)
@@ -414,7 +419,7 @@ pub fn action_required<'a>(state: &'a Listen, failure: &'a Failure) -> Element<'
             list = list.push(
                 row![
                     column![
-                        label_w(
+                        data_label_w(
                             super::ellipsize(&s.name, 40),
                             metrics::font_md(),
                             t.foreground,

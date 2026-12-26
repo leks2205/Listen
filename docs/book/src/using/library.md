@@ -78,7 +78,7 @@ At the bottom of the page you find, where the data exists:
 Listen separates two lists, as Navidrome and Feishin do:
 
 - **Album Artists**: artists that appear as the album artist of at least one album. This is usually the list you want. YouTube Music has no album artists.
-- **Artists**: everyone credited on a track, including guests and composers. On YouTube Music this page shows the artists you subscribe to.
+- **Artists**: everyone credited on a track, including guests and composers. On YouTube Music this page shows the artists you subscribe to. Subsonic servers other than Navidrome keep one list, so both pages show the same there.
 
 Both pages are grids of portraits by default, with the number of albums and songs. They have no sort or search box; use the [command palette](search.md) to find an artist by name. Click an artist to open the page.
 

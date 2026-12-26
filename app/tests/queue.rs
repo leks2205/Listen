@@ -361,6 +361,16 @@ fn confirm_queue_changes_asks_before_the_queue_is_replaced() {
     let _ = s.update(*confirm.on_confirm);
     assert_ne!(playing(&s), "Paper Moons");
 
+    // A radio starts with a new queue too.
+    s.overlay.modal = None;
+    let before = playing(&s);
+    let song = songs(1)[..1].to_vec();
+    queue_songs(&mut s, MenuAction::StartRadio, song.clone());
+    assert_eq!(playing(&s), before, "waiting for the answer");
+    let Some(Modal::Confirm(confirm)) = s.overlay.modal.clone() else { panic!("a radio did not ask") };
+    let _ = s.update(*confirm.on_confirm);
+    assert_eq!(playing(&s), song[0].title);
+
     // Adding to the queue never asks; the Auto-DJ neither.
     s.overlay.modal = None;
     queue_songs(&mut s, MenuAction::AddToQueue, songs(1)[..1].to_vec());

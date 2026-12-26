@@ -8,7 +8,7 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::album_detail::format;
 use crate::ui::list::anchor::anchored;
-use crate::ui::{button_label, cover, icon, label, label_w, song_cover};
+use crate::ui::{button_label, cover, data_label, data_label_w, icon, label, label_w, song_cover};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, column, container, pick_list, row, space, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -267,7 +267,8 @@ fn header<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mess
         if i > 0 {
             meta = meta.push(label("•", metrics::font_md(), t.muted));
         }
-        meta = meta.push(label(item, metrics::font_md(), t.foreground));
+        // The owner's name; the rest is translated above.
+        meta = meta.push(data_label(item, metrics::font_md(), t.foreground));
     }
 
     let info = column![kind, crate::ui::header_title(&p.name, t.foreground), meta, play_row(state, detail)]
@@ -313,7 +314,7 @@ fn collapsed<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, M
         .spacing(metrics::space_md())
         .align_y(Alignment::Center)
         .push(play)
-        .push(label_w(crate::ui::ellipsize(&p.name, 60), 28.0, t.foreground, Weight::Bold))
+        .push(data_label_w(crate::ui::ellipsize(&p.name, 60), 28.0, t.foreground, Weight::Bold))
         .push(badge(state, if p.public { "Public" } else { "Private" }));
     if !p.duration.is_zero() {
         bar = bar.push(badge(state, format::duration_words(p.duration)));

@@ -2,7 +2,7 @@
 //! and the renderers found on the network, a refresh button, and while
 //! casting why the DJ features are off.
 
-use super::{button_label, icon, label, label_w};
+use super::{button_label, data_label, data_label_w, icon, label, label_w};
 use crate::app::dlna::DlnaMsg;
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
@@ -38,7 +38,7 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
     stack![root, backdrop, placed].into()
 }
 
-/// One choice: a name, a second line, and a check when it is the one in use.
+/// One choice, its texts already translated: a name, a second line, and a check when it is the one in use.
 fn choice<'a>(
     state: &Listen,
     name: String,
@@ -49,9 +49,9 @@ fn choice<'a>(
     let t = state.tokens;
     let color = if active { t.primary } else { t.foreground };
     let mut text = Column::new().spacing(2).width(Length::Fill);
-    text = text.push(label_w(name, metrics::font_md(), color, Weight::Medium));
+    text = text.push(data_label_w(name, metrics::font_md(), color, Weight::Medium));
     if !detail.is_empty() {
-        text = text.push(label(detail, metrics::font_sm(), t.muted));
+        text = text.push(data_label(detail, metrics::font_sm(), t.muted));
     }
     let mut r = Row::new().spacing(metrics::space_sm()).align_y(Alignment::Center).push(text);
     if active {
@@ -73,7 +73,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
     let mut list = Column::new().spacing(2).width(Length::Fill);
     list = list.push(choice(
         state,
-        "This computer".into(),
+        crate::i18n::tr("This computer").into(),
         String::new(),
         !casting,
         casting.then(|| act(DlnaMsg::Disconnect)),
@@ -81,7 +81,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
     for (i, r) in d.renderers.iter().enumerate() {
         let active = d.cast.as_ref().is_some_and(|c| c.renderer == *r);
         let busy = d.connecting.as_deref() == Some(r.name.as_str());
-        let detail = if busy { "Connecting…".to_string() } else { r.model.clone() };
+        let detail = if busy { crate::i18n::tr("Connecting…").to_string() } else { r.model.clone() };
         list = list.push(choice(
             state,
             r.name.clone(),

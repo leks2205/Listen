@@ -287,19 +287,17 @@ impl Listen {
     /// Every song a list, page or panel holds.
     fn songs_mut(&mut self, f: &mut dyn FnMut(&mut Song)) {
         self.queue.for_each_song_mut(&mut *f);
-        let lib = &mut self.library;
+        for (kept, ..) in self.library_cache.values_mut() {
+            library_songs(kept, f);
+        }
+        library_songs(&mut self.library, f);
         let artist = &mut self.artist_page;
         let playlist = &mut self.playlist_page;
         let lists = [
-            Some(&mut lib.songs),
-            Some(&mut lib.favorites),
-            lib.album.as_mut().map(|a| &mut a.songs),
             Some(&mut self.album_page.rows),
-            lib.playlist.as_mut().map(|p| &mut p.songs),
             Some(&mut playlist.rows),
             playlist.edit.as_mut().map(|e| &mut e.rows),
             Some(&mut playlist.recommended.songs),
-            lib.artist.as_mut().map(|a| &mut a.top_songs),
             Some(&mut artist.videos),
             artist.favorites.as_mut(),
             artist.rated.as_mut(),
@@ -321,43 +319,40 @@ impl Listen {
             Some(&mut self.learn.songs),
             Some(&mut self.offline.songs),
         ];
-        let home = lib.home.iter_mut().map(|shelf| &mut shelf.songs);
-        let rows = lib.home_state.rows.values_mut().map(|row| &mut row.songs);
-        let lists = lists.into_iter().flatten().chain(home).chain(rows).chain(self.lists.detail.values_mut());
-        lists.flatten().for_each(f);
+        lists.into_iter().flatten().chain(self.lists.detail.values_mut()).flatten().for_each(f);
     }
 
     /// Every album a list, page or panel holds.
     fn albums_mut(&mut self, f: &mut dyn FnMut(&mut Album)) {
-        let lib = &mut self.library;
+        for (kept, ..) in self.library_cache.values_mut() {
+            library_albums(kept, f);
+        }
+        library_albums(&mut self.library, f);
         let lists = [
-            Some(&mut lib.albums),
-            lib.artist.as_mut().map(|a| &mut a.albums),
             Some(&mut self.artist_page.appears_on),
             Some(&mut self.artist_page.discography),
-            Some(&mut lib.home_state.feature.albums),
             Some(&mut self.search.results.albums),
             Some(&mut self.palette.results.albums),
             Some(&mut self.extra.fav_albums),
             self.extra.genre.as_mut().map(|g| &mut g.albums),
         ];
-        let home = lib.home.iter_mut().map(|shelf| &mut shelf.albums);
-        let rows = lib.home_state.rows.values_mut().map(|row| &mut row.albums);
         let more_from = self.album_page.carousels.iter_mut().flatten().map(|c| &mut c.albums);
-        let lists = lists.into_iter().flatten().chain(home).chain(rows).chain(more_from).flatten();
-        lists.chain(&mut lib.album).chain(self.lists.albums.values_mut()).for_each(f);
+        let lists = lists.into_iter().flatten().chain(more_from).flatten();
+        lists.chain(self.lists.albums.values_mut()).for_each(f);
     }
 
     /// Every artist a list, page or panel holds.
     fn artists_mut(&mut self, f: &mut dyn FnMut(&mut Artist)) {
-        let lib = &mut self.library;
+        for (kept, ..) in self.library_cache.values_mut() {
+            library_artists(kept, f);
+        }
+        library_artists(&mut self.library, f);
         let lists = [
-            &mut lib.artists,
             &mut self.search.results.artists,
             &mut self.palette.results.artists,
             &mut self.extra.fav_artists,
         ];
-        lists.into_iter().flatten().chain(lib.artist.as_mut().map(|d| &mut d.artist)).for_each(f);
+        lists.into_iter().flatten().for_each(f);
     }
 
     /// The Favorites page follows in place: what is not a favorite any more leaves, a new one goes on top.
@@ -396,6 +391,38 @@ impl Listen {
             self.lists.reset(&ListId::Favorites(tab));
         }
     }
+}
+
+// A library is on the pages, or kept for the return to its server.
+
+fn library_songs(lib: &mut Library, f: &mut dyn FnMut(&mut Song)) {
+    let lists = [
+        Some(&mut lib.songs),
+        Some(&mut lib.favorites),
+        lib.album.as_mut().map(|a| &mut a.songs),
+        lib.playlist.as_mut().map(|p| &mut p.songs),
+        lib.artist.as_mut().map(|a| &mut a.top_songs),
+    ];
+    let home = lib.home.iter_mut().map(|shelf| &mut shelf.songs);
+    let rows = lib.home_state.rows.values_mut().map(|row| &mut row.songs);
+    lists.into_iter().flatten().chain(home).chain(rows).flatten().for_each(f);
+}
+
+fn library_albums(lib: &mut Library, f: &mut dyn FnMut(&mut Album)) {
+    let lists = [
+        Some(&mut lib.albums),
+        lib.artist.as_mut().map(|a| &mut a.albums),
+        Some(&mut lib.home_state.feature.albums),
+    ];
+    let home = lib.home.iter_mut().map(|shelf| &mut shelf.albums);
+    let rows = lib.home_state.rows.values_mut().map(|row| &mut row.albums);
+    let lists = lists.into_iter().flatten().chain(home).chain(rows).flatten();
+    lists.chain(&mut lib.album).for_each(f);
+}
+
+fn library_artists(lib: &mut Library, f: &mut dyn FnMut(&mut Artist)) {
+    let lists = lib.artists.rows.iter_mut().chain(&mut lib.album_artists.rows);
+    lists.chain(lib.artist.as_mut().map(|d| &mut d.artist)).for_each(f);
 }
 
 fn keep_first<T: Clone>(found: &mut Option<T>, x: &T, same: impl Fn(&T) -> bool) {
@@ -440,7 +467,7 @@ mod tests {
     use crate::app::test_server::{Server, connected, notices, run, song};
     use crate::app::{ArtistDetail, Listen, Message};
     use listen_core::model::{Album, Artist, Folder, ServerId, Song};
-    use listen_source::HomeShelf;
+    use listen_source::{HomeShelf, ItemKind};
     use std::sync::Arc;
     use std::sync::atomic::Ordering;
 
@@ -481,7 +508,8 @@ mod tests {
         s.album_rows_sync();
         s.album_page.carousels = vec![Some(Carousel { title: String::new(), albums: albums(), genre: None })];
         s.library.songs = songs();
-        s.library.artists = vec![artist()];
+        s.library.artists.rows = vec![artist()];
+        s.library.album_artists.rows = vec![artist()];
         s.library.artist = Some(ArtistDetail { artist: artist(), albums: albums(), top_songs: songs() });
         let page = &mut s.artist_page;
         (page.appears_on, page.videos, page.personal) = (albums(), songs(), songs());
@@ -585,7 +613,8 @@ mod tests {
 
     fn artist_shown(s: &Listen) -> Vec<(&'static str, bool, Option<u8>)> {
         let lists = [
-            ("artists", &s.library.artists[0]),
+            ("artists", &s.library.artists.rows[0]),
+            ("album artists", &s.library.album_artists.rows[0]),
             ("artist page", &s.library.artist.as_ref().unwrap().artist),
             ("search", &s.search.results.artists[0]),
             ("palette", &s.palette.results.artists[0]),
@@ -678,6 +707,26 @@ mod tests {
         assert_eq!(wrong(album_shown(&s), true, Some(3)), []);
         assert_eq!(wrong(artist_shown(&s), true, Some(3)), []);
         assert_eq!((s.extra.fav_albums.len(), s.extra.fav_artists.len()), (1, 1));
+    }
+
+    #[test]
+    fn a_library_kept_for_the_return_to_its_server_shows_it_too() {
+        let (mut s, server) = everywhere();
+        let home = ServerId("nd".into());
+        let mut other = s.config.servers[0].clone();
+        other.id = ServerId("other".into());
+        s.config.servers.push(other.clone());
+        // Another server is browsed while the queue plays on.
+        let _ = s.activate(other.id, server);
+        let playing = s.queue.current().unwrap().song.clone();
+        let heart = s.set_song_favorite(&playing, true);
+        let follow = s.set_item_favorite(ItemKind::Artist, &home, "r", true);
+        let stars = s.set_item_rating(ItemKind::Album, &home, "a", 3);
+        run(&mut s, iced::Task::batch([heart, follow, stars]));
+        let kept = &s.library_cache[&home].0;
+        assert!(kept.songs[0].favorite);
+        assert_eq!(kept.albums[0].rating, Some(3));
+        assert!(kept.artists.rows[0].favorite && kept.album_artists.rows[0].favorite);
     }
 
     #[test]

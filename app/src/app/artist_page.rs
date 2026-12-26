@@ -981,15 +981,20 @@ impl Listen {
         self.set_item_rating(ItemKind::Artist, &artist.server_id, &artist.id, stars)
     }
 
-    /// Covers for the visible cards / rows of the artist list pages.
+    /// Covers for the visible cards / rows of the artist list pages, and more artists near the end.
     pub(super) fn artists_visible(&mut self, id: &list::ListId) -> Task<Message> {
-        let total = self.library.artists.len();
+        let total = self.library.artist_rows(id).rows.len();
         let (first, last) = self.list_range(id, total);
-        let refs: Vec<ImageRef> = self.library.artists[first.min(total)..last.min(total)]
+        let refs: Vec<ImageRef> = self.library.artist_rows(id).rows[first.min(total)..last.min(total)]
             .iter()
             .filter_map(|a| a.image.clone())
             .collect();
-        self.request_images(refs.iter().map(Some))
+        let images = self.request_images(refs.iter().map(Some));
+        if last + 24 >= total && self.lists.get(id).failed.is_none() {
+            Task::batch([images, self.load_artists(id)])
+        } else {
+            images
+        }
     }
 
     /// Covers for the visible rows of an artist sub-page.
