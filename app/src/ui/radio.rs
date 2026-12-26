@@ -4,7 +4,7 @@
 //! station plays.
 
 use super::overlay::ModalParts;
-use super::{button_label, icon, label, label_w, plural};
+use super::{button_label, data_label, data_label_w, icon, label, label_w, plural};
 use crate::app::overlay::OverlayMsg;
 use crate::app::radio::{RadioMsg as R, RadioSort};
 use crate::app::{Listen, Message};
@@ -230,7 +230,7 @@ pub fn now_playing(state: &Listen, width: f32) -> Option<Element<'_, Message>> {
     let fit = |s: &str, size: f32| super::ellipsize_px(s, px, size);
     let (artist, song) = match active.title.as_deref().map(listen_player::split_icy_title) {
         Some((artist, song)) => (artist.map(String::from), song.to_string()),
-        None => (None, "Live radio".to_string()),
+        None => (None, crate::i18n::tr("Live radio").to_string()),
     };
     let art: Element<'_, Message> = match station_image(state, &active.station) {
         Some(img) => container(img).center(Length::Fixed(metrics::PLAYER_ART)).clip(true).into(),
@@ -243,13 +243,17 @@ pub fn now_playing(state: &Listen, width: f32) -> Option<Element<'_, Message>> {
             })
             .into(),
     };
-    let mut meta =
-        column![label_w(fit(&song, metrics::font_md()), metrics::font_md(), t.foreground, Weight::Medium)]
-            .spacing(metrics::space_xs());
+    let mut meta = column![data_label_w(
+        fit(&song, metrics::font_md()),
+        metrics::font_md(),
+        t.foreground,
+        Weight::Medium
+    )]
+    .spacing(metrics::space_xs());
     if let Some(artist) = artist {
-        meta = meta.push(label(fit(&artist, metrics::font_md()), metrics::font_md(), t.muted));
+        meta = meta.push(data_label(fit(&artist, metrics::font_md()), metrics::font_md(), t.muted));
     }
-    meta = meta.push(label(fit(&active.station.name, metrics::font_md()), metrics::font_md(), t.muted));
+    meta = meta.push(data_label(fit(&active.station.name, metrics::font_md()), metrics::font_md(), t.muted));
     let info =
         row![container(art).padding(Padding { top: 12.0, right: 12.0, bottom: 12.0, left: 0.0 }), meta]
             .align_y(Alignment::Center);

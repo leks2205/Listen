@@ -50,13 +50,28 @@ fn squeeze_floor(id: ColumnId) -> f32 {
     }
 }
 
+/// The width at which the column's header is whole.
+fn header_width(id: ColumnId) -> f32 {
+    if id == ColumnId::UserFavorite {
+        return 0.0; // an icon
+    }
+    let label = crate::ui::text_px(crate::i18n::tr(id.label()), metrics::font_sm());
+    label + super::header::RESIZE_W + 2.0 * metrics::space_sm() + 1.0
+}
+
 /// `room` shared among columns of `base` widths in proportion; a column that would fall under
-/// its floor keeps the floor and the others share what is left. When the floors alone do not
-/// fit, the floors themselves shrink in proportion.
+/// its floor keeps the floor and the others share what is left. The floors leave the headers whole
+/// where there is room for that. When the floors alone do not fit, they shrink in proportion.
 fn share(base: &[f32], ids: &[ColumnId], room: f32) -> Vec<f32> {
     let total: f32 = base.iter().sum();
     let plain = |scale: f32| base.iter().map(|w| (w * scale).floor().max(24.0)).collect::<Vec<f32>>();
-    let floors: Vec<f32> = base.iter().zip(ids).map(|(w, id)| w.min(squeeze_floor(*id))).collect();
+    let floors_of = |floor: fn(ColumnId) -> f32| -> Vec<f32> {
+        base.iter().zip(ids).map(|(w, id)| w.min(floor(*id))).collect()
+    };
+    let mut floors = floors_of(|id| squeeze_floor(id).max(header_width(id)));
+    if floors.iter().sum::<f32>() > room {
+        floors = floors_of(squeeze_floor);
+    }
     let floor_sum: f32 = floors.iter().sum();
     if total <= 0.0 {
         return plain(1.0);
@@ -798,6 +813,19 @@ mod tests {
         }
         // The title takes the room: a 40-character Hangul title (~620 px) fits at 1140.
         assert!(of(&at(1140.0), ColumnId::TitleCombined) >= 600.0);
+    }
+
+    #[test]
+    fn a_wide_title_leaves_the_column_headers_whole() {
+        for item in [ItemType::Genre, ItemType::Song, ItemType::Album] {
+            let t = TableConfig::for_item(item);
+            let cols = t.visible();
+            for (c, w) in cols.iter().zip(resolve_widths(&t, &cols, 1130.0, true, |_| None)) {
+                let label = crate::ui::text_px(c.id.label(), metrics::font_sm());
+                let room = w - super::header::RESIZE_W - 2.0 * metrics::space_sm();
+                assert!(room >= label || c.id == ColumnId::UserFavorite, "{item:?} {:?}: {room} px", c.id);
+            }
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use crate::app::menu::{MenuMsg, MenuTarget};
 use crate::app::{Listen, Message, Route};
 use crate::icons::Icon;
 use crate::style::{self, Tokens, metrics};
-use crate::ui::{album_cover, char_em, ellipsize_px, icon, label, label_w, song_cover};
+use crate::ui::{album_cover, char_em, data_label, data_label_w, ellipsize_px, icon, label, song_cover};
 use iced::font::Weight;
 use iced::widget::{Row, button, container};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -134,13 +134,22 @@ fn pad(width: f32) -> f32 {
     (width - 2.0 * metrics::space_sm()).max(10.0)
 }
 
-/// Plain text, ellipsized to the cell.
+/// Plain user data, ellipsized to the cell and shown untranslated.
 pub fn text_cell<'a>(cx: &Cx<'a>, s: impl AsRef<str>, strong: bool) -> Element<'a, Message> {
     let t = cx.tokens();
     let size = if cx.card && !strong { metrics::font_sm() } else { cx.font() };
     let color = if strong { t.foreground } else { t.muted };
     let weight = if strong { Weight::Medium } else { Weight::Normal };
-    label_w(ellipsize_px(s.as_ref(), cx.width, size), size, color, weight).into()
+    data_label_w(ellipsize_px(s.as_ref(), cx.width, size), size, color, weight).into()
+}
+
+/// The text of `col` in its cell: what the library says, translated where Listen words it.
+pub fn value_cell<'a>(cx: &Cx<'a>, col: ColumnId, s: String) -> Element<'a, Message> {
+    let s = match col {
+        ColumnId::LastPlayed | ColumnId::ReleaseType => crate::i18n::tr_cow(s.into()).into_owned(),
+        _ => s,
+    };
+    text_cell(cx, s, false)
 }
 
 /// The number column: the row number, a play button while the pointer is over the
@@ -231,26 +240,9 @@ fn artist_route(id: &str) -> Message {
     Message::Navigate(Route::Artist(id.to_string()))
 }
 
-/// Text that opens a page when clicked; plain text without a target.
+/// User data that opens a page when clicked, shown untranslated; plain text without a target.
 pub fn link<'a>(t: Tokens, s: String, size: f32, color: Color, to: Option<Message>) -> Element<'a, Message> {
-    let Some(to) = to else { return label(s, size, color).into() };
-    // No colour on the text: the button's text colour (hover) applies.
-    let content = crate::ui::text_in(s, crate::ui::font(Weight::Normal))
-        .size(size)
-        .wrapping(iced::widget::text::Wrapping::None);
-    button(content)
-        .padding(0)
-        .style(move |_, status| iced::widget::button::Style {
-            text_color: if matches!(status, button::Status::Hovered | button::Status::Pressed) {
-                t.foreground
-            } else {
-                color
-            },
-            snap: true,
-            ..Default::default()
-        })
-        .on_press(to)
-        .into()
+    crate::ui::song_links::link(t, s, size, color, Weight::Normal, to)
 }
 
 /// The album name as a link to the album page.
@@ -355,7 +347,7 @@ fn badges<'a>(cx: &Cx<'a>, names: &[String]) -> Element<'a, Message> {
         }
         used += w + metrics::space_xs();
         out = out.push(
-            container(label(g.clone(), metrics::font_sm(), t.foreground))
+            container(data_label(g.clone(), metrics::font_sm(), t.foreground))
                 .padding(Padding::from([2.0, 8.0]))
                 .style(move |_| container::Style {
                     background: Some(iced::Background::Color(t.surface)),
@@ -458,7 +450,7 @@ impl ListItem for Song {
             ColumnId::RowIndex if cx.id.is_queue() => crate::ui::queue::index_cell(cx, current),
             ColumnId::RowIndex => index_cell(cx, cx.index + 1, true, current),
             ColumnId::Image => self.cover(cx.state, cx.cover_px(), metrics::radius_md()),
-            ColumnId::Title => label_w(
+            ColumnId::Title => data_label_w(
                 ellipsize_px(&self.title, cx.width, cx.font()),
                 cx.font(),
                 title_color(t, current),
@@ -471,7 +463,7 @@ impl ListItem for Song {
                 let text_w = cx.width
                     - cover.as_ref().map_or(0.0, |_| cx.cover_px() + metrics::space_md())
                     - crate::ui::queue::tag_width(cx);
-                let title = label_w(
+                let title = data_label_w(
                     ellipsize_px(&self.title, text_w, cx.font()),
                     cx.font(),
                     title_color(t, current),
@@ -512,7 +504,7 @@ impl ListItem for Song {
             ColumnId::Actions if cx.id.is_queue() => actions_cell(cx, crate::ui::queue::target(cx, self)),
             ColumnId::Actions => actions_cell(cx, self.menu_target()),
             other => match self.text(other, cx.index) {
-                Some(s) => text_cell(cx, s, false),
+                Some(s) => value_cell(cx, other, s),
                 None => space_cell(),
             },
         }
@@ -611,7 +603,7 @@ impl ListItem for Album {
             },
             ColumnId::Actions => actions_cell(cx, self.menu_target()),
             other => match self.text(other, cx.index) {
-                Some(s) => text_cell(cx, s, false),
+                Some(s) => value_cell(cx, other, s),
                 None => space_cell(),
             },
         }
@@ -708,17 +700,17 @@ impl ListItem for Artist {
             ColumnId::Actions => actions_cell(cx, self.menu_target()),
             // Under a card the counts say what they count ("12 albums").
             ColumnId::AlbumCount | ColumnId::SongCount if cx.card => {
-                let (n, one, many) = match col {
-                    ColumnId::AlbumCount => (self.album_count, "album", "albums"),
-                    _ => (self.song_count, "song", "songs"),
+                let (n, word) = match col {
+                    ColumnId::AlbumCount => (self.album_count, "album"),
+                    _ => (self.song_count, "song"),
                 };
                 match n {
-                    Some(n) => text_cell(cx, format!("{n} {}", if n == 1 { one } else { many }), false),
+                    Some(n) => text_cell(cx, crate::ui::plural(n as usize, word), false),
                     None => space_cell(),
                 }
             }
             other => match self.text(other, cx.index) {
-                Some(s) => text_cell(cx, s, false),
+                Some(s) => value_cell(cx, other, s),
                 None => space_cell(),
             },
         }
@@ -781,7 +773,7 @@ impl ListItem for Playlist {
             ),
             ColumnId::Actions => actions_cell(cx, self.menu_target()),
             other => match self.text(other, cx.index) {
-                Some(s) => text_cell(cx, s, false),
+                Some(s) => value_cell(cx, other, s),
                 None => space_cell(),
             },
         }

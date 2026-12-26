@@ -196,12 +196,23 @@ pub struct HomeState {
     pub genres: Vec<Genre>,
     pub genres_loaded: bool,
     pub feature: Feature,
+    /// The source's feed is on its way.
+    pub feed_loading: bool,
+    /// Why something of the page could not be loaded; opening the page asks for that again.
+    pub failed: Option<String>,
     wheel_at: Option<Instant>,
 }
 
 impl HomeState {
     pub fn row(&self, section: Section) -> Option<&SectionRow> {
         self.rows.get(&section)
+    }
+
+    /// The server is left while rows load: [`Listen::home_enter`] asks for them again.
+    pub(super) fn forget_requests(&mut self) {
+        self.feature.loading = false;
+        self.feed_loading = false;
+        self.rows.values_mut().for_each(|r| r.loading = false);
     }
 
     pub fn feed_first(&self, shelf: usize) -> usize {
@@ -311,6 +322,8 @@ pub enum HomeMsg {
     /// Shift + mouse wheel over a carousel.
     Wheel(RowId, f32, usize),
     Refresh(Section),
+    /// The source's feed did not come (with what else belongs above the rows).
+    FeedFailed(Vec<HomeShelf>, String),
     FeatureLoaded {
         generation: u64,
         start: usize,
@@ -347,14 +360,23 @@ impl Listen {
                         None => None,
                     }
                 };
-                let (mut shelves, radar) = tokio::join!(feed_shelves(source), shelf);
+                let (feed, radar) = tokio::join!(feed_shelves(source), shelf);
+                let (mut shelves, failed) = match feed {
+                    Ok(shelves) => (shelves, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                };
                 if let Some(radar) = radar {
                     shelves.insert(0, radar);
                 }
-                shelves
+                (shelves, failed)
             },
-            self.scoped(Message::HomeLoaded),
+            self.scoped(|(shelves, failed)| match failed {
+                None => Message::HomeLoaded(shelves),
+                Some(e) => Message::Home(HomeMsg::FeedFailed(shelves, e)),
+            }),
         );
+        self.library.home_state.failed = None;
+        self.library.home_state.feed_loading = true;
         let mut tasks = vec![feed];
         let sections: Vec<Section> =
             self.config.settings.home.sections.iter().filter_map(|k| Section::from_key(k)).collect();
@@ -367,16 +389,32 @@ impl Listen {
         Task::batch(tasks)
     }
 
-    /// The Home page is shown: load it the first time, or the feature carousel when it was switched on.
+    /// The Home page is shown: load it the first time; later only what is missing (the feature carousel when
+    /// it was switched on, rows that failed or had not come when the server was left).
     pub(super) fn home_enter(&mut self) -> Task<Message> {
         if !self.library.home_loaded {
             return self.load_home();
         }
+        self.library.home_state.failed = None;
         let f = &self.library.home_state.feature;
+        let mut tasks = Vec::new();
         if self.config.settings.home.feature && f.albums.is_empty() && !f.loading && !f.done {
-            return self.load_feature(false);
+            tasks.push(self.load_feature(false));
         }
-        Task::none()
+        let missing: Vec<Section> = self
+            .library
+            .home_state
+            .rows
+            .iter()
+            .filter(|(_, r)| !r.loaded && !r.loading)
+            .map(|(s, _)| *s)
+            .collect();
+        tasks.extend(missing.into_iter().map(|s| self.load_section(s, 0)));
+        let genres = self.config.settings.home.sections.iter().any(|k| k == Section::Genres.key());
+        if genres && !self.library.home_state.genres_loaded {
+            tasks.push(self.load_genres());
+        }
+        Task::batch(tasks)
     }
 
     /// Starts a section over (first fetch, or the refresh button).
@@ -392,6 +430,9 @@ impl Listen {
 
     fn load_genres(&mut self) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
+        if !self.supports_route(&Route::Genres) {
+            return Task::none();
+        }
         Task::perform(
             async move { source.genres().await.map_err(err) },
             self.scoped(|r| Message::Home(HomeMsg::Genres(r))),
@@ -428,7 +469,7 @@ impl Listen {
         let (generation, start) = (f.generation, f.albums.len());
         let q = AlbumQuery { sort: AlbumSort::Random, limit: LIMIT, start, ..Default::default() };
         Task::perform(
-            async move { source.albums(&q).await.map(|p| p.items).map_err(err) },
+            async move { row_items(source.albums(&q).await.map(|p| p.items)) },
             self.scoped(move |result| Message::Home(HomeMsg::FeatureLoaded { generation, start, result })),
         )
     }
@@ -586,7 +627,8 @@ impl Listen {
                     return Task::none();
                 }
                 row.loading = false;
-                row.loaded = true;
+                // A first page that failed is asked for again when the page is opened, a later one by the arrow.
+                row.loaded |= result.is_ok();
                 match result {
                     Ok(items) => {
                         let got = items.len();
@@ -631,7 +673,7 @@ impl Listen {
                     }
                     Err(e) => {
                         tracing::warn!("home row {}: {e}", section.title());
-                        row.done = true;
+                        self.library.home_state.failed = Some(e);
                     }
                 }
             }
@@ -647,6 +689,13 @@ impl Listen {
                 }
             }
             HomeMsg::Refresh(section) => return self.refresh_section(section),
+            HomeMsg::FeedFailed(shelves, e) => {
+                let task = self.update(Message::HomeLoaded(shelves));
+                // Opening the page starts it over.
+                self.library.home_loaded = false;
+                self.library.home_state.failed = Some(e);
+                return task;
+            }
             HomeMsg::FeatureLoaded { generation, start, result } => {
                 let f = &mut self.library.home_state.feature;
                 if f.generation != generation {
@@ -656,14 +705,16 @@ impl Listen {
                 match result {
                     Ok(albums) => {
                         let got = albums.len();
-                        if start == f.albums.len() {
+                        let had = f.albums.len();
+                        if start == had {
                             for a in albums.into_iter().filter(|a| a.image.is_some()) {
                                 if !f.albums.iter().any(|x| x.id == a.id) {
                                     f.albums.push(a);
                                 }
                             }
                         }
-                        f.done = got < LIMIT;
+                        // Random pages are always full: one that brings nothing new is the end too.
+                        f.done = got < LIMIT || f.albums.len() == had;
                         // Too few with art after filtering: ask for the next page (Feishin: < 2 pages).
                         let more = !f.done && f.albums.len() < LIMIT * 2 && f.albums.len() < FEATURE_MAX;
                         let images = self.feature_images(1);
@@ -671,7 +722,7 @@ impl Listen {
                     }
                     Err(e) => {
                         tracing::warn!("home feature: {e}");
-                        f.done = true;
+                        self.library.home_state.failed = Some(e);
                     }
                 }
             }
@@ -689,14 +740,17 @@ impl Listen {
             }
             HomeMsg::Genres(result) => {
                 let state = &mut self.library.home_state;
-                state.genres_loaded = true;
+                state.genres_loaded = result.is_ok();
                 match result {
                     Ok(mut genres) => {
                         use rand::seq::SliceRandom;
                         genres.shuffle(&mut rand::rng());
                         state.genres = genres;
                     }
-                    Err(e) => tracing::warn!("home genres: {e}"),
+                    Err(e) => {
+                        tracing::warn!("home genres: {e}");
+                        state.failed = Some(e);
+                    }
                 }
             }
             HomeMsg::PlayGenre(name) => {
@@ -733,27 +787,41 @@ impl Listen {
 }
 
 /// The source's own feed, asked again when the first answer is empty or does not come.
-async fn feed_shelves(source: Arc<dyn MusicSource>) -> Vec<HomeShelf> {
-    let mut last = Vec::new();
+async fn feed_shelves(source: Arc<dyn MusicSource>) -> Result<Vec<HomeShelf>, String> {
+    let mut last = Ok(Vec::new());
     for attempt in 1..=2 {
         if attempt > 1 {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
         match tokio::time::timeout(HOME_FEED_TIMEOUT, source.home()).await {
-            Ok(Ok(shelves)) if !shelves.is_empty() => return shelves,
+            Ok(Ok(shelves)) if !shelves.is_empty() => return Ok(shelves),
             Ok(Ok(shelves)) => {
                 tracing::info!("home feed: {} shelves (attempt {attempt})", shelves.len());
-                last = shelves;
+                last = Ok(shelves);
             }
             Ok(Err(listen_source::SourceError::Unsupported)) => return last,
-            Ok(Err(e)) => tracing::warn!("home feed: {e} (attempt {attempt})"),
-            Err(_) => tracing::warn!(
-                "home feed: no answer within {} s (attempt {attempt})",
-                HOME_FEED_TIMEOUT.as_secs()
-            ),
+            Ok(Err(e)) => {
+                tracing::warn!("home feed: {e} (attempt {attempt})");
+                last = Err(err(e));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "home feed: no answer within {} s (attempt {attempt})",
+                    HOME_FEED_TIMEOUT.as_secs()
+                );
+                last = Err(e.to_string());
+            }
         }
     }
     last
+}
+
+/// The rows of an answer; a source that does not have them has none, which is no failure.
+fn row_items<T>(answer: listen_source::Result<Vec<T>>) -> Result<Vec<T>, String> {
+    match answer {
+        Err(listen_source::SourceError::Unsupported) => Ok(Vec::new()),
+        answer => answer.map_err(err),
+    }
 }
 
 /// One page (`LIMIT` cards after the first `start`) of a section from the source. Playlists come
@@ -773,7 +841,7 @@ async fn fetch_section(
     };
     let albums = |q: AlbumQuery| {
         let source = source.clone();
-        async move { source.albums(&q).await.map(|p| Items::Albums(p.items)).map_err(err) }
+        async move { row_items(source.albums(&q).await.map(|p| p.items)).map(Items::Albums) }
     };
     match section {
         Section::MostPlayed if jellyfin => {
@@ -784,7 +852,7 @@ async fn fetch_section(
                 start,
                 ..Default::default()
             };
-            source.songs(&q).await.map(|p| Items::Songs(p.items)).map_err(err)
+            row_items(source.songs(&q).await.map(|p| p.items)).map(Items::Songs)
         }
         Section::MostPlayed => albums(album(AlbumSort::MostPlayed, SortOrder::Descending)).await,
         Section::Random => albums(album(AlbumSort::Random, SortOrder::Ascending)).await,
@@ -795,7 +863,7 @@ async fn fetch_section(
             if start > 0 {
                 return Ok(Items::Playlists(vec![]));
             }
-            source.playlists().await.map(Items::Playlists).map_err(err)
+            row_items(source.playlists().await).map(Items::Playlists)
         }
         Section::Genres => Ok(Items::Albums(vec![])),
     }
@@ -1013,5 +1081,28 @@ mod tests {
         assert!(!s.config.settings.home.sections.iter().any(|k| k == "playlists"));
         let _ = s.on_home(HomeMsg::SectionVisible(Section::Playlists, true));
         assert_eq!(s.config.settings.home.sections.last().map(String::as_str), Some("playlists"));
+    }
+
+    /// Every random page is full, however small the library: without this Home asked the server without end.
+    #[test]
+    fn the_feature_stops_asking_when_no_new_album_with_a_cover_comes() {
+        let page = |ids: std::ops::Range<usize>, art: bool| {
+            let mut albums = many(ids.end);
+            albums.iter_mut().for_each(|a| a.image = art.then(|| ImageRef::Id(a.id.clone())));
+            albums.split_off(ids.start)
+        };
+        // A library of 30 albums: the second page brings ten new ones, the third none.
+        let mut s = rig();
+        s.library.home_state.feature = Feature::default();
+        for (ids, have, done) in [(0..20, 20, false), (10..30, 30, false), (5..25, 30, true)] {
+            let start = s.library.home_state.feature.albums.len();
+            let _ = s.on_home(HomeMsg::FeatureLoaded { generation: 0, start, result: Ok(page(ids, true)) });
+            let f = &s.library.home_state.feature;
+            assert_eq!((f.albums.len(), f.done), (have, done));
+        }
+        // No covers at all.
+        s.library.home_state.feature = Feature::default();
+        let _ = s.on_home(HomeMsg::FeatureLoaded { generation: 0, start: 0, result: Ok(page(0..20, false)) });
+        assert!(s.library.home_state.feature.done);
     }
 }

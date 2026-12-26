@@ -156,6 +156,18 @@ impl Default for Extra {
     }
 }
 
+impl Extra {
+    /// Another server is shown: genres, folders and favourites are read anew, only how they are shown stays.
+    pub(super) fn reset(&mut self) {
+        *self = Self {
+            fav_tab: self.fav_tab,
+            genre_sort: self.genre_sort,
+            genre_descending: self.genre_descending,
+            ..Self::default()
+        };
+    }
+}
+
 /// Genres filtered by the search text and sorted.
 pub fn arrange_genres(all: &[Genre], search: &str, sort: GenreSort, descending: bool) -> Vec<Genre> {
     let needle = search.trim().to_lowercase();
@@ -264,8 +276,7 @@ pub async fn genre_songs(source: &dyn MusicSource, genre: &str) -> Result<Vec<So
         };
         let page = source.songs(&q).await.map_err(err)?;
         let n = page.items.len();
-        out.extend(page.items);
-        if n < q.limit {
+        if !list::add_page(&mut out, page.items, |s| &s.id) || n < q.limit {
             break;
         }
     }
@@ -357,7 +368,7 @@ impl Listen {
         };
         drop(data);
         let mut tasks: Vec<Task<Message>> = refs.iter().map(|r| self.request_image(Some(r))).collect();
-        let near_end = last + 24 >= total;
+        let near_end = last + 24 >= total && self.lists.get(id).failed.is_none();
         match id {
             ListId::Genre(_) if near_end => tasks.push(self.load_genre_page(true)),
             ListId::GenreSongs(_) if near_end => tasks.push(self.load_genre_page(false)),
@@ -380,10 +391,12 @@ impl Listen {
         let Some(source) = self.source.clone() else { return Task::none() };
         match route {
             Route::Genres => {
-                if self.library.genres_loaded {
+                if self.library.genres_loaded && self.lists.get(&ListId::Genres).failed.is_none() {
                     self.refresh_genres_view();
                     return Task::none();
                 }
+                self.library.genres_loaded = false;
+                self.lists.entry(&ListId::Genres).failed = None;
                 Task::perform(
                     async move { source.genres().await.map_err(err) },
                     self.scoped(Message::GenresLoaded),
@@ -407,6 +420,9 @@ impl Listen {
                 if caps.contains(Capabilities::FAVORITE_ITEMS) {
                     self.extra.fav_albums_load = Load::Loading;
                     self.extra.fav_artists_load = Load::Loading;
+                    for tab in [FavoritesTab::Albums, FavoritesTab::Artists] {
+                        self.lists.entry(&ListId::Favorites(tab)).failed = None;
+                    }
                     let (a, b) = (source.clone(), source);
                     tasks.push(Task::perform(
                         async move { a.favorite_albums().await.map_err(err) },
@@ -435,6 +451,7 @@ impl Listen {
     }
 
     fn load_folder(&mut self, source: Arc<dyn MusicSource>, id: Option<String>) -> Task<Message> {
+        self.lists.entry(&ListId::Folder).failed = None;
         let key = id.clone();
         Task::perform(
             async move { source.folder(id.as_deref()).await.map_err(err) },
@@ -485,6 +502,7 @@ impl Listen {
                 return Task::none();
             }
             g.albums_load = Load::Loading;
+            self.lists.entry(&ListId::Genre(name.clone())).failed = None;
             let start = g.albums.len();
             let q = self.genre_album_query(&name, start, GENRE_PAGE);
             let generation = self.list_queries.genre_gen;
@@ -499,6 +517,7 @@ impl Listen {
                 return Task::none();
             }
             g.songs_load = Load::Loading;
+            self.lists.entry(&ListId::GenreSongs(name.clone())).failed = None;
             let start = g.songs.len();
             let q = self.genre_song_query(&name, start, GENRE_PAGE);
             let generation = self.list_queries.genre_gen;
@@ -541,12 +560,16 @@ impl Listen {
                 };
                 match result {
                     Ok(items) => {
-                        g.albums_load = if items.len() < GENRE_PAGE { Load::Done } else { Load::Idle };
-                        g.albums.extend(items);
+                        let more = items.len() >= GENRE_PAGE;
+                        let new = list::add_page(&mut g.albums, items, |a| &a.id);
+                        g.albums_load = if more && new { Load::Idle } else { Load::Done };
                     }
                     Err(e) => {
-                        g.albums_load = Load::Done;
-                        self.toast_error(format!("Loading the genre failed: {e}"));
+                        g.albums_load = Load::Idle;
+                        self.list_failed(
+                            &ListId::Genre(name.clone()),
+                            format!("Loading the genre failed: {e}"),
+                        );
                     }
                 }
                 return self.extra_visible(&ListId::Genre(name));
@@ -558,12 +581,16 @@ impl Listen {
                 };
                 match result {
                     Ok(items) => {
-                        g.songs_load = if items.len() < GENRE_PAGE { Load::Done } else { Load::Idle };
-                        g.songs.extend(items);
+                        let more = items.len() >= GENRE_PAGE;
+                        let new = list::add_page(&mut g.songs, items, |s| &s.id);
+                        g.songs_load = if more && new { Load::Idle } else { Load::Done };
                     }
                     Err(e) => {
-                        g.songs_load = Load::Done;
-                        self.toast_error(format!("Loading the genre failed: {e}"));
+                        g.songs_load = Load::Idle;
+                        self.list_failed(
+                            &ListId::GenreSongs(name.clone()),
+                            format!("Loading the genre failed: {e}"),
+                        );
                     }
                 }
                 return self.extra_visible(&ListId::GenreSongs(name));
@@ -580,25 +607,27 @@ impl Listen {
             }
             ExtraMsg::FavAlbums(result) => {
                 self.extra.fav_albums_load = Load::Done;
+                let id = ListId::Favorites(FavoritesTab::Albums);
                 match result {
                     Ok(mut albums) => {
                         albums.iter_mut().for_each(|a| a.favorite = true);
                         self.extra.fav_albums = albums;
                     }
-                    Err(e) => self.toast_error(format!("Loading favorite albums failed: {e}")),
+                    Err(e) => self.list_failed(&id, format!("Loading favorite albums failed: {e}")),
                 }
-                return self.extra_visible(&ListId::Favorites(FavoritesTab::Albums));
+                return self.extra_visible(&id);
             }
             ExtraMsg::FavArtists(result) => {
                 self.extra.fav_artists_load = Load::Done;
+                let id = ListId::Favorites(FavoritesTab::Artists);
                 match result {
                     Ok(mut artists) => {
                         artists.iter_mut().for_each(|a| a.favorite = true);
                         self.extra.fav_artists = artists;
                     }
-                    Err(e) => self.toast_error(format!("Loading favorite artists failed: {e}")),
+                    Err(e) => self.list_failed(&id, format!("Loading favorite artists failed: {e}")),
                 }
-                return self.extra_visible(&ListId::Favorites(FavoritesTab::Artists));
+                return self.extra_visible(&id);
             }
             ExtraMsg::FavPlay(behavior) => {
                 let id = ListId::Favorites(self.extra.fav_tab);
@@ -648,7 +677,12 @@ impl Listen {
                 self.extra.folder_loading = false;
                 match result {
                     Ok(folder) => return self.folder_arrived(folder),
-                    Err(e) => self.toast_error(format!("Loading the folder failed: {e}")),
+                    Err(e) => {
+                        // Not the folder shown before, under the name of this one.
+                        let asked = requested.unwrap_or_default();
+                        self.extra.folder.take_if(|f| f.id != asked);
+                        self.list_failed(&ListId::Folder, format!("Loading the folder failed: {e}"));
+                    }
                 }
             }
             ExtraMsg::Ancestors(result) => {
@@ -805,7 +839,8 @@ impl Listen {
                     }
                 };
                 let lib = &mut self.library;
-                lib.artists.iter_mut().for_each(&mut each);
+                lib.artists.rows.iter_mut().for_each(&mut each);
+                lib.album_artists.rows.iter_mut().for_each(&mut each);
                 if let Some(d) = &mut lib.artist {
                     each(&mut d.artist);
                 }
@@ -886,8 +921,8 @@ impl Listen {
     fn known_artist(&self, server: &ServerId, id: &str) -> Option<Artist> {
         let lib = &self.library;
         let same = |a: &&Artist| &a.server_id == server && a.id == id;
-        lib.artists
-            .iter()
+        let mut listed = lib.artists.rows.iter().chain(&lib.album_artists.rows);
+        listed
             .find(same)
             .or_else(|| lib.artist.as_ref().map(|d| &d.artist).filter(same))
             .or_else(|| self.search.results.artists.iter().find(same))

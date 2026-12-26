@@ -280,11 +280,11 @@ fn artists_are_favourited_and_rated_too() {
         biography: None,
         similar: vec![],
     };
-    s.library.artists = vec![artist.clone()];
+    s.library.artists.rows = vec![artist.clone()];
     let _ = s.set_item_favorite(ItemKind::Artist, &artist.server_id, "ar1", true);
     let _ = s.set_item_rating(ItemKind::Artist, &artist.server_id, "ar1", 3);
-    assert!(s.library.artists[0].favorite);
-    assert_eq!(s.library.artists[0].rating, Some(3));
+    assert!(s.library.artists.rows[0].favorite);
+    assert_eq!(s.library.artists.rows[0].rating, Some(3));
 }
 
 #[test]

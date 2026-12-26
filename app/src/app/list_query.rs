@@ -306,6 +306,8 @@ pub struct ListQueries {
     /// Bumped per change: older loads and search timers are dropped.
     pub albums_gen: u64,
     pub songs_gen: u64,
+    /// The Artists and Album Artists lists have no queries, but a server that is left and shown again.
+    pub artists_gen: u64,
     /// The same for the open genre page.
     pub genre_gen: u64,
     search_gen: u64,
@@ -337,6 +339,7 @@ impl Default for ListQueries {
             collection_name: String::new(),
             albums_gen: 0,
             songs_gen: 0,
+            artists_gen: 0,
             genre_gen: 0,
             search_gen: 0,
             parked: Default::default(),
@@ -770,6 +773,11 @@ impl Listen {
         self.list_queries =
             parked.remove(to).unwrap_or_else(|| ListQueries::from_settings(&self.config.settings.lists));
         self.list_queries.parked = parked;
+        // What was asked before the switch may still answer: those pages are loaded anew.
+        self.list_queries.albums_gen += 1;
+        self.list_queries.songs_gen += 1;
+        self.list_queries.artists_gen += 1;
+        self.list_queries.genre_gen += 1;
     }
 
     /// Remembers the sort, order and filters of the lists across restarts.
@@ -1207,9 +1215,12 @@ async fn fetch_all_songs(source: &dyn MusicSource, mut q: SongQuery) -> Result<V
         q.start = out.len();
         let page = source.songs(&q).await.map_err(err)?;
         let got = page.items.len();
-        let more = page.has_more() && got > 0;
-        out.extend(page.items);
-        if !more || got < PLAY_ALL_PAGE.min(100) || out.len() >= PLAY_ALL_MAX {
+        let more = page.has_more();
+        if !super::list::add_page(&mut out, page.items, |s| &s.id)
+            || !more
+            || got < PLAY_ALL_PAGE.min(100)
+            || out.len() >= PLAY_ALL_MAX
+        {
             break;
         }
     }
@@ -1227,9 +1238,12 @@ async fn fetch_all_album_songs(
         q.start = albums.len();
         let page = source.albums(&q).await.map_err(err)?;
         let got = page.items.len();
-        let more = page.has_more() && got > 0;
-        albums.extend(page.items);
-        if !more || got < PLAY_ALL_PAGE.min(100) || albums.len() >= PLAY_ALL_MAX {
+        let more = page.has_more();
+        if !super::list::add_page(&mut albums, page.items, |a| &a.id)
+            || !more
+            || got < PLAY_ALL_PAGE.min(100)
+            || albums.len() >= PLAY_ALL_MAX
+        {
             break;
         }
     }

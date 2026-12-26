@@ -820,9 +820,11 @@ impl Listen {
                 }
                 return self.apply_to_songs(MenuAction::Play, songs);
             }
-            if matches!(action, MenuAction::Play | MenuAction::Shuffle) && self.queue_confirm_needed() {
-                return self.queue_confirm_apply(action, songs);
-            }
+        }
+        if matches!(action, MenuAction::Play | MenuAction::Shuffle | MenuAction::StartRadio)
+            && self.queue_confirm_needed()
+        {
+            return self.queue_confirm_apply(action, songs);
         }
         let images: Vec<_> =
             songs.iter().filter_map(|s| s.image.clone().map(|i| (s.server_id.clone(), i))).collect();

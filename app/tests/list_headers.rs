@@ -277,3 +277,206 @@ fn refresh_reloads_the_list() {
     q(&mut s, ListQueryMsg::Refresh(ListId::Albums));
     assert!(s.library.albums.len() > 2);
 }
+
+/// The boxes of `texts` on the page of `route`, in a window `width` wide.
+fn boxes(route: &Route, width: f32, texts: &[&str]) -> Vec<iced::Rectangle> {
+    use iced_test::selector::Candidate;
+    let window = iced::Size::new(width, 950.0);
+    let mut s = page(Route::Home);
+    let _ = s.update(Message::WindowResized(window));
+    let _ = s.update(Message::Navigate(route.clone()));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+    let find = |text: &&str| {
+        let wanted = text.to_string();
+        ui.find(move |c: Candidate<'_>| match c {
+            Candidate::Text { content, bounds, visible_bounds: Some(_), .. } if content == wanted => {
+                Some(bounds)
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|_| panic!("{route:?} at {width}: {text:?} is not in the window"))
+    };
+    texts.iter().map(find).collect()
+}
+
+#[test]
+fn header_buttons_stay_whole_and_in_the_window_when_it_is_narrow() {
+    let long = "Progressive Psychedelic Folk Metal of the Seventies";
+    let genre = Route::Genre(long.into());
+    let folder = Route::Folder(Some(listen::demo::albums()[0].id.clone()));
+    for (route, texts) in [
+        (folder, vec!["Play", "Play next", "Play last", "Shuffle", "Refresh"]),
+        (Route::Genres, vec!["Genres", "5 genres"]),
+        (Route::Favorites, vec!["Tracks", "Albums", "Artists", "Play"]),
+        (genre, vec!["Albums", "Tracks", "Play"]),
+        (Route::Tracks, vec!["Play", "Name"]),
+        (Route::Playlists, vec!["Play", "Create playlist"]),
+    ] {
+        let wide = boxes(&route, 2600.0, &texts);
+        // Beside its tree a folder needs more room than the narrowest window with a sidebar has.
+        let widths = if matches!(route, Route::Folder(_)) { [1000.0, 640.0] } else { [780.0, 500.0] };
+        for width in widths {
+            let narrow = boxes(&route, width, &texts);
+            for (i, (text, b)) in texts.iter().zip(&narrow).enumerate() {
+                assert!(
+                    (b.width - wide[i].width).abs() < 1.0,
+                    "{route:?} at {width}: {text:?} is cut: {b:?}"
+                );
+                assert!(
+                    b.x + b.width <= width - 8.0,
+                    "{route:?} at {width}: {text:?} leaves the window: {b:?}"
+                );
+                for (other, o) in texts.iter().zip(&narrow).skip(i + 1) {
+                    assert!(!b.intersects(o), "{route:?} at {width}: {text:?} lies on {other:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_folder_name_ends_before_the_edge_of_the_page() {
+    use iced_test::selector::Candidate;
+    for width in [1600.0, 1000.0] {
+        let window = iced::Size::new(width, 950.0);
+        let mut s = page(Route::Folder(Some(listen::demo::albums()[0].id.clone())));
+        let _ = s.update(Message::WindowResized(window));
+        s.extra.folder.as_mut().unwrap().name = "Gammelbandaufnahmen der Hammondgruppe ".repeat(5);
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+        let title = |c: Candidate<'_>| match c {
+            Candidate::Text { content, bounds, .. }
+                if content.starts_with("Gammel") && bounds.height > 40.0 =>
+            {
+                Some(bounds)
+            }
+            _ => None,
+        };
+        let b = ui.find(title).expect("the title");
+        // The box ends in time in any case; what is drawn does not.
+        let img = common::pixels(&ui.snapshot(&s.theme()).unwrap(), &format!("folder-title-{width}"));
+        let scale = img.width() as f32 / width;
+        let px = |v: f32| (v * scale) as u32;
+        let end = width - listen::style::metrics::PAGE_PADDING_X;
+        let ground = *img.get_pixel(px(end + 8.0), px(b.y - 4.0));
+        let drawn = (px(end + 1.0)..px(width - 1.0))
+            .flat_map(|x| (px(b.y)..px(b.y + b.height)).map(move |y| (x, y)))
+            .any(|(x, y)| *img.get_pixel(x, y) != ground);
+        assert!(!drawn, "at {width}: the title goes on after {end}");
+    }
+}
+
+#[test]
+fn the_controls_of_the_genres_page_stand_in_rows() {
+    use iced_test::selector::Candidate;
+    let window = iced::Size::new(800.0, 950.0);
+    let mut s = page(Route::Genres);
+    let _ = s.update(Message::WindowResized(window));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+    let (mut count, mut search) = (None, None);
+    let _ = ui.find(|c: Candidate<'_>| {
+        match c {
+            Candidate::Text { content: "5 genres", bounds, .. } => count = Some(bounds.center_y()),
+            // The last field: the sidebar's comes first.
+            Candidate::TextInput { bounds, .. } => search = Some(bounds.center_y()),
+            _ => {}
+        }
+        None::<()>
+    });
+    let (count, search) = (count.expect("the count"), search.expect("the search field"));
+    assert!((count - search).abs() < 2.0, "the count at {count}, the search field at {search}");
+}
+
+/// How far the text `wanted` is from the middle of the row (28 to 44 px high) it stands in.
+fn off_centre(s: &Listen, wanted: &str) -> f32 {
+    use iced_test::selector::Candidate;
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let (mut rows, mut found) = (Vec::<iced::Rectangle>::new(), None);
+    let _ = ui.find(|c: Candidate<'_>| {
+        match c {
+            Candidate::Container { bounds, .. } if (28.0..=44.0).contains(&bounds.height) => {
+                rows.push(bounds)
+            }
+            // The last one in a row: a popover is visited after the page.
+            Candidate::Text { content, bounds, .. } if content == wanted => {
+                let row = rows.iter().rfind(|r| r.contains(bounds.position()));
+                found = row.map(|r| (r.center_y() - bounds.center_y()).abs()).or(found);
+            }
+            _ => {}
+        }
+        None::<()>
+    });
+    found.unwrap_or_else(|| panic!("{wanted:?} is not in a row"))
+}
+
+#[test]
+fn names_stand_in_the_middle_of_their_rows() {
+    let mut s = page(Route::Albums);
+    q(&mut s, ListQueryMsg::Filter(ListId::Albums, FilterEdit::YearFrom("2025".into())));
+    q(&mut s, ListQueryMsg::CollectionName("Brand new".into()));
+    q(&mut s, ListQueryMsg::SaveCollection(ListId::Albums));
+    let mut off = vec![("in the sidebar", off_centre(&s, "Brand new"))];
+    q(&mut s, ListQueryMsg::OpenCollections(ListId::Albums, iced::Point::new(700.0, 120.0)));
+    off.push(("in the collections list", off_centre(&s, "Brand new")));
+    q(&mut s, ListQueryMsg::ClosePopup);
+    q(&mut s, ListQueryMsg::OpenSort(ListId::Albums, iced::Point::new(700.0, 120.0)));
+    off.push(("in the sort list", off_centre(&s, "Artist")));
+    let _ = s.update(Message::Navigate(Route::Folders));
+    let folder = s.extra.folder.as_ref().unwrap().folders[0].name.clone();
+    off.push(("a folder", off_centre(&s, &folder)));
+    let bad: Vec<_> = off.into_iter().filter(|(_, d)| *d > 2.0).collect();
+    assert!(bad.is_empty(), "off centre: {bad:?}");
+}
+
+/// The messages of a short and a long click on `text`.
+fn clicks(s: &Listen, text: &str) -> Vec<Message> {
+    use iced::mouse::{Button, Event::*};
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let _ = ui.click(text).unwrap_or_else(|_| panic!("no {text:?}"));
+    let _ = ui.simulate([iced::Event::Mouse(ButtonPressed(Button::Left))]);
+    std::thread::sleep(listen::ui::long_press::HOLD + std::time::Duration::from_millis(50));
+    let _ = ui.simulate([iced::Event::Mouse(ButtonReleased(Button::Left))]);
+    ui.into_messages().collect()
+}
+
+fn plays(messages: &[Message]) -> bool {
+    use listen::app::library_extra::ExtraMsg as E;
+    messages.iter().any(|m| {
+        matches!(
+            m,
+            Message::ListQuery(ListQueryMsg::PlayAll(..))
+                | Message::Extra(E::FolderPlay(..) | E::FolderShuffle(..) | E::FavPlay(..))
+        )
+    })
+}
+
+#[test]
+fn play_is_off_while_the_list_is_empty() {
+    for (route, id) in [(Route::Albums, ListId::Albums), (Route::Tracks, ListId::Songs)] {
+        let mut s = page(route.clone());
+        assert!(plays(&clicks(&s, "Play")), "{route:?}: there is something to play");
+        // Nothing matches the search.
+        q(&mut s, ListQueryMsg::SearchInput(id, "no such thing".into()));
+        s.library.albums.clear();
+        s.library.songs.clear();
+        (s.library.albums_done, s.library.songs_done) = (true, true);
+        assert!(!plays(&clicks(&s, "Play")), "{route:?}: nothing to play");
+        // More is on its way: Play waits for it, as before.
+        (s.library.albums_done, s.library.songs_done) = (false, false);
+        assert!(plays(&clicks(&s, "Play")), "{route:?}: not known yet");
+    }
+    let mut s = page(Route::Folder(Some(listen::demo::albums()[0].id.clone())));
+    assert!(plays(&clicks(&s, "Play next")));
+    s.extra.folder.as_mut().unwrap().songs.clear();
+    for button in ["Play", "Play next", "Play last", "Shuffle"] {
+        assert!(!plays(&clicks(&s, button)), "{button:?} on an empty folder");
+    }
+    // Songs may be in the folders inside.
+    let inside = listen_core::model::FolderEntry { id: "x".into(), name: "Inside".into() };
+    s.extra.folder.as_mut().unwrap().folders.push(inside);
+    assert!(plays(&clicks(&s, "Play last")));
+}

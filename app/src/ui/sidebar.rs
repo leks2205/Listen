@@ -590,12 +590,15 @@ fn expanded(state: &Listen, width: f32, drawer: bool) -> Element<'_, Message> {
         }
         servers = servers.push(
             button(
-                row![
-                    icon(Icon::LuPlus, metrics::font_md() + 2.0, t.muted),
-                    label_w("Add server", metrics::font_md(), t.muted, Weight::Medium),
-                ]
-                .spacing(metrics::space_md())
-                .align_y(Alignment::Center),
+                container(
+                    row![
+                        icon(Icon::LuPlus, metrics::font_md() + 2.0, t.muted),
+                        label_w("Add server", metrics::font_md(), t.muted, Weight::Medium),
+                    ]
+                    .spacing(metrics::space_md())
+                    .align_y(Alignment::Center),
+                )
+                .center_y(Length::Fill),
             )
             .width(Length::Fill)
             .height(metrics::NAV_ITEM_HEIGHT)
@@ -664,12 +667,20 @@ fn collection_rows(state: &Listen) -> Element<'_, Message> {
             CollectionList::Songs => Icon::RiMusic2Line,
         };
         let open = button(
-            row![
-                icon(glyph, metrics::font_md() + 2.0, t.foreground),
-                data_label_w(super::ellipsize(&c.name, 28), metrics::font_md(), t.foreground, Weight::Medium),
-            ]
-            .spacing(metrics::space_md())
-            .align_y(Alignment::Center),
+            container(
+                row![
+                    icon(glyph, metrics::font_md() + 2.0, t.foreground),
+                    data_label_w(
+                        super::ellipsize(&c.name, 28),
+                        metrics::font_md(),
+                        t.foreground,
+                        Weight::Medium
+                    ),
+                ]
+                .spacing(metrics::space_md())
+                .align_y(Alignment::Center),
+            )
+            .center_y(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::NAV_ITEM_HEIGHT)
@@ -831,29 +842,32 @@ fn folder_row<'a>(
     let navigating = state.config.settings.sidebar.playlist_folder_view == FolderView::Navigation;
     let _ = scope;
     button(
-        row![
-            icon(
-                if open { Icon::LuFolderOpen } else { Icon::RiFolder3Line },
-                metrics::font_md() + 2.0,
-                t.foreground
-            ),
-            data_label_w(super::ellipsize(name, 28), metrics::font_md(), t.foreground, Weight::Medium),
-            label(format!("{leaves}"), metrics::font_xs(), t.muted),
-            space::horizontal(),
-            icon(
-                if navigating {
-                    Icon::LuChevronRight
-                } else if open {
-                    Icon::LuChevronDown
-                } else {
-                    Icon::LuChevronRight
-                },
-                metrics::font_md(),
-                t.muted
-            ),
-        ]
-        .spacing(metrics::space_sm())
-        .align_y(Alignment::Center),
+        container(
+            row![
+                icon(
+                    if open { Icon::LuFolderOpen } else { Icon::RiFolder3Line },
+                    metrics::font_md() + 2.0,
+                    t.foreground
+                ),
+                data_label_w(super::ellipsize(name, 28), metrics::font_md(), t.foreground, Weight::Medium),
+                label(format!("{leaves}"), metrics::font_xs(), t.muted),
+                space::horizontal(),
+                icon(
+                    if navigating {
+                        Icon::LuChevronRight
+                    } else if open {
+                        Icon::LuChevronDown
+                    } else {
+                        Icon::LuChevronRight
+                    },
+                    metrics::font_md(),
+                    t.muted
+                ),
+            ]
+            .spacing(metrics::space_sm())
+            .align_y(Alignment::Center),
+        )
+        .center_y(Length::Fill),
     )
     .width(Length::Fill)
     .height(metrics::NAV_ITEM_HEIGHT - 4.0)

@@ -375,6 +375,9 @@ pub struct ListState {
     hover_part: u8,
     /// Horizontal scroll of the table's unpinned columns, in px.
     pub hscroll: f32,
+    /// Why the last load failed. Shown instead of "nothing here"; opening the page loads again, scrolling
+    /// does not (a server that is down would be asked on every scroll event).
+    pub failed: Option<String>,
     /// The offset to restore after the page was recreated; the scrollable's
     /// first event (at offset 0) must not overwrite it.
     restore: Option<f32>,
@@ -384,6 +387,8 @@ pub struct ListState {
 #[derive(Debug, Default)]
 pub struct Lists {
     states: HashMap<ListId, ListState>,
+    /// The states of the servers that are not shown (they come back with their library).
+    parked: HashMap<ServerId, HashMap<ListId, ListState>>,
     pub press: Option<Press>,
     pub drag: Option<Drag>,
     /// The sidebar playlist (id) a drag is over: it is highlighted as the drop target.
@@ -421,6 +426,15 @@ impl Lists {
 
     pub fn scroll(&self, id: &ListId) -> ScrollState {
         self.get(id).scroll
+    }
+
+    /// Another server is shown: its lists have rows of their own, so the scroll positions, selections and
+    /// pages of the one we leave are kept for its return. The queue is the same on every server.
+    pub(super) fn switch_server(&mut self, from: ServerId, to: &ServerId) {
+        self.expanded = None;
+        let mut states = self.parked.remove(to).unwrap_or_default();
+        states.extend(self.states.extract_if(|id, _| id.is_queue()));
+        self.parked.insert(from, std::mem::replace(&mut self.states, states));
     }
 
     /// The album an album group header shows the favourite and rating of.
@@ -560,7 +574,33 @@ pub enum ListMsg {
     GroupPlay(ListId, usize, usize, PlayBehavior),
 }
 
+/// Adds a page to the rows that are there. `false`: it brought nothing new, so this is the end, whatever total
+/// the server names (some count more than they return, some answer with the last page again).
+pub(super) fn add_page<T>(rows: &mut Vec<T>, page: Vec<T>, id: fn(&T) -> &str) -> bool {
+    let new = page.iter().any(|p| !rows.iter().any(|r| id(r) == id(p)));
+    if new {
+        rows.extend(page);
+    }
+    new
+}
+
 impl Listen {
+    /// Whether the number of rows of `id` is known: not when it has none because loading failed.
+    pub fn count_known(&self, id: &ListId) -> bool {
+        self.lists.get(id).failed.is_none() || self.list_data(id).is_some_and(|d| !d.is_empty())
+    }
+
+    /// A load of `id` failed: its page keeps the reason, and a toast shows it on any page.
+    pub(super) fn list_failed(&mut self, id: &ListId, reason: String) {
+        self.lists.entry(id).failed = Some(reason.clone());
+        self.toast_error(reason);
+    }
+
+    /// Opening the page of `id` has to load: there are no rows yet, or the last load failed.
+    pub(super) fn list_unloaded(&self, id: &ListId) -> bool {
+        self.lists.get(id).failed.is_some() || self.list_data(id).is_none_or(|d| d.is_empty())
+    }
+
     /// What the main Play buttons do (settings: Lists → Play button).
     pub fn play_behavior(&self) -> PlayBehavior {
         self.config.settings.lists.play_behavior
@@ -580,7 +620,9 @@ impl Listen {
             ListId::Search(SearchTab::Playlists) => {
                 ListData::Playlists(Cow::Borrowed(&self.search.results.playlists))
             }
-            ListId::AlbumArtists | ListId::Artists => ListData::Artists(Cow::Borrowed(&self.library.artists)),
+            ListId::AlbumArtists | ListId::Artists => {
+                ListData::Artists(Cow::Borrowed(&self.library.artist_rows(id).rows))
+            }
             ListId::Queue | ListId::SideQueue => ListData::Songs(Cow::Owned(self.queue_row_songs())),
             ListId::Artist(_) | ListId::ArtistAlbums(_) => return self.artist_list_data(id),
             ListId::Playlists | ListId::Playlist(_) | ListId::PlaylistAlbums(_) => {
@@ -916,6 +958,7 @@ impl Listen {
                 state.selection.clear();
                 state.hover = None;
                 state.scroll.offset = 0.0;
+                state.failed = None; // turning the page asks again, scrolling doesn't
                 let scroll = self.scroll_list_to(&id, 0.0);
                 return Task::batch([scroll, self.list_page_visible(&id)]);
             }

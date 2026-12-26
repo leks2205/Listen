@@ -38,7 +38,11 @@ fn msg(m: ArtistMsg) -> Message {
 pub fn view(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
     let Some(detail) = &state.library.artist else {
-        return container(label("Loading…", metrics::font_md(), t.muted)).padding(48).into();
+        let id = match &state.route {
+            Route::Artist(id) => id.clone(),
+            _ => String::new(),
+        };
+        return super::list::waiting(state, &ListId::Artist(id));
     };
     let artist = &detail.artist;
     let mut body = Column::new().spacing(32).push(action_links(state, artist));
@@ -800,7 +804,7 @@ pub fn sub_page<'a>(state: &'a Listen, id: &str, view: ArtistView) -> Element<'a
     let t = state.tokens;
     let name = state.library.artist.as_ref().filter(|d| d.artist.id == id).map(|d| d.artist.name.clone());
     let Some(name) = name else {
-        return container(label("Loading…", metrics::font_md(), t.muted)).padding(48).into();
+        return super::list::waiting(state, &ListId::Artist(id.to_string()));
     };
     let back = button(
         row![

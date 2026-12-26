@@ -10,7 +10,7 @@ pub mod recommended;
 use super::label;
 use super::list::ListView;
 use crate::app::list::ListId;
-use crate::app::{Listen, Message};
+use crate::app::{Listen, Message, Route};
 use crate::style::metrics;
 use iced::Element;
 use iced::widget::{column, container};
@@ -18,9 +18,12 @@ use iced::{Length, Padding};
 use listen_core::settings::PlaylistTarget;
 
 pub fn view(state: &Listen) -> Element<'_, Message> {
-    let t = state.tokens;
     let Some(detail) = state.open_playlist_detail() else {
-        return container(label("Loading…", metrics::font_md(), t.muted)).padding(48).into();
+        let id = match &state.route {
+            Route::Playlist(id) => id.clone(),
+            _ => String::new(),
+        };
+        return super::list::waiting(state, &ListId::Playlist(id));
     };
     let id = detail.playlist.id.clone();
     let list = state.playlist_list_id(&id);

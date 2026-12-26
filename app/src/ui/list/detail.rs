@@ -8,7 +8,7 @@ use super::table::interactive;
 use crate::app::list::ListMsg;
 use crate::app::{Listen, Message, ScrollState};
 use crate::style::{self, metrics};
-use crate::ui::{ellipsize_px, label, label_w, plural};
+use crate::ui::{data_label, data_label_w, ellipsize_px, label, plural};
 use iced::font::Weight;
 use iced::widget::{Column, Row, column, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -137,7 +137,7 @@ fn block<'a>(body: &Body<'a, Album>, index: usize, album: &'a Album) -> Element<
         column![
             container(name).center_x(Length::Fill),
             container(artists).center_x(Length::Fill),
-            container(label(facts, metrics::font_sm(), t.muted)).center_x(Length::Fill)
+            container(data_label(facts, metrics::font_sm(), t.muted)).center_x(Length::Fill)
         ]
         .spacing(metrics::space_xs())
         .width(COVER)
@@ -216,7 +216,7 @@ fn track<'a>(body: &Body<'a, Album>, album: usize, n: usize, song: &'a Song) -> 
     let content = Row::new()
         .push(container(label(format!("{}", n + 1), metrics::font_sm(), t.muted)).width(36))
         .push(
-            container(label_w(
+            container(data_label_w(
                 ellipsize_px(&song.title, title_w, metrics::font_sm()),
                 metrics::font_sm(),
                 t.foreground,
