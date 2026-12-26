@@ -407,6 +407,37 @@ fn a_song_the_device_cannot_fetch_does_not_show_as_playing_for_ever() {
     assert_eq!((s.playback.playing, failed(&s)), (true, 1));
 }
 
+#[test]
+fn a_device_that_stops_during_a_pause_keeps_the_song() {
+    let (mut s, fake) = connected(plain());
+    poll(&mut s);
+    s.dlna_settle_for_test();
+    let song = s.queue.current().map(|i| i.uid);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    // It goes to sleep.
+    fake.state().state = "STOPPED";
+    fake.state().position = 0;
+    poll(&mut s);
+    poll(&mut s);
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::from_secs(40)));
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    assert_eq!(fake.state().state, "PLAYING");
+    assert_eq!(fake.state().position, 40, "it goes on where it was");
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+
+    // Paused in the last moment, the song is over all the same: the next one waits.
+    s.dlna_settle_for_test();
+    fake.state().position = 203;
+    poll(&mut s);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_ne!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::ZERO));
+}
+
 /// The messages on screen that name a problem with the device.
 fn device_errors(s: &Listen) -> Vec<String> {
     let texts = s.overlay.toasts.iter().map(|t| t.message.clone());

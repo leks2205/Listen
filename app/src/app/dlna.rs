@@ -3,6 +3,7 @@
 //! `GetPositionInfo` / `GetTransportInfo` are polled each second. DJ transitions and the AI DJ's
 //! voice are off while casting.
 
+use super::transport::END_TOLERANCE;
 use super::{Listen, Message, err};
 use iced::Task;
 use listen_core::model::{Song, SourceKind};
@@ -648,6 +649,8 @@ impl Listen {
                     self.playback.position = pos;
                 }
             }
+            // The device went to sleep during a pause: the song stays where it is, Play hands it over again.
+            _ if ended && !self.playback.playing && !self.dlna_near_end() => self.dlna_unloaded(),
             _ if ended => tasks.push(self.dlna_song_ended()),
             _ if never_began && self.playback.playing => {
                 let name = self.dlna_device().unwrap_or_default().to_string();
@@ -667,6 +670,12 @@ impl Listen {
             c.seen_playing = false;
             c.loaded = false;
         }
+    }
+
+    /// The current song is as good as over.
+    fn dlna_near_end(&self) -> bool {
+        let length = self.playback.duration.or_else(|| self.queue.current().map(|i| i.song.duration));
+        length.is_some_and(|l| self.playback.position + END_TOLERANCE >= l)
     }
 
     /// The renderer finished the song: the next one, or the end of the queue.
@@ -706,7 +715,8 @@ impl Listen {
                     // Nothing on the device yet (connected while paused, or the song ended).
                     let at = self.restored.take().unwrap_or(self.playback.position);
                     self.dlna.resume = Some(at).filter(|a| *a >= MIN_RESUME);
-                    return Some(self.start_current());
+                    // From the start it is a new play.
+                    return Some(if at.is_zero() { self.start_current() } else { self.start_again() });
                 }
                 let pause = self.playback.playing;
                 if let Some(c) = self.dlna.cast.as_mut().filter(|c| !pause && !c.seen_playing) {

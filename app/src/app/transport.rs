@@ -68,7 +68,7 @@ pub(super) async fn end_old_song_if_slow<T>(
 }
 
 /// How much of a song may be missing at its end: lengths are rounded, and conversion changes them a little.
-const END_TOLERANCE: Duration = Duration::from_secs(5);
+pub(super) const END_TOLERANCE: Duration = Duration::from_secs(5);
 
 /// What a server says when it is asked for a sign of life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
