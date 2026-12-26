@@ -93,6 +93,41 @@ fn ai_dj_and_settings_tools() {
     assert!(secret.is_empty(), "no secrets: {secret:?}");
 }
 
+/// What would make the app unusable is refused and named; the rest is applied.
+#[test]
+fn settings_out_of_range_are_refused() {
+    let mut s = demo();
+    let before = s.config.settings.clone();
+    let settings = json!({
+        "appearance": { "zoom": 9999, "theme": "nope", "scroll_speed": 1.5 },
+        "sidebar": { "width": 1e9 },
+        "player_bar": { "volume_width": 60000, "volume_widht": 80 },
+        "playback": { "gapless": "maybe", "track_fade_secs": -5 },
+        "ai_dj": { "set_max": 99, "persona": "nobody" },
+        "integrations": { "remote": { "bind": "abc" } },
+    });
+    let r = call(&mut s, "set_settings", json!({ "settings": settings })).unwrap();
+    assert_eq!(r["applied"], 1);
+    let refused: Vec<&str> = r["refused"].as_array().unwrap().iter().map(|i| i.as_str().unwrap()).collect();
+    for name in [
+        "appearance.zoom",
+        "appearance.theme",
+        "sidebar.width",
+        "player_bar.volume_width",
+        "player_bar.volume_widht",
+        "playback.gapless",
+        "playback.track_fade_secs",
+        "ai_dj.set_max",
+        "ai_dj.persona",
+        "integrations.remote.bind",
+    ] {
+        assert!(refused.iter().any(|i| i.starts_with(&format!("{name}: "))), "{name}: {refused:?}");
+    }
+    let mut want = before;
+    want.appearance.scroll_speed = 1.5;
+    assert!(s.config.settings == want, "only the scroll speed changes");
+}
+
 /// Every object key in `v`, nested ones included.
 fn keys(v: &serde_json::Value, out: &mut Vec<String>) {
     match v {

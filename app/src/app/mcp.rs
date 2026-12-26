@@ -1258,7 +1258,7 @@ impl Listen {
             "set_settings" => {
                 let partial =
                     args.get("settings").filter(|v| v.is_object()).ok_or("settings must be an object")?;
-                let report = listen_core::settings::import_json(&self.config.settings, &partial.to_string())?;
+                let report = self.read_settings(&partial.to_string())?;
                 let volume = report.settings.playback.volume;
                 let mut tasks = self.replace_settings(report.settings);
                 if partial.pointer("/playback/volume").is_some() {
