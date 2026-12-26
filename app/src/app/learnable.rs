@@ -484,7 +484,7 @@ mod tests {
         app.lyrics_ui.vocab = Some(Words { version: "1".into(), terms: Default::default() });
         app.lyrics_ui.key = "s:1".into();
         let known = |word: &str| (word.to_string(), Coverage { words: 1, known: 1, ..Default::default() });
-        let mut show = |app: &mut Listen, text: &str| {
+        let show = |app: &mut Listen, text: &str| {
             app.lyrics = Some(listen_lyrics::parse_lrc(&format!("[00:00.00]{text}")));
             app.learn_shown_words()
         };

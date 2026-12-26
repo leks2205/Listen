@@ -764,7 +764,7 @@ mod tests {
         for kind in [SourceKind::Subsonic, SourceKind::Jellyfin] {
             let server = ServerConfig { kind, url: normalize_url(&address), ..server("s") };
             let failed = Listen::connect_source(server, "pw".into(), Default::default(), false).await;
-            let said = failed.err().expect("no https here");
+            let Err(said) = failed else { panic!("no https here") };
             let text = "This server speaks http, not https. Write http:// in front of its address.";
             assert_eq!(said, crate::i18n::tr(text));
         }
