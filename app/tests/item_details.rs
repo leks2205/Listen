@@ -130,8 +130,7 @@ impl MusicSource for Fake {
 }
 
 fn boot(source: impl MusicSource + 'static, kind: SourceKind) -> Listen {
-    let (mut s, _) =
-        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let mut s = common::boot_offline();
     let id = ServerId("srv".into());
     s.config.servers = vec![ServerConfig {
         id: id.clone(),

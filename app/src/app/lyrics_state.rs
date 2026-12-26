@@ -1242,10 +1242,9 @@ mod tests {
     use crate::app::test_server::{Server, connected, notices, run, song};
     use std::sync::atomic::Ordering;
 
-    /// Song "1" plays, "2" is next. No provider is on: only the test server is asked.
+    /// Song "1" plays, "2" is next.
     fn playing() -> (Listen, Arc<Server>) {
         let (mut s, server) = connected(&[]);
-        s.config.settings.lyrics.sources.clear();
         s.queue.set(vec![song("1"), song("2")], 0);
         (s, server)
     }

@@ -16,7 +16,7 @@ use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
 fn player() -> Listen {
-    let (mut s, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut s = common::boot_offline();
     s.queue.set(demo::album_songs(0), 0);
     s.config.settings.history.enabled = true;
     s.config.settings.integrations = Default::default();

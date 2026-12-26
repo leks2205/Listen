@@ -51,6 +51,24 @@ fn every_simulator_is_created_under_the_shared_gpu_lock() {
 }
 
 #[test]
+fn tests_that_run_the_tasks_of_the_real_app_ask_nothing_on_the_internet() {
+    let mut found = Vec::new();
+    for (name, source) in test_files() {
+        let code = code(&source);
+        if !code.contains("into_stream(") {
+            continue;
+        }
+        for (at, _) in code.match_indices("Listen::boot(") {
+            let args = &code[at..at + code[at..].find(';').unwrap()];
+            if !args.contains("demo: true") {
+                found.push(format!("{name}:{}", code[..at].matches('\n').count() + 1));
+            }
+        }
+    }
+    assert!(found.is_empty(), "these apps look lyrics up online: use common::boot_offline(): {found:?}");
+}
+
+#[test]
 fn test_files_do_not_copy_the_shared_helpers() {
     let copies = [
         ("static GPU", "a GPU lock: use common::gpu()"),

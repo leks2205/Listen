@@ -226,7 +226,7 @@ fn open(s: &mut Listen, route: Route) {
 
 /// The app signed in to servers of these names, the first one shown.
 fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
-    let (mut s, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut s = common::boot_offline();
     let _ = s.update(Message::WindowResized(SIZE));
     s.config.servers = names
         .iter()

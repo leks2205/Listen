@@ -137,8 +137,7 @@ fn songs(n: usize) -> Vec<Song> {
 }
 
 fn app(caps: Capabilities, jukebox_ok: bool) -> (Listen, Arc<Mutex<Calls>>) {
-    let (mut s, _) =
-        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let mut s = common::boot_offline();
     let id = ServerId("srv".into());
     s.config.servers = vec![ServerConfig {
         id: id.clone(),

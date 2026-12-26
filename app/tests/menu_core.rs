@@ -99,8 +99,7 @@ impl MusicSource for Fake {
 }
 
 fn app(kind: SourceKind, caps: Capabilities) -> (Listen, Arc<Mutex<Calls>>) {
-    let (mut s, _) =
-        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let mut s = common::boot_offline();
     let id = ServerId("srv".into());
     s.config.servers = vec![ServerConfig {
         id: id.clone(),
