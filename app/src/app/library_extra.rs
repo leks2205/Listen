@@ -805,7 +805,8 @@ impl Listen {
                     }
                 };
                 let lib = &mut self.library;
-                lib.artists.iter_mut().for_each(&mut each);
+                lib.artists.rows.iter_mut().for_each(&mut each);
+                lib.album_artists.rows.iter_mut().for_each(&mut each);
                 if let Some(d) = &mut lib.artist {
                     each(&mut d.artist);
                 }
@@ -886,8 +887,8 @@ impl Listen {
     fn known_artist(&self, server: &ServerId, id: &str) -> Option<Artist> {
         let lib = &self.library;
         let same = |a: &&Artist| &a.server_id == server && a.id == id;
-        lib.artists
-            .iter()
+        let mut listed = lib.artists.rows.iter().chain(&lib.album_artists.rows);
+        listed
             .find(same)
             .or_else(|| lib.artist.as_ref().map(|d| &d.artist).filter(same))
             .or_else(|| self.search.results.artists.iter().find(same))

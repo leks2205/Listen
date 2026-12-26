@@ -18,7 +18,7 @@ use listen_core::model::{
 use listen_core::queue::{Queue, SavedQueue};
 use listen_core::theme;
 use listen_player::{Player, PlayerEvent, Track};
-use listen_source::{AlbumQuery, AlbumSort, HomeShelf, ListQuery, MusicSource, ScrobbleEvent, SongQuery};
+use listen_source::{AlbumQuery, AlbumSort, ArtistQuery, HomeShelf, MusicSource, ScrobbleEvent, SongQuery};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -423,6 +423,14 @@ impl SearchState {
     }
 }
 
+/// One of the two lists of artists, loaded page by page.
+#[derive(Debug, Default)]
+pub struct ArtistRows {
+    pub rows: Vec<Artist>,
+    pub loading: bool,
+    pub done: bool,
+}
+
 /// Loaded library data for the pages.
 #[derive(Debug, Default)]
 pub struct Library {
@@ -440,9 +448,10 @@ pub struct Library {
     pub home_loaded: bool,
     /// Home sections, feature carousel and genres (`app/home.rs`).
     pub home_state: home::HomeState,
-    pub artists: Vec<Artist>,
-    pub artists_loading: bool,
-    pub artists_done: bool,
+    /// The Artists page: everyone credited on a track.
+    pub artists: ArtistRows,
+    /// The Album Artists page: those who are the artist of an album.
+    pub album_artists: ArtistRows,
     pub artist: Option<ArtistDetail>,
     pub playlists: Vec<Playlist>,
     pub playlist: Option<PlaylistDetail>,
@@ -454,6 +463,17 @@ pub struct Library {
     pub favorites_loaded: bool,
     pub genres: Vec<listen_core::model::Genre>,
     pub genres_loaded: bool,
+}
+
+impl Library {
+    /// The rows of the Album Artists page, or else of the Artists page.
+    pub fn artist_rows(&self, id: &list::ListId) -> &ArtistRows {
+        if *id == list::ListId::AlbumArtists { &self.album_artists } else { &self.artists }
+    }
+
+    pub fn artist_rows_mut(&mut self, id: &list::ListId) -> &mut ArtistRows {
+        if *id == list::ListId::AlbumArtists { &mut self.album_artists } else { &mut self.artists }
+    }
 }
 
 /// Scroll position of a virtualized list.
@@ -918,7 +938,8 @@ pub enum Message {
     ConfirmRemoveServer(Option<ServerId>),
     /// Forget a server (and its stored credentials).
     RemoveServer(ServerId),
-    ArtistsLoaded(Result<Page<Artist>, String>),
+    /// A page of the Artists or the Album Artists list.
+    ArtistsLoaded(list::ListId, Result<Page<Artist>, String>),
     Artist(artist_page::ArtistMsg),
     ArtistLoaded(Result<ArtistDetail, String>),
     PlaylistsLoaded(Result<Vec<Playlist>, String>),
@@ -2290,16 +2311,24 @@ impl Listen {
         }
     }
 
-    fn load_artists(&mut self) -> Task<Message> {
+    /// The next page of the Artists or the Album Artists list.
+    fn load_artists(&mut self, id: &list::ListId) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
-        if self.library.artists_loading || self.library.artists_done {
+        let list = self.library.artist_rows_mut(id);
+        if list.loading || list.done {
             return Task::none();
         }
-        self.library.artists_loading = true;
-        let q = ListQuery { start: self.library.artists.len(), limit: ARTIST_PAGE, ..Default::default() };
+        list.loading = true;
+        let q = ArtistQuery {
+            album_artists: *id == list::ListId::AlbumArtists,
+            start: list.rows.len(),
+            limit: ARTIST_PAGE,
+            ..Default::default()
+        };
+        let id = id.clone();
         Task::perform(
-            async move { source.artists(&q).await.map_err(err) },
-            self.scoped(Message::ArtistsLoaded),
+            async move { source.artists_query(&q).await.map_err(err) },
+            self.scoped(move |r| Message::ArtistsLoaded(id, r)),
         )
     }
 
@@ -3303,7 +3332,12 @@ impl Listen {
             Route::Albums if self.library.albums.is_empty() => self.load_albums(),
             Route::Tracks if self.library.songs.is_empty() => self.load_songs(),
             Route::Album(id) => self.open_album(id),
-            Route::AlbumArtists | Route::Artists if self.library.artists.is_empty() => self.load_artists(),
+            Route::AlbumArtists if self.library.album_artists.rows.is_empty() => {
+                self.load_artists(&list::ListId::AlbumArtists)
+            }
+            Route::Artists if self.library.artists.rows.is_empty() => {
+                self.load_artists(&list::ListId::Artists)
+            }
             Route::Artist(id) | Route::ArtistList(id, _) => self.open_artist(id),
             Route::Playlist(id) => self.open_playlist(id),
             Route::Playlists => self.playlists_enter(),
@@ -4554,21 +4588,17 @@ impl Listen {
             Message::YtmLoudness(id, r) => self.on_ytm_loudness(id, r),
             Message::LevelSent(deck, db, r) => self.on_level_sent(deck, db, r),
             Message::PlayerDone(Err(e)) => tracing::warn!("player/server command failed: {e}"),
-            Message::ArtistsLoaded(result) => {
-                self.library.artists_loading = false;
+            Message::ArtistsLoaded(id, result) => {
+                let list = self.library.artist_rows_mut(&id);
+                list.loading = false;
                 match result {
                     Ok(page) => {
-                        self.library.artists_done = !page.has_more();
-                        self.library.artists.extend(page.items);
-                        let id = if self.route == Route::Artists {
-                            list::ListId::Artists
-                        } else {
-                            list::ListId::AlbumArtists
-                        };
+                        list.done = !page.has_more();
+                        list.rows.extend(page.items);
                         return self.artists_visible(&id);
                     }
                     Err(e) => {
-                        self.library.artists_done = true;
+                        list.done = true;
                         self.toast_error(format!("Loading artists failed: {e}"));
                     }
                 }

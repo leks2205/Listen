@@ -580,7 +580,9 @@ impl Listen {
             ListId::Search(SearchTab::Playlists) => {
                 ListData::Playlists(Cow::Borrowed(&self.search.results.playlists))
             }
-            ListId::AlbumArtists | ListId::Artists => ListData::Artists(Cow::Borrowed(&self.library.artists)),
+            ListId::AlbumArtists | ListId::Artists => {
+                ListData::Artists(Cow::Borrowed(&self.library.artist_rows(id).rows))
+            }
             ListId::Queue | ListId::SideQueue => ListData::Songs(Cow::Owned(self.queue_row_songs())),
             ListId::Artist(_) | ListId::ArtistAlbums(_) => return self.artist_list_data(id),
             ListId::Playlists | ListId::Playlist(_) | ListId::PlaylistAlbums(_) => {

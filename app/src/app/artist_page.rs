@@ -977,7 +977,8 @@ impl Listen {
             d.artist.favorite = artist.favorite;
             d.artist.rating = artist.rating;
         }
-        for a in self.library.artists.iter_mut().filter(|a| a.id == artist.id) {
+        let lists = [&mut self.library.artists, &mut self.library.album_artists];
+        for a in lists.into_iter().flat_map(|l| &mut l.rows).filter(|a| a.id == artist.id) {
             a.favorite = artist.favorite;
             a.rating = artist.rating;
         }
@@ -1059,14 +1060,14 @@ impl Listen {
 
     /// Covers for the visible cards / rows of the artist list pages, and more artists near the end.
     pub(super) fn artists_visible(&mut self, id: &list::ListId) -> Task<Message> {
-        let total = self.library.artists.len();
+        let total = self.library.artist_rows(id).rows.len();
         let (first, last) = self.list_range(id, total);
-        let refs: Vec<ImageRef> = self.library.artists[first.min(total)..last.min(total)]
+        let refs: Vec<ImageRef> = self.library.artist_rows(id).rows[first.min(total)..last.min(total)]
             .iter()
             .filter_map(|a| a.image.clone())
             .collect();
         let images = self.request_images(refs.iter().map(Some));
-        if last + 24 >= total { Task::batch([images, self.load_artists()]) } else { images }
+        if last + 24 >= total { Task::batch([images, self.load_artists(id)]) } else { images }
     }
 
     /// Covers for the visible rows of an artist sub-page.

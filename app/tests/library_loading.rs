@@ -254,3 +254,22 @@ fn artist_lists_go_on_past_the_first_500() {
     scroll_down(&mut s, &ListId::Artists);
     assert!(asked(&nd).is_empty(), "everyone is there");
 }
+
+#[test]
+fn artists_lists_the_guests_and_album_artists_only_those_with_albums() {
+    let (mut s, [nd]) = app(["nd"]);
+    asked(&nd);
+    open(&mut s, Route::AlbumArtists);
+    assert!(shows(&s, "nd Band 0000") && !shows(&s, "nd Guest 0001"));
+    open(&mut s, Route::Artists);
+    assert!(shows(&s, "nd Band 0000") && shows(&s, "nd Guest 0001"));
+    assert_eq!(asked(&nd), ["album artists 0", "artists 0"]);
+    // Each list goes on where it was, without the rows of the other.
+    scroll_down(&mut s, &ListId::Artists);
+    open(&mut s, Route::AlbumArtists);
+    scroll_down(&mut s, &ListId::AlbumArtists);
+    assert_eq!(asked(&nd), ["artists 500", "artists 1000", "album artists 500"]);
+    assert_eq!(s.list_data_len(&ListId::Artists), Some(ARTISTS));
+    assert_eq!(s.list_data_len(&ListId::AlbumArtists), Some(ARTISTS / 2));
+    assert!(shows(&s, "600 artists"));
+}
