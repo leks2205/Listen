@@ -200,7 +200,7 @@ impl Listen {
                 if self.playback.playing {
                     return self.handle(Message::TogglePlay);
                 }
-                self.waiting = None;
+                self.stay_quiet();
             }
             HotkeysMsg::Rate(stars) => return self.rate_current(stars),
             // A station plays: neither the song under it nor the one before was meant.

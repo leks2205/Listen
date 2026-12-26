@@ -207,6 +207,8 @@ pub struct Handoff {
     outputs: Option<HashSet<String>>,
     checking_outputs: bool,
     fetching: bool,
+    /// When the takeover on its way was asked for (see `asks`).
+    asked: Option<u64>,
     /// The next Play is a plain play (a takeover that could not happen).
     bypass: bool,
     ticks: u32,
@@ -467,7 +469,8 @@ impl Listen {
         let mut tasks = vec![self.handoff_poll()];
         if let Some((seq, name)) = taken {
             self.handoff.handled_took = seq;
-            self.waiting = None; // a song that waits for its server must not start beside it
+            // Neither a song that waits for its server nor one being fetched may start beside it.
+            self.stay_quiet();
             if self.playing_here() {
                 tracing::info!("handoff: {name} took over; pausing here");
                 self.toast_info(crate::i18n::trf("Now playing on {}.", &[&name]));
@@ -577,7 +580,7 @@ impl Listen {
             None => Vec::new(),
         };
         self.handoff.outputs = Some(now);
-        if added.is_empty() || self.playing_here() {
+        if added.is_empty() || self.playing_here() || self.asks.play_coming() {
             return Task::none();
         }
         let Some(device) = self.handoff_candidate(Trigger::Output) else { return Task::none() };
@@ -586,6 +589,10 @@ impl Listen {
     }
 
     fn handoff_fetch(&mut self, trigger: Trigger, device: String) -> Task<Message> {
+        self.handoff.asked = Some(match trigger {
+            Trigger::Play | Trigger::Button => self.asks.player(),
+            Trigger::Output => self.asks.number(),
+        });
         if self.handoff.fetching {
             return Task::none();
         }
@@ -600,6 +607,9 @@ impl Listen {
 
     fn handoff_take(&mut self, trigger: Trigger, result: Result<Value, String>) -> Task<Message> {
         self.handoff.fetching = false;
+        if self.handoff.asked.take().is_some_and(|n| self.asks.called_off(super::asks::Ask::Play, n)) {
+            return Task::none();
+        }
         let fallback = |s: &mut Self| {
             if trigger == Trigger::Play {
                 s.handoff.bypass = true;
@@ -918,6 +928,24 @@ mod tests {
         // And back: Off from another device un-shuffles without reordering.
         take(&mut s, record_of(&songs, 0, Some(json!({"play_mode": "off"}))));
         assert_eq!(s.play_mode(), PlayMode::Off);
+        assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn stop_or_another_song_calls_a_takeover_on_its_way_off() {
+        let mut s = app();
+        let songs = mixed();
+        s.queue.set(songs[..1].to_vec(), 0);
+        s.handoff.fetching = true;
+        let _ = s.handoff_fetch(Trigger::Play, "phone".into());
+        let _ = s.update(Message::Stop);
+        take(&mut s, record_of(&songs, 2, None));
+        assert_eq!((s.queue.len(), s.playback.playing), (1, false));
+        // Play pressed again while the first request still runs: its answer counts after all.
+        let _ = s.handoff_fetch(Trigger::Play, "phone".into());
+        let _ = s.update(Message::Stop);
+        let _ = s.handoff_fetch(Trigger::Play, "phone".into());
+        take(&mut s, record_of(&songs, 2, None));
         assert_eq!(queue_ids(&s), songs.iter().map(|x| x.id.clone()).collect::<Vec<_>>());
     }
 

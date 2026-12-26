@@ -29,6 +29,7 @@ pub mod album_play;
 pub mod analysis;
 pub mod appearance;
 pub mod artist_page;
+mod asks;
 pub mod audio;
 mod bridge;
 pub mod decks;
@@ -740,6 +741,8 @@ pub struct Listen {
     album_play_seen: std::collections::HashSet<String>,
     /// Stale guard of a list started with Play while Album Play is on (its albums arrive later).
     album_list_gen: u64,
+    /// Play and Add on songs that are fetched first.
+    asks: asks::Asks,
     /// "Start radio" with Album Play on: similar songs are asked for once this list (`album_list_gen`) plays.
     similar_after: Option<u64>,
     /// Tests: the picks the last Auto-DJ fill handed to Album Play (the album task does not run there).
@@ -908,6 +911,8 @@ pub enum Message {
     Forward,
     SystemTheme(Mode),
     /// A library result for this server (dropped if another one is active by now).
+    /// The answer to a Play or Add that was asked for as this number (see `asks`).
+    Asked(asks::Ask, u64, Box<Message>),
     ForServer(ServerId, Box<Message>),
     /// The window's display scale changed (or was first reported).
     ScaleFactor(f32),
@@ -1374,6 +1379,7 @@ impl Listen {
             session_played: Default::default(),
             album_play_seen: Default::default(),
             album_list_gen: 0,
+            asks: asks::Asks::default(),
             similar_after: None,
             #[cfg(test)]
             album_play_pending: None,
@@ -2909,8 +2915,13 @@ impl Listen {
     }
 
     /// After the user added songs (`was_empty`: no song was current before): they start when nothing
-    /// played, also when the last song had just ended.
+    /// played, also when the last song had just ended, unless the user paused or stopped since.
     fn songs_added(&mut self, was_empty: bool) -> Task<Message> {
+        if self.asks.start_nothing() {
+            // `keep_going` must not start them either. Play does.
+            self.playback.idle = false;
+            return self.refresh_next();
+        }
         if was_empty {
             return self.start_added();
         }
@@ -3623,6 +3634,7 @@ impl Listen {
             self.fullscreen |= self.video.on;
         }
         let task = self.handle(message);
+        let task = Task::batch([task, self.asks_settle()]);
         let task = if video { Task::batch([task, self.video_sync()]) } else { task };
         let task = if std::mem::take(&mut self.dj.stop_voice) {
             Task::batch([task, self.voice_task(|v| async move { v.stop().await })])
@@ -3952,7 +3964,7 @@ impl Listen {
             MprisCmd::Pause if self.playback.playing => Message::TogglePlay,
             MprisCmd::Play => return Task::none(),
             MprisCmd::Pause => {
-                self.waiting = None;
+                self.stay_quiet();
                 return Task::none();
             }
             MprisCmd::Stop => Message::Stop,
@@ -3987,6 +3999,12 @@ impl Listen {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        // These count at once, a Play whose songs are still being fetched is called off.
+        match &message {
+            Message::Stop | Message::PlayQueueItem(_) => _ = self.asks.player(),
+            Message::TogglePlay if self.playback.playing => _ = self.asks.player(),
+            _ => {}
+        }
         if let Some(task) = self.playback_intercept(&message) {
             return task; // a radio station or the jukebox owns playback
         }
@@ -4039,6 +4057,7 @@ impl Listen {
                 }
             }
             Message::QueueScrolled(viewport) => self.queue_scroll = scroll_state(&viewport),
+            Message::Asked(ask, number, message) => return self.on_answer(ask, number, *message),
             Message::ForServer(id, message) => {
                 if self.config.active_server.as_ref() == Some(&id) {
                     return self.handle(*message);
@@ -4643,10 +4662,9 @@ impl Listen {
                     return self.update(Message::PlayDemoAlbum(index));
                 }
                 let Some(source) = self.source.clone() else { return Task::none() };
-                return Task::perform(
-                    async move { source.album(&id).await.map_err(err) },
-                    Message::AlbumForPlay,
-                );
+                let fetch =
+                    Task::perform(async move { source.album(&id).await.map_err(err) }, Message::AlbumForPlay);
+                return self.asked(asks::Ask::Play, fetch);
             }
             Message::PlayAlbumWith(album, behavior) => {
                 return self.play_items(vec![list::Picked::Album(*album)], behavior);

@@ -3,6 +3,7 @@
 //!
 //! Private mode (`history_view.private`) stops scrobbling, Discord presence and local history.
 
+use super::asks::Ask;
 use super::*;
 use crate::{discord, notify, remote};
 use listen_core::settings::{DiscordDisplay, DiscordLink, ScrobbleMode};
@@ -48,7 +49,7 @@ pub enum IntegrationsMsg {
     /// Songs of a remote browse (kept so the phone can play one by id).
     RemoteTracks(Vec<Song>),
     /// Songs a phone asked to play (what to do with them, the answer to send).
-    RemoteLoaded(Result<Vec<Song>, String>, String, Option<(String, remote::Reply)>),
+    RemoteLoaded(Vec<Song>, String),
     /// Stations fetched for a phone that asked to play one.
     RemoteStations(String, Result<Vec<listen_source::InternetRadio>, String>),
 }
@@ -323,16 +324,8 @@ impl Listen {
                 }
                 map.extend(songs.into_iter().map(|s| (s.id.clone(), s)));
             }
-            IntegrationsMsg::RemoteLoaded(result, play_type, answer) => {
-                let outcome = match result {
-                    Ok(songs) if songs.is_empty() => Err("Nothing to play".to_string()),
-                    Ok(songs) => Ok(songs),
-                    Err(e) => Err(e),
-                };
-                if let Some((id, reply)) = &answer {
-                    reply.ack(id, outcome.as_ref().err().map(String::as_str));
-                }
-                if let Ok(songs) = outcome {
+            IntegrationsMsg::RemoteLoaded(songs, play_type) => {
+                if !songs.is_empty() {
                     return self.remote_enqueue(songs, &play_type);
                 }
             }
@@ -666,7 +659,7 @@ impl Listen {
                 if self.playback.playing {
                     return self.handle(Message::TogglePlay);
                 }
-                self.waiting = None;
+                self.stay_quiet();
             }
             C::Next => return self.handle(Message::Next),
             C::Previous => return self.handle(Message::Previous),
@@ -864,22 +857,20 @@ impl Listen {
                 if known {
                     return self.handle(Message::Radio(radio::RadioMsg::Play(id)));
                 }
-                Task::perform(async move { source.internet_radios().await.map_err(err) }, move |r| {
-                    Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
-                })
+                let fetch =
+                    Task::perform(async move { source.internet_radios().await.map_err(err) }, move |r| {
+                        Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
+                    });
+                self.asked(Ask::Play, fetch)
             }
-            P::Album | P::Playlist => Task::perform(
-                async move {
-                    if what == P::Album {
-                        source.album(&id).await.map(|a| a.songs).map_err(err)
-                    } else {
-                        source.playlist_songs(&id).await.map_err(err)
-                    }
-                },
-                move |r| {
-                    Message::Integrations(IntegrationsMsg::RemoteLoaded(r, play_type.clone(), answer.clone()))
-                },
-            ),
+            P::Album => {
+                let fetch = async move { source.album(&id).await.map(|a| a.songs).map_err(err) };
+                self.remote_fetch(fetch, play_type, answer)
+            }
+            P::Playlist => {
+                let fetch = async move { source.playlist_songs(&id).await.map_err(err) };
+                self.remote_fetch(fetch, play_type, answer)
+            }
             P::Track | P::TrackRadio => {
                 let song = self.integ.remote.tracks.get(&id).cloned().or_else(|| self.current_song_is(&id));
                 let Some(song) = song else {
@@ -888,25 +879,41 @@ impl Listen {
                     }
                     return Task::none();
                 };
-                Task::perform(
-                    async move {
-                        if what == P::Track {
-                            return Ok(vec![song]);
-                        }
-                        let mut songs = vec![song.clone()];
-                        songs.extend(source.similar_songs(&song, 50).await.map_err(err)?);
-                        Ok(songs)
-                    },
-                    move |r| {
-                        Message::Integrations(IntegrationsMsg::RemoteLoaded(
-                            r,
-                            play_type.clone(),
-                            answer.clone(),
-                        ))
-                    },
-                )
+                let fetch = async move {
+                    if what == P::Track {
+                        return Ok(vec![song]);
+                    }
+                    let mut songs = vec![song.clone()];
+                    songs.extend(source.similar_songs(&song, 50).await.map_err(err)?);
+                    Ok(songs)
+                };
+                self.remote_fetch(fetch, play_type, answer)
             }
         }
+    }
+
+    /// Fetches the songs a phone plays or adds and tells it how that went (`answer`).
+    pub(super) fn remote_fetch(
+        &mut self,
+        fetch: impl Future<Output = Result<Vec<Song>, String>> + Send + 'static,
+        play_type: String,
+        answer: Option<(String, remote::Reply)>,
+    ) -> Task<Message> {
+        let adds = play_type.starts_with("next") || play_type.starts_with("last");
+        let fetch = async move {
+            let songs = fetch.await.and_then(|songs| match songs.is_empty() {
+                true => Err("Nothing to play".to_string()),
+                false => Ok(songs),
+            });
+            if let Some((id, reply)) = answer {
+                reply.ack(&id, songs.as_ref().err().map(String::as_str));
+            }
+            songs.unwrap_or_default()
+        };
+        let task = Task::perform(fetch, move |songs| {
+            Message::Integrations(IntegrationsMsg::RemoteLoaded(songs, play_type))
+        });
+        self.asked(if adds { Ask::Add } else { Ask::Play }, task)
     }
 
     /// Feishin's play types: now / next / last, each also shuffled.

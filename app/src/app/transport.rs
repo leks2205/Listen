@@ -5,6 +5,7 @@
 //! and what happens to a song whose server is gone
 //! (extend it rather than adding another "music stopped" special case).
 
+use super::asks::Ask;
 use super::menu::{MenuAction, MenuMsg};
 use super::{Listen, Message, PING_TIMEOUT};
 use iced::Task;
@@ -476,10 +477,11 @@ impl Listen {
             .and_then(|id| self.sources.get(&id).cloned())
             .or_else(|| self.sources.iter().min_by_key(|(id, _)| id.0.clone()).map(|(_, s)| s.clone()));
         let Some(source) = source else { return Task::none() };
-        Task::perform(
+        let fetch = Task::perform(
             async move { source.random_songs(SHUFFLE_ALL_COUNT, None).await.map_err(|e| e.to_string()) },
             |r| Message::Menu(MenuMsg::Songs(MenuAction::Shuffle, r)),
-        )
+        );
+        self.asked(Ask::Play, fetch)
     }
 }
 

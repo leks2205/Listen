@@ -194,6 +194,7 @@ impl Listen {
     /// other albums of a list, an Auto-DJ fill, an AI DJ set) is dropped when it arrives.
     pub(super) fn queue_replaced(&mut self) {
         self.album_list_gen += 1;
+        self.asks.queue_replaced();
         self.failures = 0;
         self.autodj_outdated();
         self.dj_plan_outdated();
@@ -232,12 +233,9 @@ impl Listen {
         let generation = self.album_list_gen;
         let first = user_picks(list.iter().take(FIRST_SONGS).cloned().collect());
         // A list the user starts plays even an album heard earlier: only its own repeats collapse.
-        Some(self.album_play_task(
-            first,
-            HashSet::new(),
-            1,
-            AlbumPlayFor::ListFirst { generation, list, reseed, source },
-        ))
+        let purpose = AlbumPlayFor::ListFirst { generation, list, reseed, source };
+        let fetch = self.album_play_task(first, HashSet::new(), 1, purpose);
+        Some(self.asked(super::asks::Ask::Play, fetch))
     }
 
     /// The Album Play toggle (player bar, queue header, tray, hotkey): saved like every setting.

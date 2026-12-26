@@ -133,8 +133,9 @@ impl MusicSource for Server {
     async fn albums(&self, _: &AlbumQuery) -> listen_source::Result<Page<Album>> {
         Err(SourceError::Unsupported)
     }
-    async fn album(&self, _: &str) -> listen_source::Result<Album> {
-        Err(SourceError::NotFound)
+    /// The songs of the playlist with this id, as an album.
+    async fn album(&self, id: &str) -> listen_source::Result<Album> {
+        Ok(Album { songs: self.playlist_songs(id).await?, ..demo::albums().remove(0) })
     }
     async fn artists(&self, _: &ListQuery) -> listen_source::Result<Page<Artist>> {
         Err(SourceError::Unsupported)
