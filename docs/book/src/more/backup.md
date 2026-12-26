@@ -17,7 +17,7 @@ What is covered and what is not:
 |---|---|
 | Every setting in the app: appearance, playback, hotkeys, lyrics, DJ, window, integrations, CD ripping, and so on | Servers and sign-ins, passwords and tokens, the Gemini key, the MCP token, listening history, queue, playlists (those live on your servers) |
 
-Importing works across machines and between Linux and Windows, so it is also the way to move your setup to a new computer: export, copy the file, import, then add your servers again.
+Importing works across machines and between Linux and Windows, so it is also the way to move your setup to a new computer: export, copy the file, import, then add your servers again. If you use a theme of your own, copy the `themes` folder first (see [Files and folders](../reference/files.md)): a theme Listen does not find there is not imported.
 
 If you give Listen a Feishin export here, it tells you to use **Import from Feishin** instead. See [Importing from Feishin](feishin-import.md).
 
