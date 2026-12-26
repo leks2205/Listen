@@ -21,6 +21,9 @@ const SCAN_FOR: Duration = Duration::from_secs(3);
 pub const DLNA_MAX_POLL_FAILS: u8 = 5;
 /// A STOPPED this soon after loading is the renderer still switching tracks, not the song's end.
 const END_SETTLE: Duration = Duration::from_secs(2);
+/// A device that took a song and still says STOPPED after this long cannot play it (its server is away, a
+/// format it does not know). While it fetches the song it says TRANSITIONING.
+const START_LIMIT: Duration = Duration::from_secs(15);
 /// A song is not seeked into below this (the click that started it was a start).
 const MIN_RESUME: Duration = Duration::from_secs(3);
 
@@ -261,6 +264,14 @@ impl Listen {
     pub fn dlna_settle_for_test(&mut self) {
         if let Some(cast) = self.dlna.cast.as_mut() {
             cast.loaded_at = None;
+        }
+    }
+
+    /// Test hook: the device took the current song this long ago.
+    #[doc(hidden)]
+    pub fn dlna_loaded_ago_for_test(&mut self, ago: Duration) {
+        if let Some(cast) = self.dlna.cast.as_mut() {
+            cast.loaded_at = Instant::now().checked_sub(ago);
         }
     }
 
@@ -613,9 +624,10 @@ impl Listen {
         };
         let Polled { state, info } = *polled;
         let settled = cast.loaded_at.is_none_or(|t| t.elapsed() > END_SETTLE);
-        let ended = matches!(state, TransportState::Stopped | TransportState::NoMedia)
-            && cast.seen_playing
-            && settled;
+        let stopped = matches!(state, TransportState::Stopped | TransportState::NoMedia);
+        let ended = stopped && cast.seen_playing && settled;
+        let never_began =
+            stopped && !cast.seen_playing && cast.loaded_at.is_some_and(|t| t.elapsed() > START_LIMIT);
         if matches!(state, TransportState::Playing | TransportState::Paused) {
             cast.seen_playing = true;
         }
@@ -637,17 +649,29 @@ impl Listen {
                 }
             }
             _ if ended => tasks.push(self.dlna_song_ended()),
+            _ if never_began && self.playback.playing => {
+                let name = self.dlna_device().unwrap_or_default().to_string();
+                self.dlna_unloaded();
+                self.playback.playing = false;
+                let reason = crate::i18n::tr("request timed out");
+                self.toast_error(crate::i18n::trf("{} could not play this song: {}", &[&name, &reason]));
+            }
             _ => {}
         }
         Task::batch(tasks)
     }
 
+    /// The device has no song any more: the next Play loads the current one.
+    fn dlna_unloaded(&mut self) {
+        if let Some(c) = self.dlna.cast.as_mut() {
+            c.seen_playing = false;
+            c.loaded = false;
+        }
+    }
+
     /// The renderer finished the song: the next one, or the end of the queue.
     pub(super) fn dlna_song_ended(&mut self) -> Task<Message> {
-        if let Some(cast) = self.dlna.cast.as_mut() {
-            cast.seen_playing = false;
-            cast.loaded = false;
-        }
+        self.dlna_unloaded();
         if self.queue.peek_next().is_none() {
             self.playback.playing = false;
             self.playback.position = Duration::ZERO;
@@ -685,6 +709,9 @@ impl Listen {
                     return Some(self.start_current());
                 }
                 let pause = self.playback.playing;
+                if let Some(c) = self.dlna.cast.as_mut().filter(|c| !pause && !c.seen_playing) {
+                    c.loaded_at = Some(Instant::now()); // it was stopped and begins again
+                }
                 self.playback.playing = !pause;
                 Some(
                     self.dlna_call(
@@ -734,10 +761,7 @@ impl Listen {
     /// Stops the renderer when the queue ends (called from `stop_player`).
     pub(super) fn dlna_stop_task(&mut self) -> Option<Task<Message>> {
         self.dlna.cast.as_ref()?;
-        if let Some(c) = self.dlna.cast.as_mut() {
-            c.seen_playing = false;
-            c.loaded = false;
-        }
+        self.dlna_unloaded();
         Some(self.dlna_call(|r| async move { r.stop().await }))
     }
 }

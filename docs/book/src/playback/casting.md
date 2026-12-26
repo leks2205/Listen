@@ -39,7 +39,7 @@ Everything that depends on this computer's audio engine is off:
 - The visualizer has no audio to show.
 - The song/video switch for [music videos](videos.md) is off and is switched off if it was on.
 - Songs are loaded one by one, so there can be a short gap between songs instead of gapless playback.
-- Whether a particular file plays depends on the device: renderers differ in the formats they support. If a device cannot play a song, Listen shows "could not play this song" with the reason.
+- Whether a particular file plays depends on the device: renderers differ in the formats they support. If a device cannot play a song, Listen shows "could not play this song" with the reason, also when the device has not started it after 15 seconds. **Play** tries again.
 - Starting an [internet radio](radio.md) station ends casting; the station plays on this computer.
 
 If the device stops answering (five failed checks in a row), Listen says it lost the connection and continues playing on this computer.

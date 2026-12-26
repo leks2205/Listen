@@ -365,6 +365,48 @@ fn a_device_that_vanishes_hands_playback_back() {
     assert!(!s.dlna_casting());
 }
 
+/// Next while casting to a device that takes the song but cannot fetch it, and says STOPPED.
+fn a_song_that_does_not_start() -> (Listen, FakeRenderer) {
+    let (mut s, fake) = connected(plain());
+    common::settle(&mut s, Message::Next, 4, run);
+    fake.state().state = "STOPPED";
+    (s, fake)
+}
+
+fn poll(s: &mut Listen) {
+    common::settle(s, Message::Dlna(DlnaMsg::Poll), 4, run);
+}
+
+#[test]
+fn a_song_the_device_cannot_fetch_does_not_show_as_playing_for_ever() {
+    let failed =
+        |s: &Listen| s.overlay.toasts.iter().filter(|t| t.message.contains("could not play")).count();
+    let (mut s, fake) = a_song_that_does_not_start();
+    let song = s.queue.current().map(|i| i.uid);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(10));
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (true, 0), "a slow stream may still begin");
+    s.dlna_loaded_ago_for_test(Duration::from_secs(16));
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (false, 1));
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    // The server is back: Play hands the song over again.
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    assert_eq!((s.playback.playing, fake.state().state), (true, "PLAYING"));
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!(fake.actions().iter().filter(|a| *a == "SetAVTransportURI").count(), 3);
+
+    // Stopped by hand it says nothing, and Play gets the full time to begin.
+    common::settle(&mut s, Message::Stop, 4, run);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(60));
+    poll(&mut s);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (true, 1));
+}
+
 /// The messages on screen that name a problem with the device.
 fn device_errors(s: &Listen) -> Vec<String> {
     let texts = s.overlay.toasts.iter().map(|t| t.message.clone());
