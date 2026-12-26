@@ -135,8 +135,10 @@ pub fn client_builder(ignore_ssl: bool) -> reqwest::ClientBuilder {
         .redirect(listen_source::redirect_policy())
 }
 
-fn http_client(ignore_ssl: bool) -> Result<reqwest::Client> {
-    client_builder(ignore_ssl).build().map_err(|e| SourceError::Other(e.to_string()))
+fn http_client(base: &Url, ignore_ssl: bool) -> Result<reqwest::Client> {
+    listen_source::home_only(client_builder(ignore_ssl), base)?
+        .build()
+        .map_err(|e| SourceError::Other(e.to_string()))
 }
 
 fn base_url(url: &str) -> Result<Url> {
@@ -250,7 +252,7 @@ impl Jellyfin {
         options: Options,
     ) -> Result<Self> {
         let base = base_url(url)?;
-        let http = http_client(options.ignore_ssl)?;
+        let http = http_client(&base, options.ignore_ssl)?;
         let device_id = format!("listen-{}", server_id.0);
         if let Some(token) = password.strip_prefix(TOKEN_PREFIX) {
             return Self::with_token(server_id, base, http, device_id, token, options).await;

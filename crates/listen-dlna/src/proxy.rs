@@ -296,9 +296,13 @@ async fn serve_remote(
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .read_timeout(std::time::Duration::from_secs(20))
-        .redirect(listen_source::redirect_policy())
-        .build()
-        .map_err(std::io::Error::other)?;
+        .redirect(listen_source::redirect_policy());
+    let Some(client) =
+        reqwest::Url::parse(url).ok().and_then(|url| listen_source::home_only(client, &url).ok())
+    else {
+        return respond(stream, "502 Bad Gateway", &[("Content-Length", "0".into())]).await;
+    };
+    let client = client.build().map_err(std::io::Error::other)?;
     // HEAD is answered from a GET whose body is dropped: servers differ on HEAD.
     let mut request = client.get(url);
     for (k, v) in headers {
