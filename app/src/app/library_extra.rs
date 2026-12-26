@@ -20,8 +20,9 @@ const FOLDER_SONG_CAP: usize = 3000;
 const FOLDER_VISIT_CAP: usize = 400;
 /// Songs a "play genre" fetches.
 const GENRE_PLAY_CAP: usize = 1000;
-/// Un-favourited items of a kind kept for a revert (the most recent ones).
-const REMOVED_KEEP: usize = 20;
+/// Un-favourited items of a kind kept for a revert (the most recent ones): a whole selection can be on its
+/// way to the server.
+const REMOVED_KEEP: usize = 1000;
 
 /// Remembers an item that left a favourites list, keeping the newest `REMOVED_KEEP`: the one
 /// just removed is the one a refused change may need to put back.

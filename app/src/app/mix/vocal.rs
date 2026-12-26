@@ -129,6 +129,9 @@ impl Listen {
     fn mix_lyrics_fetch(&mut self, song: Song, key: String, audio_end: f32) -> Option<Task<Message>> {
         let s = &self.config.settings.lyrics;
         let source = self.sources.get(&song.server_id).cloned();
+        if self.lyrics_ui.is_cleared(&key) {
+            return None;
+        }
         // "Fetch lyrics" covers the server's lyrics too (as in the lyrics view).
         if !s.fetch || self.demo {
             self.mix.fetch.vocal.insert(key, None);
@@ -163,6 +166,20 @@ impl Listen {
 mod tests {
     use super::*;
     use listen_core::model::LyricLine;
+
+    #[test]
+    fn cleared_lyrics_are_not_looked_up_for_mixing() {
+        use crate::app::lyrics_state::LyricsMsg;
+        use crate::app::test_server::{connected, song};
+        let (mut s, _) = connected(&[]);
+        s.queue.set(vec![song("1")], 0);
+        let key = Listen::server_song_key(&song("1"));
+        let _ = s.update(Message::Lyrics(LyricsMsg::Clear));
+        assert!(s.mix_lyrics_fetch(song("1"), key.clone(), 200.0).is_none());
+        assert!(s.mix_lyrics_fetch(song("2"), "nd:2".into(), 200.0).is_some());
+        let _ = s.update(Message::Lyrics(LyricsMsg::Refresh));
+        assert!(s.mix_lyrics_fetch(song("1"), key, 200.0).is_some());
+    }
 
     #[test]
     fn maps_come_from_synced_lyrics_only() {

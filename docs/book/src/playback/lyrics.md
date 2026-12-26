@@ -51,7 +51,7 @@ Under the lyrics are two rows of buttons:
 | **DISPLAY** | Opens the display settings. |
 | **SEARCH** | Opens the lyrics search. |
 | **−** / number / **+** | Moves the lyrics against the music in steps of 50 ms (tooltips "Lyrics earlier" and "Lyrics later"). You can also type a value. |
-| **CLEAR** / **REFRESH** | **CLEAR** removes the lyrics of this song, including a version you picked. **REFRESH** looks for them again. |
+| **CLEAR** / **REFRESH** | **CLEAR** removes the lyrics of this song, including a version you picked, and Listen no longer looks for any, also after a restart. **REFRESH** looks for them again. |
 
 ### Offset
 
@@ -62,7 +62,7 @@ The number between **−** and **+** is the shift in milliseconds for this song.
 If the automatic lookup picked the wrong song or no lyrics:
 
 1. Press **SEARCH**. The title and artist of the playing song are filled in.
-2. Change them if needed and press `Enter` or **Search**. Every enabled provider is asked at once.
+2. Change them if needed and press `Enter` or **Search**. Every enabled provider is asked at once. If nothing is found because providers cannot be reached, the dialog names them.
 3. Select a result to preview it. Results are sorted with synchronized ones first, and marked synchronized or unsynchronized.
 4. Press **Apply** to use it. Listen remembers your choice for this song, also after a restart.
 

@@ -41,21 +41,31 @@ pub async fn get(http: &reqwest::Client, hit: &SearchHit, opts: &Options) -> Opt
 
 /// Manual search over every enabled provider at once, synchronized results first, then by match.
 pub async fn search_all(http: &reqwest::Client, q: &Query, sources: &[Source]) -> Vec<SearchHit> {
+    search_sources(http, q, sources).await.0
+}
+
+/// [`search_all`], and the providers that could not be reached.
+pub async fn search_sources(
+    http: &reqwest::Client,
+    q: &Query,
+    sources: &[Source],
+) -> (Vec<SearchHit>, Vec<Source>) {
     let tasks: Vec<_> = sources
         .iter()
         .map(|s| {
             let (http, q, s) = (http.clone(), q.clone(), *s);
-            tokio::spawn(async move { providers::search(&http, s, &q).await })
+            (s, tokio::spawn(async move { providers::try_search(&http, s, &q).await }))
         })
         .collect();
-    let mut all = Vec::new();
-    for t in tasks {
-        if let Ok(hits) = t.await {
-            all.extend(hits);
+    let (mut all, mut silent) = (Vec::new(), Vec::new());
+    for (source, t) in tasks {
+        match t.await {
+            Ok(Some(hits)) => all.extend(hits),
+            _ => silent.push(source),
         }
     }
     all.sort_by(crate::rank::synced_first);
-    all
+    (all, silent)
 }
 
 /// Automatic lookup in the user's provider order: the first synchronized good match wins, else the
@@ -178,5 +188,18 @@ mod tests {
         assert_eq!(l.provider, "NetEase");
         assert_eq!(l.matched.as_deref(), Some("T — A"));
         assert_eq!(l.lines[0].translation.as_deref(), Some("Hallo"));
+    }
+
+    #[tokio::test]
+    async fn a_search_tells_which_providers_did_not_answer() {
+        // Nothing listens there, and nothing leaves this computer.
+        let proxy = reqwest::Proxy::all("http://127.0.0.1:9").unwrap();
+        let http =
+            reqwest::Client::builder().user_agent(listen_core::USER_AGENT).proxy(proxy).build().unwrap();
+        let q = Query { name: "T".into(), artist: "A".into(), ..Query::default() };
+        let sources = [Source::NetEase, Source::Lrclib];
+        assert_eq!(search_sources(&http, &q, &sources).await, (vec![], sources.to_vec()));
+        // Nothing to ask for is no failure.
+        assert_eq!(search_sources(&http, &Query::default(), &sources).await, (vec![], vec![]));
     }
 }

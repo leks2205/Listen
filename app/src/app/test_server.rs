@@ -5,7 +5,7 @@ use iced::futures::{StreamExt, stream};
 use listen_core::model::{Artist, Page, SearchResults};
 use listen_source::{AlbumQuery, Capabilities, ItemKind, ListQuery, SourceError, StreamSource};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub(crate) struct Server {
     pub playlists: Mutex<Vec<(Playlist, Vec<Song>)>>,
@@ -17,6 +17,8 @@ pub(crate) struct Server {
     pub done: Mutex<Vec<String>>,
     /// How long the next changes take, in milliseconds (then 5).
     pub takes: Mutex<Vec<u64>>,
+    /// How often lyrics were asked for.
+    pub lyrics_asked: AtomicUsize,
 }
 
 pub(crate) const ID: &str = "nd";
@@ -76,6 +78,7 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
         told: Mutex::default(),
         done: Mutex::default(),
         takes: Mutex::default(),
+        lyrics_asked: AtomicUsize::default(),
     });
     let id = ServerId(ID.into());
     s.sources.insert(id.clone(), server.clone());
@@ -204,6 +207,11 @@ impl MusicSource for Server {
     }
     async fn set_item_rating(&self, kind: ItemKind, id: &str, stars: u8) -> listen_source::Result<()> {
         self.told(format!("{kind:?} {id} {stars}")).await
+    }
+    async fn lyrics(&self, song: &Song) -> listen_source::Result<Option<listen_core::model::Lyrics>> {
+        self.lyrics_asked.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        Ok(Some(listen_lyrics::parse_lrc(&format!("[00:01.00]words of {}", song.id))))
     }
     async fn stream(&self, _: &Song) -> listen_source::Result<StreamSource> {
         Err(SourceError::Unsupported)

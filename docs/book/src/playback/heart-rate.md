@@ -6,7 +6,7 @@ Music does not measurably change your heart rate during exercise. The mode picks
 
 ## Switching it on
 
-The heart button sits next to the play-mode button in the [player bar](queue.md), and next to the repeat button in the narrow [full-screen player](fullscreen.md). You can switch it at any time. The song that plays keeps playing. The button is highlighted while the mode is on, and once readings come in it shows the target tempo ("142"). Its tooltip shows the status:
+The heart button sits next to the play-mode button in the [player bar](queue.md). You can switch it at any time. The song that plays keeps playing. The button is highlighted while the mode is on, and once readings come in it shows the target tempo ("142"). Its tooltip shows the status:
 
 - **Heart-rate tempo off**
 - **Looking for a heart-rate source…**: Listen is scanning for a sensor.

@@ -7,12 +7,10 @@ pub mod about;
 mod background;
 pub mod lyrics;
 pub mod metadata;
-pub mod mobile;
 mod related;
 pub mod settings;
 
 pub use lyrics::LYRICS_ID;
-pub use mobile::mobile;
 
 use super::{data_label, data_label_w, icon, label, song_cover};
 use crate::app::fullscreen_state::FullscreenMsg;

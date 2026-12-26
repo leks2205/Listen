@@ -108,14 +108,8 @@ fn heart_shown(state: &Listen, squeeze: u8) -> bool {
 /// Widget id of the player bar's heart button (UI tests click it).
 pub const HEART_ID: &str = "heart-rate-button";
 
-/// The heart-rate tempo button: the heart, and the target BPM while the mode has one. Shared with the
-/// full-screen player (its own `id`).
-pub(crate) fn heart_button<'a>(
-    state: &'a Listen,
-    icon_size: f32,
-    side: f32,
-    id: &'static str,
-) -> Element<'a, Message> {
+/// The heart-rate tempo button: the heart, and the target BPM while the mode has one.
+fn heart_button(state: &Listen, icon_size: f32, side: f32) -> Element<'_, Message> {
     use crate::app::heart_rate::{HeartRateMsg, HrStatus};
     let t = state.tokens;
     let on = state.hr_on();
@@ -132,7 +126,8 @@ pub(crate) fn heart_button<'a>(
             .into(),
         None => glyph,
     };
-    let content = container(content).id(iced::widget::Id::new(id)).center_y(Length::Fill).padding([0.0, 4.0]);
+    let content =
+        container(content).id(iced::widget::Id::new(HEART_ID)).center_y(Length::Fill).padding([0.0, 4.0]);
     let b = button(content)
         .height(side)
         .padding(0)
@@ -244,7 +239,7 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
             album_toggle_shown(state, squeeze)
                 .then(|| album_play_button(state, size, metrics::CONTROL, ALBUM_PLAY_ID)),
         )
-        .push(heart_shown(state, squeeze).then(|| heart_button(state, size, metrics::CONTROL, HEART_ID)))
+        .push(heart_shown(state, squeeze).then(|| heart_button(state, size, metrics::CONTROL)))
         .push(ctl(Icon::LuSkipBack, size, false, Message::PreviousClick, "Previous track", Some("previous")));
     if skips {
         controls = controls.push(ctl(

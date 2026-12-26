@@ -97,6 +97,15 @@ fn a_button_without_effect_is_dimmed() {
     }
 }
 
+#[test]
+fn the_lyrics_search_has_nothing_to_apply_before_a_result_is_picked() {
+    let (mut s, _) = Listen::boot(&Args { demo: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let _ = s.update(Message::WindowResized(SIZE));
+    let _ = s.update(Message::Lyrics(listen::app::lyrics_state::LyricsMsg::SearchOpen));
+    let [close, export, apply] = brightness(&s, "disabled-lyrics", ["Close", "Export", "Apply"]);
+    assert!(export + 40 < close && apply + 20 < close, "{export} and {apply} against {close}");
+}
+
 /// Where in the player bar a press sends `wanted`.
 fn glyph_at(s: &Listen, wanted: fn(&Message) -> bool) -> (f32, f32) {
     use iced::mouse::{Button, Event};

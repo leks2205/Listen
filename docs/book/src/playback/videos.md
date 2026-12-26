@@ -11,7 +11,7 @@ The switch appears in the player bar only while a YouTube Music song is playing.
 - **Show video** switches the video on.
 - **Show song** (the same button, now highlighted) switches back to the cover.
 
-The switch is off by default. Turning it on opens the [full-screen player](fullscreen.md) and shows the video in place of the cover. The switch stays on for the following songs until you turn it off. In a narrow window, the phone-style full-screen player has the same switch in its bottom row.
+The switch is off by default. Turning it on opens the [full-screen player](fullscreen.md) and shows the video in place of the cover. The switch stays on for the following songs until you turn it off. In a narrow window (768 px or less) there is no full-screen player and no picture.
 
 ## How it behaves
 

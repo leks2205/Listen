@@ -54,6 +54,9 @@ impl Mark {
     }
 }
 
+/// The row of an item that goes to the favorites without having been there.
+const NO_ROW: usize = usize::MAX;
+
 /// An item's heart or its stars: they change independently.
 type Key = (Item, std::mem::Discriminant<Mark>);
 
@@ -107,7 +110,7 @@ impl Listen {
             let mut held = vec![false; items.len()];
             self.visit(&items, &mut |i, _, _| held[i] = true);
             for (song, _) in songs.iter().zip(held).filter(|(_, held)| !held) {
-                remember_removed(&mut self.extra.removed_songs, (0, Song::clone(song)));
+                remember_removed(&mut self.extra.removed_songs, (NO_ROW, Song::clone(song)));
             }
         }
         self.set_marks(items, Mark::Heart(favorite))
@@ -496,8 +499,10 @@ fn keep_first<T: Clone>(found: &mut Option<T>, x: &T) {
     found.get_or_insert_with(|| x.clone());
 }
 
-/// Puts items into a list of favorites or takes them out. `gone` keeps what left, with its row.
-/// Returns whether the list changed.
+/// Puts items into a list of favorites or takes them out. Returns whether the list changed.
+///
+/// `gone` keeps what left, with its row as if nothing in `gone` had left: many can be on their way to the
+/// server, and those it refuses come back in any order. An item without a row has [`NO_ROW`].
 fn follow<T>(
     list: &mut Vec<T>,
     gone: &mut Vec<(usize, T)>,
@@ -508,18 +513,29 @@ fn follow<T>(
     back: bool,
 ) -> bool {
     let mut changed = false;
+    let mut free: Vec<usize> = gone.iter().map(|(row, _)| *row).collect();
+    free.sort_unstable();
     for (item, known) in items.iter().zip(known) {
         let at = list.iter().position(|x| same(x, item));
         if !on {
             let Some(at) = at else { continue };
-            remember_removed(gone, (at, list.remove(at)));
+            let row = free.iter().fold(at, |row, f| if *f <= row { row + 1 } else { row });
+            free.insert(free.partition_point(|f| *f < row), row);
+            remember_removed(gone, (row, list.remove(at)));
         } else {
             if at.is_some() {
                 continue;
             }
-            let kept = gone.iter().position(|(_, x)| same(x, item)).map(|i| gone.remove(i));
-            let Some((row, x)) = kept.or_else(|| Some((0, known?))) else { continue };
-            list.insert(if back { row.min(list.len()) } else { 0 }, x);
+            let kept = gone.iter().rposition(|(_, x)| same(x, item)).map(|i| gone.remove(i));
+            let Some((row, x)) = kept.or_else(|| Some((NO_ROW, known?))) else { continue };
+            let above = gone.iter_mut().map(|(r, _)| r).filter(|r| **r < row);
+            if back && row != NO_ROW {
+                list.insert((row - above.count()).min(list.len()), x);
+            } else {
+                // On top: its old row closes, and what was above it moves down.
+                above.for_each(|r| *r += 1);
+                list.insert(0, x);
+            }
         }
         changed = true;
     }
@@ -878,5 +894,34 @@ mod tests {
         run(&mut s, task);
         assert_eq!(wrong(song_shown(&s), true, None), []);
         assert_eq!(favorites(&s), ["1", "x", "y", "z"]);
+    }
+
+    #[test]
+    fn many_favorites_the_server_keeps_come_back_to_their_rows() {
+        let ids: Vec<String> = (0..60).map(|i| i.to_string()).collect();
+        let page: Vec<Song> = ids.iter().map(|id| Song { favorite: true, ..song(id) }).collect();
+        let (mut s, server) = connected(&[]);
+        refuse(&server);
+        // The answers come in any order.
+        *server.takes.lock().unwrap() = (0..50).map(|i| 5 + i * 7 % 40).collect();
+        s.library.favorites = page.clone();
+        s.library.favorites_loaded = true;
+        let some: Vec<Song> = page.iter().skip(5).step_by(2).cloned().collect();
+        let first = s.set_songs_favorite(some.iter(), false);
+        assert_eq!(favorites(&s).len(), 60 - some.len());
+        // Two more, one at a time, while those are on their way.
+        let second = s.set_song_favorite(&page[4], false);
+        let third = s.set_song_favorite(&page[2], false);
+        run(&mut s, iced::Task::batch([first, second, third]));
+        assert_eq!(favorites(&s), ids);
+    }
+
+    #[test]
+    fn many_songs_no_list_holds_all_go_to_the_favorites() {
+        let (mut s, _) = everywhere();
+        let new: Vec<Song> = (100..125).map(|i| song(&i.to_string())).collect();
+        let task = s.set_songs_favorite(new.iter(), true);
+        run(&mut s, task);
+        assert_eq!(favorites(&s).len(), 3 + new.len());
     }
 }
