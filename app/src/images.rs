@@ -6,6 +6,8 @@ mod gate;
 
 pub use gate::Turn;
 use iced::widget::image::Handle;
+use listen_core::model::{ImageRef, ServerId};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,8 +23,12 @@ pub enum NoCover {
     Later,
 }
 
-/// A cover that could not be fetched is asked for again after this, when it is on the screen.
+/// A cover that could not be fetched is asked for again after this, when it is on the screen. It waits longer
+/// with every further failure, up to [`LONGEST_WAIT`].
 const AGAIN_AFTER: Duration = Duration::from_secs(30);
+const LONGEST_WAIT: Duration = Duration::from_secs(120);
+/// How often to look for covers to ask for again ([`Images::again`]).
+pub const LOOK_AGAIN: Duration = Duration::from_secs(5);
 /// How long the server may take for one cover.
 const PATIENCE: Duration = Duration::from_secs(30);
 /// How often a busy server is asked for one cover in a row.
@@ -31,12 +37,33 @@ const TRIES: usize = 4;
 /// Cache key `{server}/{image id or url}@{size}`; never the credential-bearing URL.
 pub type Key = String;
 
-pub fn key(server: &str, image: &listen_core::model::ImageRef, size: u32) -> Key {
+pub fn key(server: &str, image: &ImageRef, size: u32) -> Key {
     let id = match image {
-        listen_core::model::ImageRef::Id(id) => id.as_str(),
-        listen_core::model::ImageRef::Url(url) => url.as_str(),
+        ImageRef::Id(id) => id.as_str(),
+        ImageRef::Url(url) => url.as_str(),
     };
     format!("{server}/{id}@{size}")
+}
+
+/// The server a cover comes from.
+fn host(key: &str) -> &str {
+    let Some((server, image)) = key.split_once('/') else { return key };
+    match image.find("://") {
+        Some(at) => image.split_at(at + 3).1.split('/').next().unwrap_or(image),
+        None => server,
+    }
+}
+
+/// A cover that could not be fetched.
+struct Missed {
+    server: ServerId,
+    image: ImageRef,
+    /// Not asked for before this.
+    until: Instant,
+    /// How long it waits this time.
+    wait: Duration,
+    /// The turn in which a page last wanted to show it.
+    shown: Cell<u64>,
 }
 
 #[derive(Default)]
@@ -52,8 +79,16 @@ pub struct Images {
     pending: HashMap<Key, Turn>,
     /// The turn of what is asked for now.
     turn: u64,
-    /// Without a cover, until then (`None`: for good).
-    failed: HashMap<Key, Option<Instant>>,
+    /// The turn the windows show.
+    on_screen: Cell<u64>,
+    /// Without a cover, for good.
+    none: HashSet<Key>,
+    /// Without a cover for now.
+    missed: HashMap<Key, Missed>,
+    /// Servers that gave no answer the last time, and until when they are left alone.
+    away: HashMap<String, Instant>,
+    /// Header backgrounds that failed: made as soon as the cover is there.
+    blur_failed: HashSet<Key>,
     dir: Option<PathBuf>,
     /// Decoded ThumbHash previews of covers that loaded before.
     previews: HashMap<Key, Handle>,
@@ -67,13 +102,29 @@ impl Images {
     }
 
     pub fn get(&self, key: &str) -> Option<&Handle> {
-        self.handles.get(key)
+        let cover = self.handles.get(key);
+        if cover.is_none() {
+            self.wanted(key);
+        }
+        cover
+    }
+
+    /// A page wants to show this cover and does not have it.
+    fn wanted(&self, key: &str) {
+        if let Some(missed) = self.missed.get(key) {
+            missed.shown.set(self.turn);
+        }
+    }
+
+    /// The windows are about to be drawn: what they ask for is what is on the screen.
+    pub fn drawing(&self) {
+        self.on_screen.set(self.turn);
     }
 
     /// Marks `key` as requested; returns false if it is cached, in flight or failed.
     pub fn should_fetch(&mut self, key: &str) -> bool {
-        let failed = self.failed.get(key).is_some_and(|until| until.is_none_or(|t| Instant::now() < t));
-        if self.handles.contains_key(key) || failed {
+        let waits = self.missed.get(key).is_some_and(|m| Instant::now() < m.until);
+        if self.handles.contains_key(key) || self.none.contains(key) || waits {
             return false;
         }
         if let Some(turn) = self.pending.get(key) {
@@ -96,24 +147,67 @@ impl Images {
     }
 
     /// The cover could not be fetched this time.
-    pub fn later(&mut self, key: Key) {
+    pub fn later(&mut self, key: Key, server: ServerId, image: ImageRef) {
         self.pending.remove(&key);
-        self.failed.insert(key, Some(Instant::now() + AGAIN_AFTER));
+        let now = Instant::now();
+        self.away.insert(host(&key).to_string(), now + AGAIN_AFTER);
+        let before = self.missed.get(&key);
+        let wait = before.map_or(AGAIN_AFTER, |m| (m.wait * 2).min(LONGEST_WAIT));
+        let shown = Cell::new(before.map_or(0, |m| m.shown.get()));
+        self.missed.insert(key, Missed { server, image, until: now + wait, wait, shown });
     }
 
-    pub fn loaded(&mut self, key: Key, bytes: Option<Arc<Vec<u8>>>) {
+    /// Whether [`Images::again`] may have something to ask for.
+    pub fn any_missed(&self) -> bool {
+        !self.missed.is_empty()
+    }
+
+    /// The time to wait is over.
+    #[cfg(test)]
+    pub(crate) fn hurry(&mut self) {
+        let now = Instant::now();
+        self.missed.values_mut().for_each(|m| m.until = now);
+        self.away.values_mut().for_each(|until| *until = now);
+    }
+
+    /// The covers on the screen to ask for again now. A server that gave no answer is asked for one of them;
+    /// the others follow when it is back.
+    pub fn again(&mut self, now: Instant) -> Vec<(ServerId, ImageRef)> {
+        let screen = self.on_screen.get();
+        let mut due: Vec<_> = self
+            .missed
+            .iter()
+            .filter(|(key, m)| m.shown.get() >= screen && m.until <= now && !self.pending.contains_key(*key))
+            .collect();
+        due.sort_by_key(|(_, m)| m.until);
+        let away = &mut self.away;
+        due.retain(|(key, _)| match away.get_mut(host(key)) {
+            Some(until) if *until > now => false,
+            Some(until) => {
+                *until = now + AGAIN_AFTER;
+                true
+            }
+            None => true,
+        });
+        due.into_iter().map(|(_, m)| (m.server.clone(), m.image.clone())).collect()
+    }
+
+    /// Returns whether its server had been away until now.
+    pub fn loaded(&mut self, key: Key, bytes: Option<Arc<Vec<u8>>>) -> bool {
         self.pending.remove(&key);
+        self.missed.remove(&key);
+        let back = self.away.remove(host(&key)).is_some();
         // Bytes that are no image would stay a blank cover for good: they count as failed.
         match bytes.and_then(|b| Some((aspect_ratio(&b)?, b))) {
             Some((r, bytes)) => {
                 self.ratios.insert(key.clone(), r);
-                self.failed.remove(&key);
                 self.handles.insert(key, Handle::from_bytes(bytes.as_ref().clone()));
             }
             None => {
-                self.failed.insert(key, None);
+                self.none.insert(key);
             }
         }
+        back
     }
 
     /// Width / height of a loaded cover.
@@ -150,9 +244,19 @@ impl Images {
 
     pub fn blur_loaded(&mut self, key: Key, handle: Option<Handle>) {
         self.blur_pending.remove(&key);
-        if let Some(h) = handle {
-            self.blurred.insert(key, h);
+        match handle {
+            Some(h) => {
+                self.blurred.insert(key, h);
+            }
+            None => {
+                self.blur_failed.insert(key);
+            }
         }
+    }
+
+    /// Whether the header background `key` failed and may be made now.
+    pub fn blur_again(&mut self, key: &str) -> bool {
+        self.blur_failed.remove(key) && self.should_blur(key)
     }
 
     /// Forgets every decoded cover and every failed lookup (the disk cache stays).
@@ -165,17 +269,25 @@ impl Images {
         self.blur_pending.clear();
         self.explicit_pending.clear();
         self.pending.clear();
-        self.failed.clear();
+        self.none.clear();
+        self.missed.clear();
+        self.away.clear();
+        self.blur_failed.clear();
     }
 
     pub fn clear_blurred(&mut self) {
         self.blurred.clear();
+        self.blur_failed.clear();
         self.blur_pending.clear();
     }
 
     /// The blurred stand-in of a cover (explicit songs), once made.
     pub fn explicit(&self, key: &str) -> Option<&Handle> {
-        self.explicit.get(key)
+        let cover = self.explicit.get(key);
+        if cover.is_none() {
+            self.wanted(key);
+        }
+        cover
     }
 
     pub fn should_blur_explicit(&mut self, key: &str) -> bool {
@@ -474,12 +586,73 @@ mod tests {
         assert_eq!(run(away).err(), Some(NoCover::Later));
         let mut images = Images::default();
         assert!(images.should_fetch("k") && !images.should_fetch("k"));
-        images.later("k".into());
+        images.later("k".into(), ServerId("s".into()), ImageRef::Id("k".into()));
         assert!(!images.should_fetch("k"), "not with every row that scrolls by");
-        images.failed.insert("k".into(), Some(Instant::now()));
+        images.missed.get_mut("k").unwrap().until = Instant::now();
         assert!(images.should_fetch("k"));
         images.loaded("k".into(), Some(Arc::new(png(4, 4))));
-        assert!(images.get("k").is_some() && images.failed.is_empty());
+        assert!(images.get("k").is_some() && !images.any_missed());
+    }
+
+    /// After an outage every cover on the screen comes back by itself, while a server that stays away hears
+    /// little.
+    #[test]
+    fn covers_on_the_screen_come_back_after_an_outage() {
+        let server = ServerId("s".into());
+        let image = |n: usize| match n {
+            9 => ImageRef::Url("https://other.example/9.jpg".into()),
+            n => ImageRef::Id(n.to_string()),
+        };
+        let name = |n| key("s", &image(n), 300);
+        let mut images = Images::default();
+        for n in 0..10 {
+            assert!(images.should_fetch(&name(n)));
+            images.later(name(n), server.clone(), image(n));
+        }
+        // Everything but 7 is on the screen; 8 was there before.
+        let draw = |images: &mut Images| {
+            images.next_turn();
+            images.drawing();
+            (0..10).filter(|n| ![7, 8].contains(n)).for_each(|n| {
+                images.get(&name(n));
+            });
+        };
+        images.get(&name(8));
+        draw(&mut images);
+        assert!(images.again(Instant::now()).is_empty(), "not at once");
+        let mut now = Instant::now();
+        let mut asked = Vec::new();
+        for _ in 0..60 {
+            now += LOOK_AGAIN;
+            for (server, image) in images.again(now) {
+                let key = key("s", &image, 300);
+                images.later(key.clone(), server, image);
+                // `later` counts from the real clock.
+                let missed = images.missed.get_mut(&key).unwrap();
+                missed.until = now + missed.wait;
+                images.away.insert(host(&key).into(), now + AGAIN_AFTER);
+                asked.push(key);
+            }
+            draw(&mut images);
+        }
+        let other = asked.iter().filter(|k| **k == name(9)).count();
+        assert!(
+            (3..=5).contains(&other),
+            "a picture that never comes is asked for more and more seldom: {other}"
+        );
+        let rest = asked.len() - other;
+        assert!((8..=10).contains(&rest), "one at a time, every 30 s for 5 minutes: {rest}");
+        assert!(![7, 8].iter().any(|n| asked.contains(&name(*n))), "not what is not on the screen");
+        now += LONGEST_WAIT;
+        let first = images.again(now);
+        assert_eq!(first.len(), 2, "one from each server: {first:?}");
+        let back = first.iter().map(|(_, i)| key("s", i, 300)).find(|k| host(k) == "s").unwrap();
+        assert!(images.loaded(back, Some(Arc::new(png(4, 4)))), "its server is back");
+        assert_eq!(images.again(now).len(), 6, "the others follow");
+        assert!(!images.loaded(name(0), None), "an answer, but no cover");
+        now += LONGEST_WAIT;
+        draw(&mut images);
+        assert!(!images.again(now).iter().any(|(_, i)| *i == image(0)), "it has none");
     }
 
     #[test]
