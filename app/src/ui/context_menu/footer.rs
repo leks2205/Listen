@@ -86,6 +86,19 @@ pub fn preview(target: &MenuTarget) -> Preview {
     Preview { title, subtitle, image, server, album_id, glyph }
 }
 
+/// The width of the texts beside the cover.
+fn text_width() -> f32 {
+    boxed_width() - 8.0 - 2.0 * metrics::space_md() - 36.0 - metrics::space_md()
+}
+
+fn title(p: &Preview) -> String {
+    crate::ui::ellipsize_bold_px(&p.title, text_width(), metrics::font_sm())
+}
+
+fn subtitle(sub: &str) -> String {
+    crate::ui::ellipsize_measured_px(sub, text_width(), metrics::font_xs())
+}
+
 pub fn view<'a>(state: &'a Listen, target: &MenuTarget) -> Element<'a, Message> {
     let t = state.tokens;
     let p = preview(target);
@@ -96,19 +109,9 @@ pub fn view<'a>(state: &'a Listen, target: &MenuTarget) -> Element<'a, Message> 
     } else {
         crate::ui::art((90, 90, 110), 36.0, 4.0, p.glyph)
     };
-    let width = boxed_width() - 8.0 - 2.0 * metrics::space_md() - 36.0 - metrics::space_md();
-    let mut text = column![data_label_w(
-        crate::ui::ellipsize_px(&p.title, width, metrics::font_sm()),
-        metrics::font_sm(),
-        t.foreground,
-        Weight::Semibold
-    )];
+    let mut text = column![data_label_w(title(&p), metrics::font_sm(), t.foreground, Weight::Semibold)];
     if let Some(sub) = &p.subtitle {
-        text = text.push(data_label(
-            crate::ui::ellipsize_px(sub, width, metrics::font_xs()),
-            metrics::font_xs(),
-            t.muted,
-        ));
+        text = text.push(data_label(subtitle(sub), metrics::font_xs(), t.muted));
     }
     column![
         crate::ui::divider_h(t),
@@ -132,6 +135,25 @@ mod tests {
         let p = preview(&MenuTarget::song(&song));
         assert_eq!(p.title, song.title);
         assert_eq!(p.subtitle.as_deref(), Some(song.artist_line().as_str()));
+    }
+
+    /// They ran over the edge of the menu.
+    #[test]
+    fn long_names_of_one_word_stay_inside_the_menu() {
+        for word in ["A", "a", "W", "M", "Ä", "İ", "0", "\u{416}", "\u{ac00}", "Un", "_", "—"] {
+            let mut song = demo::album_songs(0).remove(0);
+            song.title = word.repeat(250);
+            song.artists.truncate(1);
+            song.artists[0].name = word.repeat(250);
+            let p = preview(&MenuTarget::song(&song));
+            for (cut, size, weight) in [
+                (title(&p), metrics::font_sm(), Weight::Semibold),
+                (subtitle(p.subtitle.as_deref().unwrap()), metrics::font_xs(), Weight::Normal),
+            ] {
+                let width = crate::ui::drawn_px(&cut, size, weight);
+                assert!(cut.ends_with('…') && width <= text_width(), "{cut}: {width} of {}", text_width());
+            }
+        }
     }
 
     #[test]

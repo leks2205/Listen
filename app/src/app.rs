@@ -1109,7 +1109,9 @@ pub enum Message {
     ListScrolled(scrollable::Viewport),
     ImageLoaded(images::Key, Option<Arc<Vec<u8>>>),
     /// The server of a cover could not be asked or was too busy.
-    ImageLater(images::Key),
+    ImageLater(images::Key, ServerId, ImageRef),
+    /// Look for covers on the screen to ask for again.
+    ImagesAgain,
     BlurLoaded(images::Key, Option<iced::widget::image::Handle>),
     /// The lookup for an own copy of this YouTube Music song finished.
     Substituted(String),
@@ -2263,10 +2265,17 @@ impl Listen {
         let http =
             if self.config.options_of(server).ignore_ssl { &self.insecure_http } else { &self.http }.clone();
         let turn = self.images.turn(&key);
+        let (server, image) = (server.clone(), image.clone());
         Task::perform(images::fetch_in_turn(http, url, disk, turn), move |cover| match cover {
-            Err(images::NoCover::Later) => Message::ImageLater(key.clone()),
+            Err(images::NoCover::Later) => Message::ImageLater(key.clone(), server.clone(), image.clone()),
             cover => Message::ImageLoaded(key.clone(), cover.ok()),
         })
+    }
+
+    /// Asks again for covers on the screen that could not be fetched.
+    fn request_images_again(&mut self) -> Task<Message> {
+        let due = self.images.again(std::time::Instant::now());
+        Task::batch(due.iter().map(|(server, image)| self.request_image_on(server, Some(image))))
     }
 
     /// Cache key of an image on the active server.
@@ -4797,11 +4806,16 @@ impl Listen {
                 return self.list_visible();
             }
             Message::ImageLoaded(key, bytes) => {
-                let explicit = self.explicit_blur_job(&key, bytes.as_ref());
-                self.images.loaded(key, bytes);
-                return explicit;
+                let blurred = self.blur_jobs(&key, bytes.as_ref());
+                let again = if self.images.loaded(key, bytes) {
+                    self.request_images_again() // its server is back
+                } else {
+                    Task::none()
+                };
+                return Task::batch([blurred, again]);
             }
-            Message::ImageLater(key) => self.images.later(key),
+            Message::ImageLater(key, server, image) => self.images.later(key, server, image),
+            Message::ImagesAgain => return self.request_images_again(),
             Message::BlurLoaded(key, handle) => self.images.blur_loaded(key, handle),
             Message::StreamsResolved { token, current, next } => {
                 if token != self.play_token {
@@ -5308,6 +5322,9 @@ impl Listen {
         if self.config.settings.appearance.follow_desktop_theme {
             subs.push(crate::desktop_theme::subscription());
         }
+        if self.images.any_missed() {
+            subs.push(iced::time::every(images::LOOK_AGAIN).map(|_| Message::ImagesAgain));
+        }
         if self.library.home_state.feature.anim.is_some() {
             // Frames while the feature carousel slides.
             subs.push(
@@ -5442,6 +5459,7 @@ impl Listen {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        self.images.drawing();
         let t = self.tokens;
         let body: Element<'_, Message> = if self.onboarding_pending() {
             ui::onboarding::view(self)

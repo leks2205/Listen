@@ -3,7 +3,10 @@
 //! featured genres. The source's own feed (YouTube Music's Quick picks,
 //! mixes, ...) is shown first, its shelves page like the others.
 
-use super::{album_cover, cover_on, data_label, data_label_w, ellipsize_px, icon, label_w, song_cover};
+use super::{
+    album_cover, cover_on, data_label, data_label_w, ellipsize_bold_px, ellipsize_px, icon, label_w,
+    song_cover,
+};
 use crate::app::home::{HomeMsg, RowId, Section, SectionRow, can_next, section_list, slide_offsets};
 use crate::app::menu::MenuTarget;
 use crate::app::{Listen, Message, Route};
@@ -316,7 +319,7 @@ fn feature_single<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Messag
         ),
         column![
             crate::ui::header_title_fit(&album.name, white, text_w),
-            data_label_w(ellipsize_px(&album.artist_line(), text_w, 16.0), 16.0, white, Weight::Bold),
+            data_label_w(ellipsize_bold_px(&album.artist_line(), text_w, 16.0), 16.0, white, Weight::Bold),
             data_label_w(metadata(album, 2), metrics::font_sm(), white, Weight::Semibold),
             play,
         ]
@@ -340,7 +343,7 @@ fn feature_card<'a>(state: &'a Listen, album: &'a Album, width: f32) -> Element<
     let art = (width - 48.0).clamp(80.0, 220.0);
     let content = column![
         data_label_w(
-            ellipsize_px(&album.name, width - 24.0, metrics::font_lg()),
+            ellipsize_bold_px(&album.name, width - 24.0, metrics::font_lg()),
             metrics::font_lg(),
             white,
             Weight::Bold
@@ -596,7 +599,7 @@ fn genre_tile<'a>(genre: &'a Genre, width: f32) -> Element<'a, Message> {
         row![
             data_label_w(
                 // The play button and the paddings take 72 px.
-                ellipsize_px(&genre.name, width - 72.0, metrics::font_lg()),
+                ellipsize_bold_px(&genre.name, width - 72.0, metrics::font_lg()),
                 metrics::font_lg(),
                 Color::WHITE,
                 Weight::Bold

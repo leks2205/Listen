@@ -5,7 +5,7 @@
 //! files itself, its messages go through [`PlayerLog`].
 
 use crate::app::advanced::redact_text;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tracing_subscriber::{EnvFilter, Layer, fmt, prelude::*};
@@ -95,7 +95,10 @@ impl PlayerLog {
         opts.create(true).append(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let file = opts.open(path).inspect_err(|e| tracing::warn!("{}: {e}", path.display())).ok()?;
+        let mut file = opts.open(path).inspect_err(|e| tracing::warn!("{}: {e}", path.display())).ok()?;
+        if file.metadata().is_ok_and(|m| m.len() == 0) {
+            let _ = file.write_all(HEAD.as_bytes());
+        }
         Some(Self { file, began: std::time::Instant::now() })
     }
 
@@ -105,8 +108,24 @@ impl PlayerLog {
     }
 }
 
-/// Up to 0.49 mpv wrote its logs itself, with the logins of the servers: takes those out of an old log.
+/// The first line of a [`PlayerLog`].
+const HEAD: &str = "What mpv says, without logins\n";
+/// An old log of more bytes than this is not worth the minute it takes to read.
+const LONGEST_OLD_LOG: u64 = 4_000_000;
+
+/// Up to 0.49 mpv wrote its logs itself, with the logins of the servers: takes those out of an old log, or
+/// deletes a very long one.
 fn redact_file(path: &Path) {
+    let Ok(mut file) = std::fs::File::open(path) else { return };
+    let mut head = [0; HEAD.len()];
+    if file.read_exact(&mut head).is_ok() && head == *HEAD.as_bytes() {
+        return;
+    }
+    if file.metadata().is_ok_and(|m| m.len() > LONGEST_OLD_LOG) {
+        tracing::info!("{} of an older version is deleted", path.display());
+        let _ = std::fs::remove_file(path);
+        return;
+    }
     let Ok(old) = std::fs::read(path) else { return };
     let new = redact_text(&String::from_utf8_lossy(&old));
     if new.as_bytes() != old
@@ -234,6 +253,30 @@ mod tests {
         std::fs::write(&clean, "[   0.1][v][cplayer] caf\u{e9}\n").unwrap();
         redact_file(&clean);
         assert_eq!(std::fs::read_to_string(&clean).unwrap(), "[   0.1][v][cplayer] caf\u{e9}\n");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// Two old logs of 86 MB kept a processor busy for a minute.
+    #[test]
+    fn only_logs_of_older_versions_are_worked_on() {
+        let dir = std::env::temp_dir().join(format!("listen-long-log-{}", std::process::id()));
+        let (old, new) = (dir.join("mpv.log.1"), dir.join("video-mpv.log.1"));
+        PlayerLog::open(&new).unwrap().line("a");
+        PlayerLog::open(&new).unwrap().line("b");
+        for path in [&old, &new] {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(path).unwrap();
+            for _ in 0..5 {
+                (&file).write_all("[   0.1][v][cplayer] nothing\n".repeat(40_000).as_bytes()).unwrap();
+            }
+        }
+        let size = std::fs::metadata(&new).unwrap().len();
+        let began = std::time::Instant::now();
+        redact_file(&old);
+        redact_file(&new);
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "{:?}", began.elapsed());
+        assert!(!old.exists());
+        assert_eq!(std::fs::metadata(&new).unwrap().len(), size, "a log of this version is kept");
+        assert_eq!(std::fs::read_to_string(&new).unwrap().matches(HEAD).count(), 1);
         std::fs::remove_dir_all(dir).ok();
     }
 
