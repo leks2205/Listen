@@ -130,6 +130,18 @@ fn previous(path: &Path) -> PathBuf {
     old.into()
 }
 
+/// Writes every panic into the log: a crash of Listen, or a background task that ended without a word.
+fn log_panics() {
+    let then = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        let place = panic.location().map(ToString::to_string).unwrap_or_default();
+        let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+        let why = redact_text(panic.payload_as_str().unwrap_or("unknown"));
+        tracing::error!("panic at {place} in thread {thread}: {why}");
+        then(panic);
+    }));
+}
+
 /// Sets up logging to the terminal and to `listen.log`. `running`: this start owns the logs; without
 /// the single-instance lock (a demo, a screenshot) it only adds to the file, which another Listen may use.
 pub fn init(running: bool) {
@@ -153,6 +165,7 @@ pub fn init(running: bool) {
     let file_layer =
         file.map(|f| fmt::layer().with_ansi(false).with_writer(Mutex::new(f)).with_filter(filter));
     tracing_subscriber::registry().with(file_layer).with(terminal).init();
+    log_panics();
     if let Some(dir) = dir() {
         tracing::info!("Listen {} — logs in {}", env!("CARGO_PKG_VERSION"), dir.display());
     }
@@ -179,6 +192,32 @@ pub(crate) fn assert_log_without_secrets(path: &Path, address: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a console (Windows) the reason of a crash was gone, and that of a background task was nowhere.
+    #[test]
+    fn a_panic_is_in_the_log() {
+        #[derive(Clone, Default)]
+        struct Lines(std::sync::Arc<Mutex<Vec<u8>>>);
+        impl Write for Lines {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        log_panics();
+        let lines = Lines::default();
+        let writer = lines.clone();
+        let log = tracing_subscriber::fmt().with_ansi(false).with_writer(move || writer.clone()).finish();
+        tracing::subscriber::with_default(log, || {
+            let _ = std::panic::catch_unwind(|| panic!("no song at http://x/stream?t=SECRET"));
+        });
+        let text = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        for said in ["ERROR", "no song at http://x/stream?t=***", "logging.rs:", "a_panic_is_in_the_log"] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+    }
 
     /// The log an older version left is cleaned at the start; what it says otherwise stays.
     #[test]
