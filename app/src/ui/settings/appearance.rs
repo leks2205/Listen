@@ -5,7 +5,7 @@ use super::line;
 use crate::app::appearance::AppearanceMsg as A;
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{data_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{button, pick_list, row, slider, text_input};
 use iced::{Alignment, Border, Color, Element};
@@ -169,15 +169,17 @@ fn themes_folder(state: &Listen) -> Element<'_, Message> {
     )
 }
 
-/// Errors and warnings of the themes folder, one line each.
+/// Errors and warnings of the themes folder, one line each. The core makes them in English; their catalog
+/// keys have to match before the name of the theme is put in front.
 fn theme_problems(state: &Listen) -> Vec<Element<'_, Message>> {
     let t = state.tokens;
     let loaded = &state.appearance.loaded;
     let mut out: Vec<Element<'_, Message>> = Vec::new();
+    let problem = |text: &str| crate::i18n::tr_cow(text.to_string().into());
     for e in &loaded.errors {
         out.push(
-            label(
-                crate::i18n::trf("{}: could not be read as a theme ({})", &[&e.file, &e.message]),
+            data_label(
+                crate::i18n::trf("{}: could not be read as a theme ({})", &[&e.file, &problem(&e.message)]),
                 metrics::font_sm(),
                 t.error,
             )
@@ -186,11 +188,13 @@ fn theme_problems(state: &Listen) -> Vec<Element<'_, Message>> {
     }
     for theme in &loaded.themes {
         for w in &theme.warnings {
-            out.push(label(format!("{}: {w}", theme.id), metrics::font_sm(), t.muted).into());
+            let note = format!("{}: {}", theme.id, problem(w));
+            out.push(data_label(note, metrics::font_sm(), t.muted).into());
         }
     }
     for w in &loaded.override_warnings {
-        out.push(label(format!("overrides: {w}"), metrics::font_sm(), t.muted).into());
+        let note = format!("overrides: {}", problem(w));
+        out.push(data_label(note, metrics::font_sm(), t.muted).into());
     }
     out
 }

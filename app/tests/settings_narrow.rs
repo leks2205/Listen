@@ -90,6 +90,14 @@ fn no_text_of_the_settings_is_cut_in_a_narrow_window() {
             cut.push(format!("long theme name: {text:?} went from {} to {} px high", b.height, now.height));
         }
     }
+
+    // The notes about that theme are in the language of the app.
+    for note in ["unbekannte Farbe „bogus“ ignoriert", "Ungültige Farbe für „surface“ verworfen: \"nope\""]
+    {
+        if !after.iter().any(|(t, _)| t.contains(note)) {
+            cut.push(format!("no {note:?}"));
+        }
+    }
     set_language("en");
     assert!(cut.is_empty(), "{cut:#?}");
 }
