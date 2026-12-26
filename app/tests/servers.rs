@@ -301,3 +301,49 @@ fn every_source_name_fits_its_tab() {
         assert!(shown >= own, "{tab:?} needs {own} px and has {shown}");
     }
 }
+
+/// In the smallest window the steps of the setup stand above the page, not beside it.
+#[test]
+fn the_setup_fits_a_small_window() {
+    let (mut s, _) = Listen::boot(&Args { demo: true, onboarding: true, ..Args::default() });
+    for (width, above) in [(480.0, true), (1200.0, false)] {
+        let _ = s.update(Message::WindowResized(iced::Size::new(width, 800.0)));
+        let title = text_box(&s, "Welcome to Listen").expect("the title");
+        let whole = {
+            let _gpu = common::gpu();
+            let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+            iced_test::selector::Bounded::bounds(&ui.find("Welcome to Listen").unwrap())
+        };
+        assert!(title.width >= whole.width - 0.5, "{width}: {title:?} of {whole:?}");
+        assert_eq!(text_box(&s, "4. AI DJ").expect("the steps").y < title.y, above, "{width}");
+        for button in ["Skip setup", "Back", "Next"] {
+            let b = text_box(&s, button).unwrap_or_else(|| panic!("{width}: no {button:?}"));
+            assert!(b.x + b.width < width, "{width}: {button:?} at {b:?}");
+        }
+    }
+    // The longest page: nothing beside the key field and in the last row is squeezed.
+    use listen::app::onboarding::{OnboardMsg, Step};
+    let _ = s.update(Message::Onboard(OnboardMsg::Go(Step::AiDj)));
+    let texts = ["AI DJ: your Gemini API key", "Save key", "Skip setup", "Back", "Connect your music"];
+    let widths = |s: &Listen| texts.map(|t| text_box(s, t).unwrap_or_else(|| panic!("no {t:?}")).width);
+    let own = widths(&s);
+    let _ = s.update(Message::WindowResized(iced::Size::new(480.0, 800.0)));
+    assert_eq!(widths(&s), own);
+}
+
+/// While a folder is scanned its two buttons wait.
+#[test]
+fn rescan_is_off_while_it_runs() {
+    let mut s = state();
+    let local = |id: &str| ServerConfig { id: ServerId(id.into()), kind: SourceKind::Local, ..nd() };
+    s.config.servers = vec![local("a")];
+    let _ = s.update(Message::Connected(ServerId("a".into()), Ok(handle())));
+    let _ = s.update(Message::Navigate(listen::app::Route::Settings));
+    let rescans = |s: &mut Listen, label: &str| {
+        click_text(s, label).iter().any(|m| matches!(m, Message::RescanServer(..)))
+    };
+    assert!(rescans(&mut s, "Rescan"));
+    assert!(!rescans(&mut s, "Rescan") && !rescans(&mut s, "Full rescan"), "one is running");
+    let _ = s.update(Message::Connected(ServerId("a".into()), Ok(handle())));
+    assert!(rescans(&mut s, "Full rescan"));
+}
