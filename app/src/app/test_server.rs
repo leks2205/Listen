@@ -72,6 +72,8 @@ impl Server {
 /// The app connected to a [`Server`] with the playlist "p" of these songs, which is open.
 pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
     let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+    // Lyrics come from the test server only, nothing is asked on the internet.
+    s.config.settings.lyrics.sources.clear();
     let server = Arc::new(Server {
         playlists: Mutex::new(vec![(playlist("p"), songs.iter().map(|id| song(id)).collect())]),
         refuses: false.into(),

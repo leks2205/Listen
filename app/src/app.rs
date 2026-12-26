@@ -706,6 +706,7 @@ pub struct Listen {
     /// The vertical volume slider above the compact bar's speaker is open.
     pub volume_popup: bool,
     pub lyrics: Option<listen_core::model::Lyrics>,
+    /// The song the lyrics were looked up for (`Listen::server_song_key`).
     lyrics_song: Option<String>,
     pub lyrics_loading: bool,
     pub lyric_active: Option<usize>,
@@ -5089,7 +5090,7 @@ impl Listen {
             Message::Learn(m) => return self.on_learn(m),
             Message::Sidebar(m) => return self.on_sidebar(m),
             Message::LyricsLoaded(id, lyrics) => {
-                if self.lyrics_song.as_ref() != Some(&id) {
+                if self.lyrics_song_now().is_none_or(|song| song.id != id) {
                     return Task::none();
                 }
                 let found = lyrics.into_iter().collect();
