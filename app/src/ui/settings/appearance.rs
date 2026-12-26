@@ -41,7 +41,9 @@ pub fn theme_options(state: &Listen) -> Vec<ThemeOption> {
 pub fn theme_pick<'a>(state: &Listen, current: &str, on: fn(String) -> Setting) -> Element<'a, Message> {
     let options = theme_options(state);
     let selected = options.iter().find(|o| o.id == current).cloned();
-    pick_list(options, selected, move |o| Message::Setting(on(o.id))).into()
+    // As wide as the system fonts' list: without a width the longest name sets it, and a file in the themes
+    // folder can have any name.
+    pick_list(options, selected, move |o| Message::Setting(on(o.id))).width(260).into()
 }
 
 fn small_button<'a>(state: &Listen, title: &'a str, msg: Option<Message>) -> Element<'a, Message> {

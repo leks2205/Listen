@@ -69,6 +69,27 @@ fn no_text_of_the_settings_is_cut_in_a_narrow_window() {
             }
         }
     }
+
+    // A theme with a long name leaves the text beside the picker its room, too.
+    set_language("de");
+    let mut s = page(iced::Size::new(1200.0, 900.0), SettingsTab::General);
+    s.config.settings.appearance.follow_system_theme = false;
+    set_language("de");
+    let name = "A theme with a very long name that somebody gave to a file in the themes folder once";
+    let file = serde_json::json!({ "name": name, "colors": { "bogus": "#fff", "surface": "nope" } });
+    let files = std::collections::BTreeMap::from([("long".to_string(), file)]);
+    let (themes, _) = listen_core::theme::custom::resolve_all(&files);
+    let before = texts(&s);
+    s.appearance.loaded = Arc::new(listen_core::theme::custom::Loaded { themes, ..Default::default() });
+    s.config.settings.appearance.theme = "long".into();
+    let after = texts(&s);
+    for (text, now) in &after {
+        if let Some((_, b)) = before.iter().find(|(t, _)| t == text && t.chars().count() > 60)
+            && now.height > b.height + 1.0
+        {
+            cut.push(format!("long theme name: {text:?} went from {} to {} px high", b.height, now.height));
+        }
+    }
     set_language("en");
     assert!(cut.is_empty(), "{cut:#?}");
 }
