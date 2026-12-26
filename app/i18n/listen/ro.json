@@ -1971,6 +1971,7 @@
 "This server cannot create playlists.": "Acest server nu poate crea liste de redare.",
 "This server cannot reorder playlists.": "Acest server nu poate reordona listele de redare.",
 "This server does not support downloads (or is not connected).": "Acest server nu acceptă descărcări (sau nu este conectat).",
+"This server speaks http, not https. Write http:// in front of its address.": "Acest server folosește http, nu https. Scrie http:// în fața adresei.",
 "This server has no internet radio stations yet. Create one to get started.": "Acest server nu are încă stații de radio pe internet. Creează una pentru a începe.",
 "This source has no similar songs.": "Această sursă nu are melodii similare.",
 "Threshold": "Prag",

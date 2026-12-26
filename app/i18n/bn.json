@@ -1951,6 +1951,7 @@
 "This server cannot create playlists.": "এই সার্ভার প্লেলিস্ট তৈরি করতে পারে না।",
 "This server cannot reorder playlists.": "এই সার্ভার প্লেলিস্টের ক্রম বদলাতে পারে না।",
 "This server does not support downloads (or is not connected).": "এই সার্ভার ডাউনলোড সমর্থন করে না (অথবা সংযুক্ত নেই)।",
+"This server speaks http, not https. Write http:// in front of its address.": "এই সার্ভার http ব্যবহার করে, https নয়। এর ঠিকানার আগে http:// লিখুন।",
 "This server has no internet radio stations yet. Create one to get started.": "এই সার্ভারে এখনও কোনো ইন্টারনেট রেডিও স্টেশন নেই। শুরু করতে একটি তৈরি করুন।",
 "This source has no similar songs.": "এই সোর্সে কোনো অনুরূপ গান নেই।",
 "Threshold": "থ্রেশহোল্ড",

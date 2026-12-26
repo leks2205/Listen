@@ -2036,6 +2036,7 @@
 "This server cannot create playlists.": "لا يستطيع هذا الخادم إنشاء قوائم التشغيل.",
 "This server cannot reorder playlists.": "لا يستطيع هذا الخادم إعادة ترتيب قوائم التشغيل.",
 "This server does not support downloads (or is not connected).": "لا يدعم هذا الخادم التنزيلات (أو غير متصل).",
+"This server speaks http, not https. Write http:// in front of its address.": "يستخدم هذا الخادم http وليس https. اكتب http:// قبل عنوانه.",
 "This server has no internet radio stations yet. Create one to get started.": "ليس لدى هذا الخادم محطات راديو إنترنت بعد. أنشئ واحدة للبدء.",
 "This source has no similar songs.": "لا توجد أغانٍ مشابهة في هذا المصدر.",
 "Threshold": "العتبة",

@@ -10,6 +10,8 @@ The page has four tabs: **Navidrome**, **Jellyfin**, **YouTube Music** and **Loc
 
 Passwords are stored in your system keyring (Secret Service on Linux, Credential Manager on Windows). If there is no keyring, they go in a credentials file in Listen's config folder that only your user can read. You can choose with **Settings → General → Servers → Password storage**: **System keyring** or **File only**.
 
+A server address without `http://` or `https://` means https. For a server that only speaks http, write `http://` in front.
+
 ## Navidrome and OpenSubsonic
 
 Any server that speaks the OpenSubsonic (Subsonic) API works: Navidrome, Gonic, Airsonic and similar.

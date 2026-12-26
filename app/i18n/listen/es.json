@@ -1417,6 +1417,7 @@
 "This server cannot create playlists.": "Este servidor no puede crear listas de reproducción.",
 "This server cannot reorder playlists.": "Este servidor no puede reordenar listas de reproducción.",
 "This server does not support downloads (or is not connected).": "Este servidor no admite descargas (o no está conectado).",
+"This server speaks http, not https. Write http:// in front of its address.": "Este servidor usa http, no https. Escribe http:// delante de su dirección.",
 "This server has no internet radio stations yet. Create one to get started.": "Este servidor aún no tiene emisoras de radio por internet. Crea una para empezar.",
 "This source has no similar songs.": "Esta fuente no tiene canciones similares.",
 "Timbre and mood features for song ordering.": "Características de timbre y ambiente para ordenar las canciones.",

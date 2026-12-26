@@ -1851,7 +1851,7 @@ impl Listen {
                         ignore_ssl: options.ignore_ssl,
                     },
                 )
-                .map_err(err)?;
+                .map_err(servers::sign_in_error)?;
                 Arc::new(s)
             }
             SourceKind::YouTubeMusic => {
@@ -1879,7 +1879,7 @@ impl Listen {
                     servers::jf_options(options),
                 )
                 .await
-                .map_err(err)?,
+                .map_err(servers::sign_in_error)?,
             ),
         };
         // A ping that never returns must not hold the whole connect: right after a boot the
@@ -1892,7 +1892,7 @@ impl Listen {
             listen_source::SourceError::Auth(m) if server.kind != SourceKind::YouTubeMusic => {
                 crate::i18n::trf("Wrong username or password. ({})", &[&m])
             }
-            other => other.to_string(),
+            other => servers::sign_in_error(other),
         })?;
         Ok(SourceHandle(source))
     }

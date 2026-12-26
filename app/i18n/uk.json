@@ -1970,6 +1970,7 @@
 "This server cannot create playlists.": "Цей сервер не може створювати плейлисти.",
 "This server cannot reorder playlists.": "Цей сервер не може змінювати порядок плейлистів.",
 "This server does not support downloads (or is not connected).": "Цей сервер не підтримує завантаження (або не підключено).",
+"This server speaks http, not https. Write http:// in front of its address.": "Цей сервер використовує http, а не https. Напишіть http:// перед його адресою.",
 "This server has no internet radio stations yet. Create one to get started.": "На цьому сервері поки немає інтернет-радіостанцій. Створіть першу.",
 "This source has no similar songs.": "У цього джерела немає схожих пісень.",
 "Threshold": "Поріг",

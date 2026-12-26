@@ -1944,6 +1944,7 @@
 "This server cannot create playlists.": "Ce serveur ne peut pas créer de listes de lecture.",
 "This server cannot reorder playlists.": "Ce serveur ne peut pas réorganiser les listes de lecture.",
 "This server does not support downloads (or is not connected).": "Ce serveur ne prend pas en charge les téléchargements (ou n'est pas connecté).",
+"This server speaks http, not https. Write http:// in front of its address.": "Ce serveur utilise http, pas https. Écrivez http:// devant son adresse.",
 "This server has no internet radio stations yet. Create one to get started.": "Ce serveur n'a pas encore de stations de radio Internet. Créez-en une pour commencer.",
 "This source has no similar songs.": "Cette source n'a pas de titres similaires.",
 "Threshold": "Seuil",

@@ -1643,6 +1643,7 @@
 "This server cannot create playlists.": "Este servidor não consegue criar playlists.",
 "This server cannot reorder playlists.": "Este servidor não consegue reordenar playlists.",
 "This server does not support downloads (or is not connected).": "Este servidor não suporta transferências (ou não está ligado).",
+"This server speaks http, not https. Write http:// in front of its address.": "Este servidor usa http, não https. Escreva http:// antes do endereço.",
 "This server has no internet radio stations yet. Create one to get started.": "Este servidor ainda não tem estações de rádio na internet. Crie uma para começar.",
 "This source has no similar songs.": "Esta fonte não tem músicas semelhantes.",
 "Threshold": "Limiar",

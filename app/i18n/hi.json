@@ -1951,6 +1951,7 @@
 "This server cannot create playlists.": "यह सर्वर प्लेलिस्ट नहीं बना सकता।",
 "This server cannot reorder playlists.": "यह सर्वर प्लेलिस्ट का क्रम नहीं बदल सकता।",
 "This server does not support downloads (or is not connected).": "यह सर्वर डाउनलोड का समर्थन नहीं करता (या कनेक्ट नहीं है)।",
+"This server speaks http, not https. Write http:// in front of its address.": "यह सर्वर http इस्तेमाल करता है, https नहीं। इसके पते के आगे http:// लिखें।",
 "This server has no internet radio stations yet. Create one to get started.": "इस सर्वर पर अभी कोई इंटरनेट रेडियो स्टेशन नहीं है। शुरू करने के लिए एक बनाएँ।",
 "This source has no similar songs.": "इस स्रोत में कोई मिलता-जुलता गाना नहीं है।",
 "Threshold": "थ्रेशहोल्ड",

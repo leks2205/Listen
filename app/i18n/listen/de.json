@@ -1628,6 +1628,7 @@
 "This server cannot create playlists.": "Dieser Server kann keine Wiedergabelisten erstellen.",
 "This server cannot reorder playlists.": "Dieser Server kann Wiedergabelisten nicht neu anordnen.",
 "This server does not support downloads (or is not connected).": "Dieser Server unterstützt keine Downloads (oder ist nicht verbunden).",
+"This server speaks http, not https. Write http:// in front of its address.": "Dieser Server spricht http, nicht https. Schreibe http:// vor seine Adresse.",
 "This server has no internet radio stations yet. Create one to get started.": "Dieser Server hat noch keine Internetradiosender. Erstelle einen, um loszulegen.",
 "This source has no similar songs.": "Diese Quelle hat keine ähnlichen Titel.",
 "Timbre and mood features for song ordering.": "Klang- und Stimmungsmerkmale für die Titelreihenfolge.",

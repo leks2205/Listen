@@ -1650,6 +1650,7 @@
 "This server cannot create playlists.": "이 서버는 플레이리스트를 만들 수 없습니다.",
 "This server cannot reorder playlists.": "이 서버는 플레이리스트 순서를 바꿀 수 없습니다.",
 "This server does not support downloads (or is not connected).": "이 서버는 다운로드를 지원하지 않거나 연결되어 있지 않습니다.",
+"This server speaks http, not https. Write http:// in front of its address.": "이 서버는 https가 아니라 http를 사용합니다. 주소 앞에 http://를 입력하세요.",
 "This server has no internet radio stations yet. Create one to get started.": "이 서버에는 아직 인터넷 라디오 스테이션이 없습니다. 하나 만들어 보세요.",
 "This source has no similar songs.": "이 소스에는 비슷한 곡이 없습니다.",
 "Threshold": "임계값",

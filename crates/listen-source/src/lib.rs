@@ -98,6 +98,10 @@ pub enum SourceError {
     Other(String),
 }
 
+/// Why an https address of a server that only speaks http does not work ([`error_text`]). Nothing goes on with
+/// http by itself: the password would be readable on its way.
+pub const SPEAKS_HTTP: &str = "the server speaks http, not https";
+
 /// The text of a failed request for [`SourceError::Network`]: what failed, and why ("error sending request:
 /// Connection refused"). HTTP clients say the reason only in the innermost cause. Never an address: the
 /// caller removes it from `e` itself (reqwest's `without_url`), a cause that names one is left out.
@@ -109,6 +113,10 @@ pub fn error_text(e: &dyn std::error::Error) -> String {
         Some(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => "Connection refused".to_string(),
         _ => cause.to_string(),
     };
+    // How rustls says that the answer to its greeting is plain text.
+    if cause.contains("InvalidContentType") {
+        return format!("{text}: {SPEAKS_HTTP}");
+    }
     // A certificate for another address is told with both addresses.
     let cause = cause.split(" for name ").next().unwrap_or_default();
     let cause = cause.split(" (os error ").next().unwrap_or_default();
@@ -1634,6 +1642,10 @@ mod tests {
         assert_eq!(
             text(io(InvalidData, other_name)),
             "error sending request: invalid peer certificate: certificate not valid"
+        );
+        assert_eq!(
+            text(io(InvalidData, "received corrupt message of type InvalidContentType")),
+            format!("error sending request: {SPEAKS_HTTP}")
         );
         // A cause with an address, one that says the same again, and none.
         assert_eq!(text("no route to http://music.example.com/x?p=1".into()), "error sending request");

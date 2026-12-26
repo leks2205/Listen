@@ -158,6 +158,17 @@ pub fn normalize_url(url: &str) -> String {
     if url.is_empty() || url.contains("://") { url.to_string() } else { format!("https://{url}") }
 }
 
+/// Why the sign-in to a server at an address the user typed failed. One without a scheme means https
+/// ([`normalize_url`]), which a server at home often does not speak.
+pub fn sign_in_error(e: listen_source::SourceError) -> String {
+    let text = e.to_string();
+    if text.contains(listen_source::SPEAKS_HTTP) {
+        return crate::i18n::tr("This server speaks http, not https. Write http:// in front of its address.")
+            .into();
+    }
+    text
+}
+
 /// Host part of a URL, the default name of a new server.
 pub fn host_of(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url).to_string()
@@ -556,7 +567,7 @@ impl Listen {
         let options = jf_options(qc.options);
         self.servers.quick_connect = Some(qc);
         Task::perform(
-            async move { quick_connect::initiate(&url, &device, options).await.map_err(err) },
+            async move { quick_connect::initiate(&url, &device, options).await.map_err(sign_in_error) },
             |r| Message::Servers(ServersMsg::QuickConnectStarted(r)),
         )
     }
@@ -736,6 +747,27 @@ mod tests {
         assert_eq!(normalize_url("http://10.0.0.2:4533/"), "http://10.0.0.2:4533");
         assert_eq!(normalize_url(""), "");
         assert_eq!(host_of("https://music.example.com/nd"), "music.example.com");
+    }
+
+    /// An address without a scheme means https; a server that only speaks http is told apart.
+    #[tokio::test]
+    async fn a_server_that_speaks_http_is_named_as_such() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+        for kind in [SourceKind::Subsonic, SourceKind::Jellyfin] {
+            let server = ServerConfig { kind, url: normalize_url(&address), ..server("s") };
+            let failed = Listen::connect_source(server, "pw".into(), Default::default(), false).await;
+            let said = failed.err().expect("no https here");
+            let text = "This server speaks http, not https. Write http:// in front of its address.";
+            assert_eq!(said, crate::i18n::tr(text));
+        }
     }
 
     #[test]

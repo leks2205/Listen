@@ -2030,6 +2030,7 @@
 "This server cannot create playlists.": "یہ سرور پلے لسٹس نہیں بنا سکتا۔",
 "This server cannot reorder playlists.": "یہ سرور پلے لسٹس کی ترتیب نہیں بدل سکتا۔",
 "This server does not support downloads (or is not connected).": "یہ سرور ڈاؤن لوڈز کی حمایت نہیں کرتا (یا منسلک نہیں ہے)۔",
+"This server speaks http, not https. Write http:// in front of its address.": "یہ سرور http استعمال کرتا ہے، https نہیں۔ اس کے پتے سے پہلے http:// لکھیں۔",
 "This server has no internet radio stations yet. Create one to get started.": "اس سرور پر ابھی تک کوئی انٹرنیٹ ریڈیو اسٹیشن نہیں۔ شروع کرنے کے لیے ایک بنائیں۔",
 "This source has no similar songs.": "اس ماخذ میں کوئی ملتا جلتا گانا نہیں۔",
 "Threshold": "حد",

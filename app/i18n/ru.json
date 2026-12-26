@@ -1969,6 +1969,7 @@
 "This server cannot create playlists.": "Этот сервер не может создавать плейлисты.",
 "This server cannot reorder playlists.": "Этот сервер не может менять порядок плейлистов.",
 "This server does not support downloads (or is not connected).": "Этот сервер не поддерживает загрузки (или не подключён).",
+"This server speaks http, not https. Write http:// in front of its address.": "Этот сервер использует http, а не https. Напишите http:// перед его адресом.",
 "This server has no internet radio stations yet. Create one to get started.": "На этом сервере пока нет интернет-радиостанций. Создайте первую.",
 "This source has no similar songs.": "У этого источника нет похожих песен.",
 "Threshold": "Порог",

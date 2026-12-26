@@ -1464,6 +1464,7 @@
 "This server cannot create playlists.": "此服务器无法创建播放列表。",
 "This server cannot reorder playlists.": "此服务器无法重新排序播放列表。",
 "This server does not support downloads (or is not connected).": "此服务器不支持下载（或未连接）。",
+"This server speaks http, not https. Write http:// in front of its address.": "此服务器使用 http，而不是 https。请在其地址前加上 http://。",
 "This server has no internet radio stations yet. Create one to get started.": "此服务器还没有网络电台。创建一个即可开始使用。",
 "This source has no similar songs.": "此来源没有相似歌曲。",
 "Threshold": "阈值",
