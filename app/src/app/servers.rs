@@ -348,6 +348,9 @@ impl Listen {
                 let new_root = server.url.clone();
                 let options =
                     self.servers.edit.as_ref().map_or_else(|| self.config.options_of(&id), |f| f.options);
+                // What was tried under a session of its own signs in as this server now.
+                let sign_in = (self.signs_in_anew(&server, secret.as_ref()))
+                    .then(|| (server.clone(), secret.clone().or_else(|| self.secret_of(&server))));
                 apply_edit(
                     &mut self.config,
                     self.secrets.as_ref().filter(|_| !self.ephemeral),
@@ -373,6 +376,14 @@ impl Listen {
                     None => "Server saved.".into(),
                 });
                 self.library_cache.remove(&id);
+                if let Some((server, Some(secret))) = sign_in {
+                    if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
+                        return self.connect_behind(server, secret, false);
+                    }
+                    self.config.active_server = Some(id.clone());
+                    self.connect_begins(&id);
+                    return self.connect_task(id, Self::connect_source(server, secret, options, false));
+                }
                 return self.update(Message::Connected(id, Ok(handle)));
             }
             M::EditSaved(Err(e)) => {
@@ -596,6 +607,14 @@ impl Listen {
         self.edit_connect(server, secret, new_secret, form.options)
     }
 
+    /// Whether the edited `server` needs another session. Jellyfin has one per device (the server's id here) and
+    /// user, a new one ends the one that plays: it is tried as another device, for the dialog may be cancelled.
+    fn signs_in_anew(&self, server: &ServerConfig, new_secret: Option<&String>) -> bool {
+        let same =
+            |s: &ServerConfig| s.id == server.id && s.url == server.url && s.username == server.username;
+        server.kind == SourceKind::Jellyfin && (new_secret.is_some() || !self.config.servers.iter().any(same))
+    }
+
     /// Connects the edited server; it is saved (with `new_secret`, if there is one) when that works.
     fn edit_connect(
         &mut self,
@@ -608,9 +627,13 @@ impl Listen {
             f.busy = true;
             f.error = None;
         });
+        let mut tried = server.clone();
+        if self.signs_in_anew(&server, new_secret.as_ref()) {
+            tried.id = ServerId(format!("{}-check", server.id.0));
+        }
         Task::perform(
             async move {
-                let handle = Self::connect_source(server.clone(), secret, options, false).await?;
+                let handle = Self::connect_source(tried, secret, options, false).await?;
                 Ok((server, new_secret, handle))
             },
             |r| Message::Servers(ServersMsg::EditSaved(r)),
@@ -893,5 +916,82 @@ mod tests {
         assert!(title.contains("Home"));
         let (title, msg) = failure_text(&Failure::Unreachable { id, reason: "timed out".into() }, "Home");
         assert!(title.contains("Home") && msg == "timed out");
+    }
+
+    /// A Jellyfin server that ends a device's session when that device signs in again. Tells how often.
+    fn jellyfin() -> (String, std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let sessions = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let state = sessions.clone();
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let (mut request, mut buf) = (String::new(), [0u8; 4096]);
+                while !request.contains("\r\n\r\n")
+                    || (request.starts_with("POST") && !request.ends_with('}'))
+                {
+                    match socket.read(&mut buf) {
+                        Ok(n) if n > 0 => request.push_str(&String::from_utf8_lossy(&buf[..n])),
+                        _ => break,
+                    }
+                }
+                let after = |mark: &str| {
+                    let rest = request.split(mark).nth(1).unwrap_or_default();
+                    rest.split('"').next().unwrap_or_default().to_string()
+                };
+                let device = after("DeviceId=\"");
+                let mut sessions = state.lock().unwrap();
+                let (status, body) = if request.starts_with("POST /Users/AuthenticateByName") {
+                    let n = sessions.entry(device.clone()).or_insert(0);
+                    *n += 1;
+                    (200, format!(r#"{{"AccessToken":"{device}.{n}","User":{{"Id":"u"}}}}"#))
+                } else if sessions.get(&device).is_some_and(|n| after("Token=\"") == format!("{device}.{n}"))
+                {
+                    (200, r#"{"Id":"u","Items":[]}"#.to_string())
+                } else {
+                    (401, String::new())
+                };
+                let head = "Content-Type: application/json\r\nConnection: close";
+                let answer =
+                    format!("HTTP/1.1 {status} X\r\n{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(answer.as_bytes());
+            }
+        });
+        (url, sessions)
+    }
+
+    /// A new password that is tried and then cancelled leaves the music playing.
+    #[test]
+    fn a_cancelled_edit_keeps_the_jellyfin_session() {
+        use crate::app::test_server::run;
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..Default::default() });
+        let (url, sessions) = jellyfin();
+        let server = entry("jf", SourceKind::Jellyfin, &url, "me");
+        s.config.servers = vec![server.clone()];
+        s.config.active_server = Some(server.id.clone());
+        let connect = Listen::connect_source(server.clone(), "old".into(), Default::default(), false);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let old = rt.block_on(connect).unwrap();
+        let _ = s.update(Message::Connected(server.id.clone(), Ok(old.clone())));
+
+        let mut edit = |cancel: bool| {
+            let _ = s.update(Message::Servers(ServersMsg::Edit(server.id.clone())));
+            let _ = s.update(Message::Servers(ServersMsg::EditPassword("new".into())));
+            let task = s.update(Message::Servers(ServersMsg::EditSave));
+            if cancel {
+                let _ = s.update(Message::Overlay(crate::app::overlay::OverlayMsg::CloseModal));
+            }
+            run(&mut s, task);
+            s.sources[&server.id].clone()
+        };
+        edit(true);
+        assert_eq!(sessions.lock().unwrap().values().sum::<u32>(), 2, "it was tried");
+        rt.block_on(old.0.ping()).expect("still signed in");
+        // Saved, it is this server's session.
+        let new = edit(false);
+        rt.block_on(new.ping()).expect("signed in");
+        assert_eq!(sessions.lock().unwrap()["listen-jf"], 2);
+        assert!(rt.block_on(old.0.ping()).is_err(), "the new one took its place");
     }
 }
