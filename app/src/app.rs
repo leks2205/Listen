@@ -725,6 +725,10 @@ pub struct Listen {
     autodj_busy: bool,
     /// When `autodj_busy` was set, to notice a fetch that never comes back.
     autodj_since: Option<std::time::Instant>,
+    /// The last fill failed: when it may be asked for again.
+    autodj_again: Option<std::time::Instant>,
+    /// How many fills failed in a row.
+    autodj_fails: u32,
     /// The running Auto-DJ fetch was started as the AI DJ's fallback.
     autodj_for_ai: bool,
     /// Stale guard of `AutoDjFilled`: bumped by every fetch and by the timeout, so an answer that comes
@@ -1372,6 +1376,8 @@ impl Listen {
             visualizer_error: None,
             autodj_busy: false,
             autodj_since: None,
+            autodj_again: None,
+            autodj_fails: 0,
             autodj_for_ai: false,
             autodj_gen: 0,
             modifiers: iced::keyboard::Modifiers::default(),
@@ -2574,6 +2580,7 @@ impl Listen {
         }
         self.analysis_want();
         self.playlist_source_sync();
+        self.autodj_again = None; // a new song asks right away
         let refill = if self.ai_dj_on() { self.dj_track_changed() } else { self.maybe_autodj() };
         // Both songs may be analysed already (no `Analysed` will come): plan now.
         let mix = self.mix_consider();
@@ -2638,7 +2645,8 @@ impl Listen {
     /// playlist that is ending, the way its "Recommended" strip is), not only by the current song.
     fn fetch_autodj_with(&mut self, context: bool) -> Task<Message> {
         let s = &self.config.settings.auto_dj;
-        if self.demo || self.autodj_busy {
+        let resting = self.autodj_again.is_some_and(|at| at > std::time::Instant::now());
+        if self.demo || self.autodj_busy || resting {
             return Task::none();
         }
         // The queue up to the current song, newest last (the source seeds with its last, first and
@@ -2712,6 +2720,9 @@ impl Listen {
         }
         self.autodj_busy = false;
         self.autodj_since = None;
+        if result.is_ok() {
+            self.autodj_fails = 0;
+        }
         match result {
             // Started before the AI DJ went on: its picks are not wanted.
             Ok(_) if self.ai_dj_on() && !self.autodj_for_ai => {
@@ -2820,7 +2831,14 @@ impl Listen {
                 }
                 return self.autodj_queue(picked, focus);
             }
-            Err(e) => tracing::warn!("Auto-DJ: {e}"),
+            Err(e) => {
+                // Often a server that is away for a moment. It gets a break before it is asked again.
+                self.autodj_fails += 1;
+                let wait = 20 * self.autodj_fails.min(3);
+                self.autodj_again = Some(std::time::Instant::now() + Duration::from_secs(wait.into()));
+                tracing::warn!("Auto-DJ: {e}; asking again in {wait} s");
+                return Task::none();
+            }
         }
 
         Task::none()
@@ -2858,6 +2876,7 @@ impl Listen {
         {
             tracing::warn!("Auto-DJ: a fill did not come back in time; asking again");
             self.autodj_outdated();
+            self.autodj_again = Some(std::time::Instant::now());
         }
     }
 
@@ -2865,6 +2884,7 @@ impl Listen {
     fn autodj_outdated(&mut self) {
         self.autodj_busy = false;
         self.autodj_since = None;
+        self.autodj_again = None;
         self.autodj_gen += 1;
     }
 
@@ -3004,6 +3024,7 @@ impl Listen {
             || self.config.settings.auto_dj.enabled
             || (self.playback.idle && self.playback.cut_short)
             || self.waiting.is_some()
+            || self.autodj_again.is_some()
     }
 
     fn start_current_track(&mut self) -> Task<Message> {
@@ -5227,7 +5248,14 @@ impl Listen {
             Message::DjCheck => {
                 self.autodj_timeout();
                 let keep = self.keep_going();
-                let dj = self.dj_watch();
+                let mut dj = self.dj_watch();
+                // The songs that did not come. While paused the queue does not run out.
+                if self.playback.playing
+                    && !self.ai_dj_on()
+                    && self.autodj_again.take_if(|at| *at <= std::time::Instant::now()).is_some()
+                {
+                    dj = self.maybe_autodj();
+                }
                 return match keep {
                     Some(play) => Task::batch([play, dj]),
                     None => dj,
@@ -5850,6 +5878,60 @@ mod autodj_generation_tests {
         let _ = s.update(Message::AutoDjFilled(stale, Ok(fill)));
         assert_eq!(s.queue.len(), before, "the stale fill queues nothing");
         assert!(s.autodj_busy, "and does not clear the running fetch's flag");
+    }
+
+    /// The last song of the queue plays and its fill did not come.
+    fn without_a_fill(auto_dj: bool) -> Listen {
+        let (mut s, _) = test_server::connected(&[]);
+        s.config.settings.auto_dj.enabled = auto_dj;
+        s.queue.set(vec![test_server::song("last")], 0);
+        s.playback.playing = true;
+        let _ = s.on_track_changed();
+        assert!(s.autodj_busy, "asked at the start of the song");
+        let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Err("503".into())));
+        assert!(!s.autodj_busy);
+        s
+    }
+
+    #[test]
+    fn a_fill_that_failed_is_asked_for_again() {
+        // The Auto-DJ, and the similar songs after an album (every play mode).
+        for auto_dj in [true, false] {
+            let mut s = without_a_fill(auto_dj);
+            assert!(s.watches_playback());
+            let _ = s.update(Message::DjCheck);
+            assert!(!s.autodj_busy, "not at once: the server gets a break");
+            // The breaks: longer each time, a minute at most.
+            for secs in [20, 40, 60, 60] {
+                let left = s.autodj_again.unwrap().saturating_duration_since(std::time::Instant::now());
+                assert_eq!(left.as_secs_f32().round() as u64, secs);
+                s.autodj_again = Some(std::time::Instant::now());
+                s.playback.playing = false;
+                let _ = s.update(Message::DjCheck);
+                assert!(!s.autodj_busy, "paused: nothing runs out");
+                s.playback.playing = true;
+                let _ = s.update(Message::DjCheck);
+                assert!(s.autodj_busy, "Auto-DJ {auto_dj}: asked again");
+                let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Err("503".into())));
+            }
+            // The next song asks right away, and an answer ends it.
+            let _ = s.on_track_changed();
+            assert!(s.autodj_busy);
+            let songs = vec![test_server::song("more")];
+            let fill = AutoDjFill { songs, similar: Default::default(), seed: "last".into() };
+            let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Ok(fill)));
+            assert_eq!((s.queue.upcoming(), s.autodj_again, s.autodj_fails), (1, None, 0));
+        }
+    }
+
+    #[test]
+    fn a_fill_that_never_came_back_is_asked_for_again() {
+        let mut s = without_a_fill(true);
+        let _ = s.on_track_changed();
+        s.autodj_since = std::time::Instant::now().checked_sub(Duration::from_secs(121));
+        let generation = s.autodj_generation();
+        let _ = s.update(Message::DjCheck);
+        assert!(s.autodj_busy && s.autodj_generation() > generation + 1, "given up and asked again");
     }
 
     #[test]
