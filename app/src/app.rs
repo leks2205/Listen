@@ -3031,6 +3031,7 @@ impl Listen {
     fn stop_at_failed(&mut self) -> Task<Message> {
         self.stop_first = false;
         self.playback.position = Duration::ZERO;
+        self.playback.duration = None;
         self.playback.halt();
         self.stop_player()
     }
@@ -3156,6 +3157,10 @@ impl Listen {
         }
         // A DLNA renderer plays: mpv is parked, its late events mean nothing.
         if self.dlna_casting() {
+            return Task::none();
+        }
+        // The entry behind a song that failed or was replaced, not the song shown.
+        if matches!(event, PlayerEvent::Duration(_)) && (self.is_loading() || self.restored.is_some()) {
             return Task::none();
         }
         self.apply_player_event(event)

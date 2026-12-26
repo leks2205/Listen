@@ -1795,6 +1795,25 @@ mod tests {
     }
 
     #[test]
+    fn a_song_that_does_not_play_does_not_get_the_length_of_the_next() {
+        let mut s = live_on_long_songs(6);
+        for _ in 0..3 {
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(55)));
+            fail_ladder(&mut s);
+            // mpv has moved on to the entry behind it.
+            stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(55)));
+            assert_eq!(s.duration(), Duration::from_secs(300));
+        }
+        assert!(!s.playback.playing);
+        // The next start gets its own length.
+        press_play(&mut s);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(301)));
+        assert_eq!(s.duration(), Duration::from_secs(301));
+    }
+
+    #[test]
     fn the_heart_and_the_stars_leave_the_song_under_a_station_alone() {
         use crate::app::fullscreen_state::FullscreenMsg;
         use crate::app::hotkeys::{FavoriteMode, HotkeysMsg, SongRef};
