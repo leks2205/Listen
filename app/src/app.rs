@@ -610,6 +610,8 @@ pub struct Listen {
     /// Retries so far for a queue entry that failed to play: (uid, attempts,
     /// position to resume at).
     retried: Option<(u64, u8, Duration)>,
+    /// The start (`play_token`) with which a song whose stream ended early goes on.
+    broken_off: Option<u64>,
     /// The first of the songs skipped in a row because they failed to play (cleared once a song
     /// plays): with repeat on, a queue where nothing plays would otherwise be retried lap after lap.
     failed_from: Option<u64>,
@@ -1285,6 +1287,7 @@ impl Listen {
             live_token: Arc::default(),
             substitutes,
             retried: None,
+            broken_off: None,
             failed_from: None,
             failures: 0,
             failure_toast: None,
@@ -3171,9 +3174,7 @@ impl Listen {
             | PlayerEvent::Ended
                 if self.is_loading() => {}
             PlayerEvent::Advanced | PlayerEvent::Ended if self.broke_off() => {
-                // Not the last report: that may be the next song's.
-                self.playback.position = self.playback.finished.take().unwrap_or_default().0;
-                return self.playback_failed("the stream ended early".into());
+                return self.go_on_after_break();
             }
             PlayerEvent::Position(_) if self.opening => {}
             PlayerEvent::Position(pos) => {
@@ -3305,6 +3306,14 @@ impl Listen {
             PlayerEvent::Error(e) => {
                 if let Some(task) = self.dj_clip_failed() {
                     return task;
+                }
+                if self.over_after_break(&e) {
+                    self.stop_first = true;
+                    return if self.queue.peek_next().is_some() {
+                        self.start_following()
+                    } else {
+                        self.apply_player_event(PlayerEvent::Ended)
+                    };
                 }
                 return self.playback_failed(format!("mpv: {e}"));
             }

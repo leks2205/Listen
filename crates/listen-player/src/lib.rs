@@ -34,6 +34,9 @@ impl Track {
     }
 }
 
+/// mpv's words in [`PlayerEvent::Error`] for a file that opened but has no sound (left) where it started.
+pub const NOTHING_TO_PLAY: &str = "no audio or video data played";
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlayerEvent {
     Position(Duration),

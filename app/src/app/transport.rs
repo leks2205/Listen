@@ -197,6 +197,35 @@ impl Listen {
         !again || at < Duration::from_secs(10)
     }
 
+    /// The current song's stream ended early: goes on where it was.
+    pub(super) fn go_on_after_break(&mut self) -> Task<Message> {
+        // Not the last report: that may be the next song's.
+        self.playback.position = self.playback.finished.take().unwrap_or_default().0;
+        let uid = self.queue.current().map(|i| i.uid);
+        let task = self.playback_failed("the stream ended early".into());
+        self.broken_off = (self.queue.current().map(|i| i.uid) == uid).then_some(self.play_token);
+        task
+    }
+
+    /// The song that ended early was started again, and there is nothing left of it to play: it is over
+    /// (a file shorter than its tags say, left behind by a seek).
+    pub(super) fn over_after_break(&self, error: &str) -> bool {
+        self.broken_off == Some(self.play_token)
+            && self.fader.pos_at.is_none()
+            && error == listen_player::NOTHING_TO_PLAY
+    }
+
+    /// The current song is over, and mpv does not move on by itself: starts the next one.
+    pub(super) fn start_following(&mut self) -> Task<Message> {
+        let finished = self.queue.current().map(|i| i.song.title.clone());
+        self.queue.advance();
+        let sleep = self.sleep_due();
+        let start = self.start_current();
+        // The next song waits, paused.
+        let pause = if sleep { self.sleep_fire(finished) } else { Task::none() };
+        Task::batch([start, pause])
+    }
+
     /// `song`, the current one, failed on every retry. If its server works, the song is what is broken: it
     /// is skipped. If the server is gone or refuses, its other songs would fail like it and the whole queue would run
     /// through in moments ([`Self::server_away`]).
@@ -1723,6 +1752,46 @@ mod tests {
             stream_event(&mut s, PlayerEvent::Finished { at: end, length: None });
             stream_event(&mut s, PlayerEvent::Advanced);
         }
+    }
+
+    #[test]
+    fn a_seek_behind_the_real_end_of_a_song_ends_it() {
+        for (count, repeat) in [(2, Repeat::Off), (1, Repeat::Off), (2, Repeat::All)] {
+            let mut s = live_on_long_songs(count);
+            s.queue.repeat = repeat;
+            let last = s.queue.iter().last().map(|i| i.song.title.clone()).unwrap();
+            heard_until(&mut s, 200);
+            // Nothing is there to go on with.
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Error(listen_player::NOTHING_TO_PLAY.into()));
+            assert_eq!((title(&s), s.playback.position), (last, Duration::ZERO), "{count} songs");
+            assert_eq!((s.playback.playing, s.playback.idle), (count == 2, count == 1));
+            assert_eq!((s.failures, messages(&s).len()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_connection_that_breaks_for_good_is_not_the_songs_end() {
+        let mut s = live_on_long_songs(2);
+        let first = title(&s);
+        heard_until(&mut s, 100);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Error("loading failed".into()));
+        assert_eq!((title(&s), s.resume_at), (first, Some((s.play_token, Duration::from_secs(100)))));
+    }
+
+    #[test]
+    fn the_end_of_song_sleep_timer_pauses_after_a_song_that_was_shorter_than_its_tags_say() {
+        use crate::app::sleep_timer::SleepTimer;
+        let mut s = live_on_long_songs(2);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        s.sleep_timer = Some(SleepTimer::end_of_song());
+        heard_until(&mut s, 200);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Error(listen_player::NOTHING_TO_PLAY.into()));
+        assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (next, false, true));
+        resolved(&mut s);
+        assert_eq!((s.playback.playing, s.restored), (false, Some(Duration::ZERO)));
     }
 
     #[test]
