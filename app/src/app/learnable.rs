@@ -304,15 +304,20 @@ impl Listen {
         let fetch_on = s.fetch && !self.demo;
         let http = self.http.clone();
         let sources = self.sources.clone();
+        let cleared = batch.iter().map(|s| self.lyrics_ui.is_cleared(&Self::server_song_key(s)));
+        let cleared: Vec<bool> = cleared.collect();
         let ai_dir = self.paths.as_ref().map(|p| p.cache_dir.join("lyrics-ai"));
         let lang = if crate::i18n::language() == "de" { "de" } else { "en" };
         Task::perform(
             async move {
-                let jobs = batch.into_iter().map(|song| {
+                let jobs = batch.into_iter().zip(cleared).map(|(song, cleared)| {
                     let (http, opts, ai_dir) = (http.clone(), opts.clone(), ai_dir.clone());
                     let source = sources.get(&song.server_id).cloned();
                     async move {
                         let key = Listen::server_song_key(&song);
+                        if cleared {
+                            return (key, None, HashMap::new());
+                        }
                         let server = match source {
                             Some(s) => s.lyrics(&song).await.ok().flatten().filter(|l| !l.lines.is_empty()),
                             None => None,

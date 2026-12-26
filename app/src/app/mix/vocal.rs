@@ -129,6 +129,9 @@ impl Listen {
     fn mix_lyrics_fetch(&mut self, song: Song, key: String, audio_end: f32) -> Option<Task<Message>> {
         let s = &self.config.settings.lyrics;
         let source = self.sources.get(&song.server_id).cloned();
+        if self.lyrics_ui.is_cleared(&key) {
+            return None;
+        }
         // "Fetch lyrics" covers the server's lyrics too (as in the lyrics view).
         if !s.fetch || self.demo {
             self.mix.fetch.vocal.insert(key, None);

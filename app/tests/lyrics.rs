@@ -168,6 +168,9 @@ fn no_provider_means_no_search_or_clear_buttons() {
     s.config.settings.lyrics.sources.clear();
     assert!(!has_text(&s, "SEARCH") && !has_text(&s, "CLEAR"));
     assert!(has_text(&s, "EXPORT"));
+    // What was cleared can still be brought back: the server may have it.
+    let _ = s.update(Message::Lyrics(LyricsMsg::Clear));
+    assert!(has_text(&s, "REFRESH"));
 }
 
 #[test]

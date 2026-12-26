@@ -533,7 +533,9 @@ fn controls(state: &Listen) -> Element<'_, Message> {
             "Lyrics later (+50 ms)",
             crate::ui::tip::Position::Top,
         ));
-    if sources {
+    // Cleared lyrics can be fetched again without a provider, too: the server may have them.
+    let cleared = state.lyrics_song_now().is_some_and(|s| ui.is_cleared(&Listen::server_song_key(&s)));
+    if sources || cleared {
         let (text, m) =
             if has_lyrics { ("CLEAR", LyricsMsg::Clear) } else { ("REFRESH", LyricsMsg::Refresh) };
         bottom = bottom.push(crate::ui::tip::tip_plain(

@@ -51,7 +51,7 @@ Under the lyrics are two rows of buttons:
 | **DISPLAY** | Opens the display settings. |
 | **SEARCH** | Opens the lyrics search. |
 | **−** / number / **+** | Moves the lyrics against the music in steps of 50 ms (tooltips "Lyrics earlier" and "Lyrics later"). You can also type a value. |
-| **CLEAR** / **REFRESH** | **CLEAR** removes the lyrics of this song, including a version you picked. **REFRESH** looks for them again. |
+| **CLEAR** / **REFRESH** | **CLEAR** removes the lyrics of this song, including a version you picked, and Listen no longer looks for any, also after a restart. **REFRESH** looks for them again. |
 
 ### Offset
 
