@@ -63,6 +63,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `rank::synced_first` | `crates/listen-lyrics/src/rank.rs` | ordering lyric search results (synced lyrics first) |
 | `providers::lrclib` | `crates/listen-lyrics/src/providers.rs` | parsing lrclib answers (`listen_lyrics::lrclib` uses it) |
 | `files::load_json`, `load`, `write_atomic`, `write_atomic_private`, `remove` | `crates/listen-core/src/files.rs` | every read and save of a file of Listen's own: a damaged one is set aside instead of replaced, a save is never left half-written (`_private` for secrets: 0600) |
+| `files::fit_name` | `crates/listen-core/src/files.rs` | the name of a file or folder made from a title: not too long, no Windows device name (each caller replaces the characters it does not want) |
 | `images::fetch_in_turn`, `fetch` | `app/src/images.rs` | every cover over the network: a few at a time from each server, those on the screen first, a busy server left alone for a while |
 | `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
 | `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |

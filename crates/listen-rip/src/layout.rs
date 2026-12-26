@@ -4,9 +4,6 @@
 use crate::tags::{AlbumMeta, TrackMeta};
 use std::path::{Path, PathBuf};
 
-/// Longest name part in bytes (ext4/ZFS allow 255; leave room for "(2)").
-const MAX_BYTES: usize = 180;
-
 /// A file or folder name that works on Linux, SMB and Windows, and never
 /// hides itself (no leading dot) or escapes its folder.
 pub fn sanitize(name: &str) -> String {
@@ -22,15 +19,7 @@ pub fn sanitize(name: &str) -> String {
         .collect();
     // No trailing dots/spaces (Windows), no leading dots (hidden) or spaces.
     out = out.trim_end_matches(['.', ' ']).trim_start_matches(['.', ' ']).to_string();
-    if out.len() > MAX_BYTES {
-        let mut cut = MAX_BYTES;
-        while !out.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        out.truncate(cut);
-        out = out.trim_end_matches(['.', ' ']).to_string();
-    }
-    if out.is_empty() { "_".into() } else { out }
+    if out.is_empty() { "_".into() } else { listen_core::files::fit_name(&out) }
 }
 
 /// `Album Artist/Album`, relative to the destination.
@@ -97,6 +86,11 @@ mod tests {
         let long = "가".repeat(100); // 300 bytes
         let s = sanitize(&long);
         assert!(s.len() <= 180 && s.chars().all(|c| c == '가'));
+        assert_eq!(sanitize("Aux"), "Aux_");
+        let mut m = meta(1, 1);
+        m.tracks[1].title = long;
+        let file = track_file(&m, &m.tracks[1]);
+        assert!(file.len() <= 180 && file.ends_with("가.flac"), "a song keeps its ending: {file}");
     }
 
     #[test]

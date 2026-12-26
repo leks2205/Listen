@@ -38,7 +38,10 @@ fn toast_card<'a>(t: Tokens, toast: &'a Toast, width: f32) -> Element<'a, Messag
     let title = toast.title.as_deref().unwrap_or_else(|| kind_title(toast.kind));
     text = text.push(label_w(title, metrics::font_md(), t.foreground, Weight::Semibold));
     text = text.push(
-        super::text_in(&toast.message, super::font(Weight::Normal)).size(metrics::font_sm()).color(t.muted),
+        super::text_in(&toast.message, super::font(Weight::Normal))
+            .size(metrics::font_sm())
+            .color(t.muted)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
     );
     if let Some((label, msg)) = &toast.action {
         text = text.push(

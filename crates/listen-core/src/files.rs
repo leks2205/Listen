@@ -143,6 +143,25 @@ fn write(path: &Path, bytes: &[u8], private: Private) -> std::io::Result<()> {
     result
 }
 
+/// The longest file name [`fit_name`] gives: file systems allow 255 bytes, and " (2)" or the ending of a
+/// temporary file comes on top.
+const NAME_BYTES: usize = 180;
+
+/// A name for a new file or folder without what no system takes: one that is too long is cut before its
+/// ending (`.flac`), and one that Windows keeps for a device (`NUL`, `com1.flac`) gets a `_`.
+pub fn fit_name(name: &str) -> String {
+    let ending = name.rfind('.').filter(|&at| at > 0 && name.len() - at <= 12 && !name[at..].contains(' '));
+    let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
+    let cut = stem.floor_char_boundary(NAME_BYTES - ending.len());
+    let stem = if cut < stem.len() { stem[..cut].trim_end_matches(['.', ' ']) } else { stem };
+    let device = stem.split('.').next().unwrap_or(stem);
+    let upper = device.trim_end().to_ascii_uppercase();
+    let numbered =
+        |port: &str| upper.strip_prefix(port).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    let kept = matches!(&*upper, "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT");
+    format!("{device}{}{}{ending}", if kept { "_" } else { "" }, &stem[device.len()..])
+}
+
 /// The temporary file for `path`: appended to the whole file name (never `with_extension`, which
 /// would give `x.json` and `x.toml` the same temporary file).
 fn temp_path(path: &Path) -> std::io::Result<PathBuf> {
@@ -250,6 +269,21 @@ mod tests {
         let aside = names(&dir).into_iter().find(|n| n.starts_with("queue.json.unreadable-")).unwrap();
         assert_eq!(std::fs::read(dir.join(aside)).unwrap(), b"healthy");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_fits_every_file_system() {
+        for fine in
+            ["01 - Song.flac", "Vol. 2", "숨바꼭질 (Hush)", ".hidden", "Conny.flac", "COM10", "Aux - x.flac"]
+        {
+            assert_eq!(fit_name(fine), fine);
+        }
+        let long = "가".repeat(100);
+        assert_eq!(fit_name(&format!("{long}.flac")), format!("{}.flac", "가".repeat(58)));
+        assert_eq!(fit_name(&format!("{long}. No ending")), "가".repeat(60));
+        for (device, name) in [("nul", "nul_"), ("NUL.tar.gz", "NUL_.tar.gz"), ("lpt9.flac", "lpt9_.flac")] {
+            assert_eq!(fit_name(device), name);
+        }
     }
 
     #[test]
