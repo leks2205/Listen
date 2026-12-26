@@ -191,6 +191,9 @@ impl MusicSource for Server {
     async fn set_favorite(&self, ids: &[String], favorite: bool) -> listen_source::Result<()> {
         self.told(format!("song {ids:?} {favorite}")).await
     }
+    async fn set_disliked(&self, ids: &[String], disliked: bool) -> listen_source::Result<()> {
+        self.told(format!("dislike {ids:?} {disliked}")).await
+    }
     async fn set_favorite_items(
         &self,
         kind: ItemKind,

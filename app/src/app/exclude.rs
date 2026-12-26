@@ -7,7 +7,7 @@ use super::{Listen, Message};
 use iced::Task;
 use listen_core::exclude::{Exclusions, FILE_NAME};
 use listen_core::history::now_secs;
-use listen_core::model::{Song, SourceKind};
+use listen_core::model::{ServerId, Song, SourceKind};
 use listen_core::versions::song_key;
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -29,8 +29,8 @@ pub enum ExcludeMsg {
     Restore(String),
     /// Settings → Hidden songs: show this song key again in the playlist.
     Unhide(String, String),
-    /// The YouTube Music dislike (or taking it back) finished.
-    Rated(Result<(), String>),
+    /// The YouTube Music dislike of these songs (or taking it back) finished.
+    Rated(ServerId, Vec<String>, Result<(), String>),
     /// listen-server answered with the merged state of every device.
     Synced(Result<Exclusions, String>),
 }
@@ -144,8 +144,11 @@ impl Listen {
         for (server, ids) in by_server {
             let Some(source) = self.sources.get(&server).cloned() else { continue };
             tasks.push(Task::perform(
-                async move { source.set_disliked(&ids, disliked).await.map_err(|e| e.to_string()) },
-                |r| Message::Exclude(ExcludeMsg::Rated(r)),
+                async move {
+                    let result = source.set_disliked(&ids, disliked).await.map_err(|e| e.to_string());
+                    (ids, result)
+                },
+                move |(ids, r)| Message::Exclude(ExcludeMsg::Rated(server.clone(), ids, r)),
             ));
         }
         Task::batch(tasks)
@@ -227,8 +230,12 @@ impl Listen {
                 }
                 return Task::none();
             }
-            ExcludeMsg::Rated(Ok(())) => return Task::none(),
-            ExcludeMsg::Rated(Err(e)) => {
+            ExcludeMsg::Rated(server, ids, Ok(())) => {
+                // Neither a dislike nor "no rating" leaves a like.
+                self.songs_lost_hearts(&server, ids);
+                return Task::none();
+            }
+            ExcludeMsg::Rated(_, _, Err(e)) => {
                 tracing::warn!("YouTube Music dislike: {e}");
                 return Task::none();
             }
@@ -303,6 +310,28 @@ mod tests {
         let _ = s.on_exclude(ExcludeMsg::Unsnooze(song_key(&a)));
         let _ = s.on_exclude(ExcludeMsg::Restore(song_key(&b)));
         assert!(s.auto_allows(&a) && s.auto_allows(&b));
+    }
+
+    /// YouTube Music takes the like back with a dislike.
+    #[test]
+    fn a_disliked_song_loses_its_heart_when_the_dislike_arrived() {
+        for refuses in [false, true] {
+            let (mut s, server) = crate::app::test_server::connected(&[]);
+            server.refuses.store(refuses, std::sync::atomic::Ordering::SeqCst);
+            let song = Song {
+                source: SourceKind::YouTubeMusic,
+                favorite: true,
+                ..crate::app::test_server::song("1")
+            };
+            s.search.results.songs = vec![song.clone()];
+            s.library.favorites = vec![song.clone()];
+            s.library.favorites_loaded = true;
+            let task = s.update(Message::Exclude(ExcludeMsg::NotInterested(vec![song])));
+            crate::app::test_server::run(&mut s, task);
+            assert_eq!(*server.told.lock().unwrap(), [r#"dislike ["1"] true"#]);
+            assert_eq!(s.search.results.songs[0].favorite, refuses);
+            assert_eq!(s.library.favorites.len(), usize::from(refuses));
+        }
     }
 
     #[test]

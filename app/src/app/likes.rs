@@ -227,6 +227,14 @@ impl Listen {
         Task::none()
     }
 
+    /// The server took the hearts of these songs along with another change.
+    pub(super) fn songs_lost_hearts(&mut self, server: &ServerId, ids: Vec<String>) {
+        for id in ids {
+            let item = Item { kind: ItemKind::Song, server: server.clone(), id };
+            self.show_mark(&item, Mark::Heart(false), false);
+        }
+    }
+
     /// The change of this kind has its answer. Returns what was clicked while it was on its way.
     fn clicked_since(&mut self, item: &Item, kind: Mark) -> Option<Mark> {
         let sent = self.likes.sent.remove(&(item.clone(), std::mem::discriminant(&kind)))?;
