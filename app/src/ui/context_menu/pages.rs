@@ -8,7 +8,7 @@ use crate::app::playlists::PlaylistPageMsg;
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
-use crate::ui::{button_label, icon, label, label_w};
+use crate::ui::{button_label, icon, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, button, column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Padding};
@@ -176,9 +176,10 @@ pub fn confirm_delete<'a>(state: &'a Listen, target: &'a MenuTarget) -> (Element
     let name = crate::ui::ellipsize(&target.first_name(), 30);
     let question = crate::i18n::trf("Delete “{}”? This can't be undone.", &[&name]);
     let col = column![
-        container(label(question, metrics::font_sm(), t.muted)).padding(metrics::space_md()),
+        container(crate::ui::wrapped(question, metrics::font_sm(), t.muted)).padding(metrics::space_md()),
         plain(state, Icon::LuX, "Delete".into(), Some(act(MenuAction::Delete))),
         plain(state, Icon::LuChevronLeft, "Cancel".into(), Some(Message::Menu(MenuMsg::Close))),
     ];
-    (col.into(), ITEM * 2.0 + 60.0)
+    // Up to three lines.
+    (col.into(), ITEM * 2.0 + 84.0)
 }
