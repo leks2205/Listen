@@ -276,8 +276,7 @@ pub async fn genre_songs(source: &dyn MusicSource, genre: &str) -> Result<Vec<So
         };
         let page = source.songs(&q).await.map_err(err)?;
         let n = page.items.len();
-        out.extend(page.items);
-        if n < q.limit {
+        if !list::add_page(&mut out, page.items, |s| &s.id) || n < q.limit {
             break;
         }
     }
@@ -561,8 +560,9 @@ impl Listen {
                 };
                 match result {
                     Ok(items) => {
-                        g.albums_load = if items.len() < GENRE_PAGE { Load::Done } else { Load::Idle };
-                        g.albums.extend(items);
+                        let more = items.len() >= GENRE_PAGE;
+                        let new = list::add_page(&mut g.albums, items, |a| &a.id);
+                        g.albums_load = if more && new { Load::Idle } else { Load::Done };
                     }
                     Err(e) => {
                         g.albums_load = Load::Idle;
@@ -581,8 +581,9 @@ impl Listen {
                 };
                 match result {
                     Ok(items) => {
-                        g.songs_load = if items.len() < GENRE_PAGE { Load::Done } else { Load::Idle };
-                        g.songs.extend(items);
+                        let more = items.len() >= GENRE_PAGE;
+                        let new = list::add_page(&mut g.songs, items, |s| &s.id);
+                        g.songs_load = if more && new { Load::Idle } else { Load::Done };
                     }
                     Err(e) => {
                         g.songs_load = Load::Idle;

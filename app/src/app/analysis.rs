@@ -745,6 +745,7 @@ async fn apply(
         Command::Crawl(source) => {
             // Page through the library (a few requests per thousand songs).
             let mut start = 0;
+            let mut last_first = None;
             loop {
                 let q = SongQuery { start, limit: 500, ..Default::default() };
                 let page = match source.songs(&q).await {
@@ -755,6 +756,12 @@ async fn apply(
                     }
                 };
                 let n = page.len();
+                // The same page again: the server knows no pages.
+                let first = page.first().map(|s| s.id.clone());
+                if first == last_first {
+                    break;
+                }
+                last_first = first;
                 for song in page {
                     if handle.done(&song) {
                         continue;

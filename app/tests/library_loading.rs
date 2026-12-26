@@ -32,6 +32,10 @@ const ROWS: usize = 450;
 struct Server {
     id: &'static str,
     down: AtomicBool,
+    /// Names a larger total than it returns rows.
+    miscounts: AtomicBool,
+    /// Answers every page with the first one.
+    repeats: AtomicBool,
     asked: Mutex<Vec<String>>,
 }
 
@@ -42,7 +46,8 @@ impl Server {
     }
 
     fn page<T>(&self, all: Vec<T>, start: usize, limit: usize) -> Page<T> {
-        let total = Some(all.len());
+        let total = Some(all.len() + if self.miscounts.load(Ordering::SeqCst) { 3 } else { 0 });
+        let start = if self.repeats.load(Ordering::SeqCst) { 0 } else { start };
         Page { items: all.into_iter().skip(start).take(limit.min(500)).collect(), start_index: start, total }
     }
 
@@ -220,8 +225,15 @@ fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
             username: "me".into(),
         })
         .collect();
-    let servers =
-        names.map(|id| Arc::new(Server { id, down: AtomicBool::new(false), asked: Mutex::new(vec![]) }));
+    let servers = names.map(|id| {
+        Arc::new(Server {
+            id,
+            down: AtomicBool::new(false),
+            miscounts: AtomicBool::new(false),
+            repeats: AtomicBool::new(false),
+            asked: Mutex::new(vec![]),
+        })
+    });
     for server in &servers {
         send(&mut s, Message::Connected(ServerId(server.id.into()), Ok(SourceHandle(server.clone()))));
     }
@@ -425,4 +437,41 @@ fn home_rows_left_for_another_server_while_they_load_come_on_the_way_back() {
     a.asked.lock().unwrap().clear();
     send(&mut s, Message::SwitchServer(ServerId("aa".into())));
     assert!(shows(&s, "aa Album 0000") && shows(&s, "aa Rock"), "{:?}", a.asked.lock().unwrap());
+}
+
+#[test]
+fn a_list_ends_when_the_server_has_nothing_new_whatever_total_it_names() {
+    let lists = [
+        (Route::Artists, ListId::Artists, "artists", ARTISTS, 500),
+        (Route::AlbumArtists, ListId::AlbumArtists, "album artists", ARTISTS / 2, 500),
+        (Route::Albums, ListId::Albums, "albums", ROWS, 200),
+        (Route::Tracks, ListId::Songs, "songs", ROWS, 200),
+        (Route::Genre("nd Rock".into()), ListId::GenreSongs("nd Rock".into()), "songs", ROWS, 200),
+    ];
+    for (route, id, what, all, page) in lists {
+        let (mut s, [nd]) = app(["nd"]);
+        s.config.settings.lists.genre_target = GenreTarget::Tracks;
+        nd.miscounts.store(true, Ordering::SeqCst);
+        asked(&nd);
+        open(&mut s, route.clone());
+        for _ in 0..5 {
+            scroll_down(&mut s, &id);
+        }
+        let log = asked(&nd);
+        assert_eq!(s.list_data_len(&id), Some(all), "{route:?}: {log:?}");
+        let at_the_end = log.iter().filter(|a| **a == format!("{what} {all}")).count();
+        assert!(at_the_end <= 1, "{route:?}: {log:?}");
+        assert!(!shows(&s, &format!("{all}+ {what}")), "{route:?}: that is all");
+
+        let (mut s, [nd]) = app(["nd"]);
+        s.config.settings.lists.genre_target = GenreTarget::Tracks;
+        nd.repeats.store(true, Ordering::SeqCst);
+        asked(&nd);
+        open(&mut s, route.clone());
+        for _ in 0..5 {
+            scroll_down(&mut s, &id);
+        }
+        assert_eq!(s.list_data_len(&id), Some(page), "{route:?}: no row twice");
+        assert_eq!(asked(&nd), [format!("{what} 0"), format!("{what} {page}")], "{route:?}");
+    }
 }

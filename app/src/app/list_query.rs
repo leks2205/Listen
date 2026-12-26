@@ -1215,9 +1215,12 @@ async fn fetch_all_songs(source: &dyn MusicSource, mut q: SongQuery) -> Result<V
         q.start = out.len();
         let page = source.songs(&q).await.map_err(err)?;
         let got = page.items.len();
-        let more = page.has_more() && got > 0;
-        out.extend(page.items);
-        if !more || got < PLAY_ALL_PAGE.min(100) || out.len() >= PLAY_ALL_MAX {
+        let more = page.has_more();
+        if !super::list::add_page(&mut out, page.items, |s| &s.id)
+            || !more
+            || got < PLAY_ALL_PAGE.min(100)
+            || out.len() >= PLAY_ALL_MAX
+        {
             break;
         }
     }
@@ -1235,9 +1238,12 @@ async fn fetch_all_album_songs(
         q.start = albums.len();
         let page = source.albums(&q).await.map_err(err)?;
         let got = page.items.len();
-        let more = page.has_more() && got > 0;
-        albums.extend(page.items);
-        if !more || got < PLAY_ALL_PAGE.min(100) || albums.len() >= PLAY_ALL_MAX {
+        let more = page.has_more();
+        if !super::list::add_page(&mut albums, page.items, |a| &a.id)
+            || !more
+            || got < PLAY_ALL_PAGE.min(100)
+            || albums.len() >= PLAY_ALL_MAX
+        {
             break;
         }
     }

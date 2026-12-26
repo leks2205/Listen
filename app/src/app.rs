@@ -4512,8 +4512,9 @@ impl Listen {
                 self.library.albums_loading = false;
                 match result {
                     Ok(page) => {
-                        self.library.albums_done = !page.has_more() || page.items.len() < ALBUM_PAGE;
-                        self.library.albums.extend(page.items);
+                        let more = page.has_more() && page.items.len() >= ALBUM_PAGE;
+                        let new = list::add_page(&mut self.library.albums, page.items, |a| &a.id);
+                        self.library.albums_done = !more || !new;
                         return self.albums_visible();
                     }
                     Err(e) => {
@@ -4526,8 +4527,9 @@ impl Listen {
                 self.library.songs_loading = false;
                 match result {
                     Ok(page) => {
-                        self.library.songs_done = page.items.len() < SONG_PAGE;
-                        self.library.songs.extend(page.items);
+                        let more = page.items.len() >= SONG_PAGE;
+                        let new = list::add_page(&mut self.library.songs, page.items, |s| &s.id);
+                        self.library.songs_done = !more || !new;
                         return self.songs_visible();
                     }
                     Err(e) => {
@@ -4681,8 +4683,8 @@ impl Listen {
                 list.loading = false;
                 match result {
                     Ok(page) => {
-                        list.done = !page.has_more();
-                        list.rows.extend(page.items);
+                        let more = page.has_more();
+                        list.done = !list::add_page(&mut list.rows, page.items, |a| &a.id) || !more;
                         return self.artists_visible(&id);
                     }
                     Err(e) => self.list_failed(&id, format!("Loading artists failed: {e}")),

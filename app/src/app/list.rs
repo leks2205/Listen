@@ -574,6 +574,16 @@ pub enum ListMsg {
     GroupPlay(ListId, usize, usize, PlayBehavior),
 }
 
+/// Adds a page to the rows that are there. `false`: it brought nothing new, so this is the end, whatever total
+/// the server names (some count more than they return, some answer with the last page again).
+pub(super) fn add_page<T>(rows: &mut Vec<T>, page: Vec<T>, id: fn(&T) -> &str) -> bool {
+    let new = page.iter().any(|p| !rows.iter().any(|r| id(r) == id(p)));
+    if new {
+        rows.extend(page);
+    }
+    new
+}
+
 impl Listen {
     /// A load of `id` failed: its page keeps the reason, and a toast shows it on any page.
     pub(super) fn list_failed(&mut self, id: &ListId, reason: String) {
