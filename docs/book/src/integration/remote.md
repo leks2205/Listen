@@ -18,7 +18,7 @@ Listen can serve a small web page that works as a remote control for your phone 
 | **Remote server port** | TCP port, 1 to 65535. Press `Enter` to apply. | 4333 |
 | **Remote server address** | `0.0.0.0` lets other devices in your network connect; `127.0.0.1` only this computer. Press `Enter` to apply. | `0.0.0.0` |
 | **Remote server username** | User name for sign-in. | empty |
-| **Remote server password** | Password for sign-in. Stored in the system keyring, not in the settings file. Press `Enter` to save; `Enter` on an empty field clears it. | empty |
+| **Remote server password** | Password for sign-in. Stored in the system keyring, not in the settings file. Press `Enter` to save; `Enter` on an empty field clears it, unless you have just typed a new username: then only that is saved. | empty |
 
 Leave both username and password empty for no sign-in. If you set either, the browser asks for a login (HTTP basic authentication) before it shows the page. Other devices can only connect when both are set: without a username and password the page is only offered on this computer (`127.0.0.1`), whatever the address setting says.
 

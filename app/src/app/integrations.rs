@@ -370,12 +370,13 @@ impl Listen {
                 }
                 self.toast_error("The address must be an IP address such as 0.0.0.0 or 127.0.0.1.".into());
             }
-            // One login: Enter in either field takes both, as far as they were typed in.
+            // One login: Enter in either field takes both, as far as they were typed in. An empty password
+            // field clears the password, but only with Enter in it and no new user name to save.
             Field::RemoteUser | Field::RemotePassword => {
-                let (user, password) = (i.user.take(), i.password.take());
-                if user.is_none() && password.is_none() {
-                    return Task::none();
-                }
+                let stored = &self.config.settings.integrations.remote.username;
+                let user = i.user.take().filter(|text| text.trim() != stored);
+                let clear = field == Field::RemotePassword && user.is_none();
+                let password = i.password.take().filter(|text| !text.is_empty()).or(clear.then(String::new));
                 if let Some(text) = user {
                     self.config.settings.integrations.remote.username = text.trim().to_string();
                     self.save_config();
@@ -1075,5 +1076,68 @@ mod accent_tests {
         let before = remote_accent(&a);
         a.primary_shade = 2;
         assert_ne!(remote_accent(&a), before);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Field::{RemotePassword, RemoteUser};
+    use super::*;
+
+    /// The app with the remote's login "alex" / "secret".
+    fn with_login() -> Listen {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        s.config.settings.integrations.remote.username = "alex".into();
+        s.integ.remote.password = "secret".into();
+        s
+    }
+
+    fn send(s: &mut Listen, msg: IntegrationsMsg) {
+        let _ = s.update(Message::Integrations(msg));
+    }
+
+    /// "" as typed text: something was typed and deleted again, which looks like an untouched password field.
+    #[test]
+    fn enter_in_a_login_field_never_clears_the_password_by_accident() {
+        for (user, password, enter, want) in [
+            // Enter in the user name takes the password only when something is typed in it.
+            (None, None, RemoteUser, ("alex", "secret")),
+            (Some("sam"), None, RemoteUser, ("sam", "secret")),
+            (Some("sam"), Some(""), RemoteUser, ("sam", "secret")),
+            (None, Some(""), RemoteUser, ("alex", "secret")),
+            (Some("sam"), Some("new"), RemoteUser, ("sam", "new")),
+            (Some(""), None, RemoteUser, ("", "secret")),
+            // Enter in the empty password field clears it, unless it is there to save a new user name.
+            (None, None, RemotePassword, ("alex", "")),
+            (None, Some(""), RemotePassword, ("alex", "")),
+            (Some("alex"), None, RemotePassword, ("alex", "")),
+            (Some("sam"), None, RemotePassword, ("sam", "secret")),
+            (Some("sam"), Some(""), RemotePassword, ("sam", "secret")),
+            (None, Some("new"), RemotePassword, ("alex", "new")),
+            (Some("sam"), Some("new"), RemotePassword, ("sam", "new")),
+        ] {
+            let mut s = with_login();
+            for (field, text) in [(RemoteUser, user), (RemotePassword, password)] {
+                if let Some(text) = text {
+                    send(&mut s, IntegrationsMsg::Input(field, text.into()));
+                }
+            }
+            send(&mut s, IntegrationsMsg::Save(enter));
+            let got = (&*s.config.settings.integrations.remote.username, &*s.integ.remote.password);
+            assert_eq!(got, want, "typed {user:?} and {password:?}, Enter in {enter:?}");
+            assert!(s.integ.inputs.user.is_none() && s.integ.inputs.password.is_none());
+        }
+    }
+
+    #[test]
+    fn a_half_typed_password_is_gone_after_leaving_the_settings() {
+        let mut s = with_login();
+        let _ = s.update(Message::Navigate(Route::Settings));
+        send(&mut s, IntegrationsMsg::Input(RemotePassword, "hal".into()));
+        let _ = s.update(Message::Navigate(Route::Home));
+        let _ = s.update(Message::Back);
+        send(&mut s, IntegrationsMsg::Input(RemoteUser, "sam".into()));
+        send(&mut s, IntegrationsMsg::Save(RemoteUser));
+        assert_eq!(s.integ.remote.password, "secret");
     }
 }

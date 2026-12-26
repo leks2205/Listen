@@ -3477,6 +3477,9 @@ impl Listen {
     /// Loads whatever a page needs when it is shown, and brings the scroll
     /// position of its item list back.
     fn on_enter(&mut self, route: Route) -> Task<Message> {
+        if route != Route::Settings {
+            self.integ.inputs.password = None; // half typed: only dots would tell
+        }
         let restore = self.list_enter(&route);
         Task::batch([restore, self.on_enter_page(route)])
     }
