@@ -217,7 +217,7 @@ impl Listed {
 
 impl Radar {
     pub fn load(path: &std::path::Path) -> Self {
-        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        crate::files::load_json(path)
     }
 
     /// History artists without a channel id that are due a lookup (never, or a miss older than 30 days).

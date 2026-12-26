@@ -142,9 +142,7 @@ impl LyricsUi {
     /// `data_dir` makes the overrides and what was cleared persistent; `None` keeps them in memory.
     pub fn new(data_dir: Option<&Path>) -> Self {
         fn read<T: Default + serde::de::DeserializeOwned>(dir: Option<&Path>, name: &str) -> T {
-            dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok())
-                .and_then(|t| serde_json::from_str(&t).ok())
-                .unwrap_or_default()
+            dir.map(|d| listen_core::files::load_json(&d.join(name))).unwrap_or_default()
         }
         Self {
             overrides: read(data_dir, OVERRIDES_FILE),

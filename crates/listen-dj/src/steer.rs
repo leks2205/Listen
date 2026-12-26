@@ -234,7 +234,7 @@ impl Requests {
 
     /// Reads the requests; a missing or broken file is no requests.
     pub fn load(path: &Path) -> Requests {
-        std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        listen_core::files::load_json(path)
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {

@@ -1173,30 +1173,12 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// Reads config.toml. A file that exists but does not load (a typo, or a value only a newer version knows)
-/// is renamed to `config.toml.unreadable-<unix time>` before the defaults are used: every save rewrites the
-/// whole file, so it must never replace the user's settings unseen. The bool is false when the file could
-/// not be moved aside either; then nothing may be saved over it.
+/// is set aside before the defaults are used: every save rewrites the whole file, so it must never replace the
+/// user's settings unseen. The bool is false when that did not work either; then nothing may be saved over it.
 fn load_config(path: &std::path::Path) -> (Config, bool) {
-    let e = match Config::load(path) {
-        Ok(cfg) => return (cfg, true),
-        Err(e) => e,
-    };
-    let secs =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(format!(".unreadable-{secs}"));
-    let aside = std::path::PathBuf::from(aside);
-    match std::fs::rename(path, &aside) {
-        Ok(()) => {
-            tracing::error!("{e}; kept it as {} and started with the default settings", aside.display());
-            (Config::default(), true)
-        }
-        Err(moved) => {
-            tracing::error!(
-                "{e}; could not keep it aside ({moved}), so settings changes are not saved until it is fixed"
-            );
-            (Config::default(), false)
-        }
+    match Config::load(path) {
+        Ok(cfg) => (cfg, true),
+        Err(e) => (Config::default(), listen_core::files::set_aside(path, &e)),
     }
 }
 
@@ -5713,13 +5695,17 @@ mod restore_queue_tests {
 
     /// The app after a restart with `queue` saved.
     fn restarted_with(name: &str, queue: Queue) -> Listen {
+        restarted_at(name, queue, 12.0)
+    }
+
+    fn restarted_at(name: &str, queue: Queue, position_secs: f64) -> Listen {
         let dir = std::env::temp_dir().join(format!("listen-restore-{name}-{}", std::process::id()));
         let paths = listen_core::config::Paths {
             config_dir: dir.join("config"),
             cache_dir: dir.join("cache"),
             data_dir: dir.join("data"),
         };
-        SavedQueue { queue, position_secs: 12.0 }.save(&paths.queue_file()).expect("saved");
+        SavedQueue { queue, position_secs }.save(&paths.queue_file()).expect("saved");
         let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
         s.ephemeral = false;
         s.paths = Some(paths);
@@ -5768,6 +5754,16 @@ mod restore_queue_tests {
         let s = restarted_with("empty", queue);
         assert!(s.queue.shuffle());
         assert_eq!(s.queue.repeat, Repeat::All);
+    }
+
+    /// Every start crashed until the file was deleted.
+    #[test]
+    fn an_impossible_position_starts_the_song_over() {
+        for secs in [-5.0, 1e300] {
+            let mut queue = Queue::new();
+            queue.set(crate::demo::album_songs(0), 1);
+            assert_eq!(restarted_at("impossible", queue, secs).restored, Some(Duration::ZERO), "{secs}");
+        }
     }
 
     #[test]

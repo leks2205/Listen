@@ -656,12 +656,12 @@ impl Scrobbler {
     }
 
     fn load(&self) -> Vec<Pending> {
-        std::fs::read(&self.queue_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        listen_core::files::load_json(&self.queue_path)
     }
 
     fn save(&self, queue: &[Pending]) {
         if queue.is_empty() {
-            let _ = std::fs::remove_file(&self.queue_path);
+            let _ = listen_core::files::remove(&self.queue_path);
             return;
         }
         if let Ok(bytes) = serde_json::to_vec(queue) {

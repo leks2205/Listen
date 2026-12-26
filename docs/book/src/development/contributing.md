@@ -51,7 +51,6 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `text::without_brackets` (crate-private) | `crates/listen-core/src/text.rs` | song and release keys: cut every bracketed extra |
 | script checks (`is_hangul`, `is_kanji`, `has_cjk`, …) | `crates/listen-lyrics/src/gemini.rs` (`is_hangul` lists all six) | six on purpose with different ranges: pick by range, don't merge |
 | `USER_AGENT`, `MUSICBRAINZ_USER_AGENT` | `crates/listen-core/src/lib.rs` | every reqwest client; the second one for MusicBrainz |
-| `files::write_atomic`, `files::write_atomic_private` | `crates/listen-core/src/files.rs` | every file save that must not be left half-written (the second one for secrets: 0600) |
 | `markup::notification_body` | `crates/listen-core/src/markup.rs` | every desktop notification body (escapes for servers that read markup) |
 | `Listen::listen_server`, `ListenServer` | `app/src/app/history_sync.rs` | every listen-server feature: address, token, URLs; requests go through `self.http` with a per-request `.timeout` (`listen_server_features_use_the_shared_client` checks) |
 | `bind`, `serve`, `read_head`, `respond` | `app/src/remote/mod.rs` | every local HTTP server (remote control, MCP) |
@@ -63,6 +62,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |
 | `rank::synced_first` | `crates/listen-lyrics/src/rank.rs` | ordering lyric search results (synced lyrics first) |
 | `providers::lrclib` | `crates/listen-lyrics/src/providers.rs` | parsing lrclib answers (`listen_lyrics::lrclib` uses it) |
+| `files::load_json`, `load`, `write_atomic`, `write_atomic_private`, `remove` | `crates/listen-core/src/files.rs` | every read and save of a file of Listen's own: a damaged one is set aside instead of replaced, a save is never left half-written (`_private` for secrets: 0600) |
 | `images::fetch_in_turn`, `fetch` | `app/src/images.rs` | every cover over the network: a few at a time from each server, those on the screen first, a busy server left alone for a while |
 | `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
 | `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |

@@ -16,8 +16,7 @@ const REFIT_EVERY: usize = 10;
 const REFIT_AFTER_S: i64 = 6 * 3600;
 
 pub(super) fn load(dir: &Path) -> Option<Learnt> {
-    let text = std::fs::read_to_string(dir.join(FILE_NAME)).ok()?;
-    serde_json::from_str(&text).ok()
+    listen_core::files::load_json(&dir.join(FILE_NAME))
 }
 
 /// POSTs `offer` (or GETs without one) and returns the fit the server holds.
