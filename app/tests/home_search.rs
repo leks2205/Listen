@@ -70,6 +70,37 @@ fn the_play_button_of_the_feature_plays_the_album() {
     }
 }
 
+/// A title of one word ran over the arrow and out of the window.
+#[test]
+fn a_large_title_of_one_word_is_drawn_in_lines() {
+    for width in [1600.0, 1000.0, 700.0] {
+        for letters in [30, 60, 250] {
+            let mut s = state();
+            let _ = s.update(Message::WindowResized(iced::Size::new(width, 950.0)));
+            let name = "W".repeat(letters);
+            let feature = &mut s.library.home_state.feature;
+            let index = feature.index;
+            feature.albums[index].name = name.clone();
+            let play = s.play_behavior().button_label();
+            let _gpu = common::gpu();
+            let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+            let title = ui.find(|c: iced_test::selector::Candidate<'_>| match c {
+                iced_test::selector::Candidate::Text { content, bounds, .. }
+                    if content.starts_with("WWW") =>
+                {
+                    Some(bounds)
+                }
+                _ => None,
+            });
+            let title = title.expect("the title");
+            let play = ui.find(play).expect("Play").visible_bounds().expect("Play is in sight");
+            assert!(play.height > 10.0, "{width} {letters}: {title:?} {play:?}");
+            assert!(title.y + title.height <= play.y, "{width} {letters}: {title:?} {play:?}");
+            assert!(title.height > 50.0 || letters == 30 && width > 1500.0, "{width} {letters}: {title:?}");
+        }
+    }
+}
+
 #[test]
 fn row_arrows_page_the_carousel() {
     let mut s = state();

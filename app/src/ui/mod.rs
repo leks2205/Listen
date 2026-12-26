@@ -632,6 +632,7 @@ pub fn header_title<'a>(title: &str, color: Color) -> Element<'a, Message> {
     };
     verbatim(title.to_string(), font(Weight::ExtraBold))
         .size(size)
+        .wrapping(Wrapping::WordOrGlyph)
         .color(color)
         .line_height(1.2)
         .width(Length::Fill)
@@ -645,11 +646,12 @@ pub fn fit_title_size(title: &str, width: f32, max: f32, min: f32) -> f32 {
     if em <= 0.0 { max } else { (width / em).clamp(min, max) }
 }
 
-/// [`header_title`] sized to fit `width`; `title` is user data, shown untranslated.
+/// [`header_title`] sized to fit `width`, in three lines at most; `title` is user data, shown untranslated.
 pub fn header_title_fit<'a>(title: &str, color: Color, width: f32) -> Element<'a, Message> {
     let size = fit_title_size(title, width, 44.0, 24.0);
-    verbatim(title.to_string(), font(Weight::Black))
+    verbatim(ellipsize_drawn(title, width * 2.5, size, &[Weight::Black]), font(Weight::Black))
         .size(size)
+        .wrapping(Wrapping::WordOrGlyph)
         .color(color)
         .line_height(1.2)
         .width(Length::Fill)

@@ -265,3 +265,15 @@ fn expanded_album_widget_lists_tracks_and_sends_its_messages() {
         [Message::List(listen::app::list::ListMsg::PlayBehavior(listen_core::settings::PlayBehavior::Last))]
     ));
 }
+
+/// It ran out of the window.
+#[test]
+fn a_title_of_one_word_is_drawn_in_lines() {
+    let mut album = listen::demo::albums().remove(0);
+    album.name = "W".repeat(80);
+    let s = page(album.clone());
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+    let title = ui.find(album.name.as_str()).expect("the title").bounds();
+    assert!(title.height > 60.0, "{title:?}");
+}
