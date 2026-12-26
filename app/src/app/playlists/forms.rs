@@ -227,13 +227,17 @@ impl Listen {
             }
             P::CoverDelete => return self.cover_change(None),
             P::CoverDone(p, Ok(text)) => {
+                self.playlist_page.cover_saving = None;
                 self.toast_success(text);
                 self.forget_cover(&p);
                 // The cover changed on the server: read the playlist and the list again.
                 let reload = self.playlist_page.id.clone().map(|id| self.open_playlist(id));
                 return Task::batch([self.load_playlists(), reload.unwrap_or_else(Task::none)]);
             }
-            P::CoverDone(_, Err(e)) => self.toast_error(e),
+            P::CoverDone(_, Err(e)) => {
+                self.playlist_page.cover_saving = None;
+                self.toast_error(e);
+            }
             P::FormSubmit => return self.submit_form(),
             P::FormDone(result) => return self.form_done(result),
             _ => {}
@@ -251,6 +255,7 @@ impl Listen {
         let Some(source) = source.filter(|_| !self.demo) else {
             return Task::done(done(Ok("Cover changed (demo).".into())));
         };
+        self.playlist_page.cover_saving = Some(id.clone());
         Task::perform(
             async move {
                 match image {
@@ -500,6 +505,33 @@ mod tests {
             let task = s.update(open);
             assert!(focuses_first_field(&s, task), "{what}");
         }
+    }
+
+    #[test]
+    fn a_cover_that_is_being_sent_says_so() {
+        use crate::app::test_server::connected;
+        let (mut s, server) = connected(&["1"]);
+        for refuses in [false, true] {
+            server.refuses.store(refuses, std::sync::atomic::Ordering::SeqCst);
+            let image =
+                PendingImage { name: "a.png".into(), bytes: Arc::new(vec![1]), mime: "image/png".into() };
+            let task = s.update(Message::PlaylistPage(PlaylistPageMsg::CoverPicked(Some(image))));
+            assert_eq!(s.playlist_page.cover_saving.as_deref(), Some("p"));
+            crate::app::test_server::run(&mut s, task);
+            assert_eq!(s.playlist_page.cover_saving, None, "refused: {refuses}");
+        }
+    }
+
+    /// The server fills a new smart playlist when its songs are read.
+    #[test]
+    fn a_new_smart_playlist_is_listed_with_its_songs() {
+        use crate::app::test_server::{connected, run};
+        let (mut s, server) = connected(&["1", "2"]);
+        server.playlists.lock().unwrap()[0].0.song_count = Some(2);
+        server.unread.lock().unwrap().push("p".into());
+        let task = s.update(Message::Smart(crate::app::smart_playlist::SmartMsg::Saved(Ok("p".into()))));
+        run(&mut s, task);
+        assert_eq!(s.library.playlists[0].song_count, Some(2));
     }
 
     #[test]

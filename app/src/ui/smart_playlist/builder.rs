@@ -266,7 +266,7 @@ pub fn sort_and_limit<'a>(state: &'a Listen, e: &'a Editor) -> Element<'a, Messa
         LimitMode::Percent => ("%", &e.query.limit_percent),
     };
     let toggle = |name: &'static str, to: LimitMode, active: bool| {
-        button(label(name, metrics::font_sm(), t.foreground))
+        button(crate::ui::button_label(name, metrics::font_sm(), Weight::Normal))
             .padding(Padding::from([3.0, 8.0]))
             .style(style::icon_button(t, active))
             .on_press(msg(SmartMsg::Sort(SortEdit::Mode(to))))

@@ -273,7 +273,7 @@ pub fn build_tree<'a>(items: &[&'a Playlist], sep: &str) -> Vec<Node<'a>> {
         let segments: Vec<&str> = if sep.is_empty() {
             vec![p.name.as_str()]
         } else {
-            p.name.split(sep).filter(|s| !s.is_empty()).collect()
+            p.name.split(sep).map(str::trim).filter(|s| !s.is_empty()).collect()
         };
         if segments.len() <= 1 {
             root.push(Node::Leaf { name: p.name.clone(), playlist: p });
@@ -295,12 +295,12 @@ pub fn group_single<'a>(items: &[&'a Playlist], sep: &str) -> Vec<Node<'a>> {
         let split = (!sep.is_empty())
             .then(|| p.name.find(sep))
             .flatten()
-            .filter(|&i| i > 0 && i < p.name.len() - sep.len());
-        let Some(i) = split else {
+            .map(|i| (p.name[..i].trim(), p.name[i + sep.len()..].trim()))
+            .filter(|(folder, rest)| !folder.is_empty() && !rest.is_empty());
+        let Some((folder, rest)) = split else {
             roots.push(Node::Leaf { name: p.name.clone(), playlist: p });
             continue;
         };
-        let (folder, rest) = (&p.name[..i], &p.name[i + sep.len()..]);
         let leaf = Node::Leaf { name: rest.into(), playlist: p };
         match folders.iter_mut().find(|n| matches!(n, Node::Folder { name, .. } if name == folder)) {
             Some(Node::Folder { children, leaves, .. }) => {
@@ -679,6 +679,17 @@ mod tests {
         let Node::Folder { children, leaves, .. } = &groups[0] else { panic!() };
         assert_eq!(*leaves, 2);
         assert_eq!(names(children), ["Classic/Best", "New"]);
+    }
+
+    #[test]
+    fn blanks_around_the_separator_do_not_count() {
+        let all = [pl("1", "Rock / Best", None), pl("2", "Rock/New", None), pl("3", "Rock/ ", None)];
+        let items: Vec<&Playlist> = all.iter().collect();
+        for nodes in [build_tree(&items, "/"), group_single(&items, "/")] {
+            assert_eq!(names(&nodes), ["[Rock]", "Rock/ "]);
+            let Node::Folder { children, .. } = &nodes[0] else { panic!() };
+            assert_eq!(names(children), ["Best", "New"]);
+        }
     }
 
     #[test]

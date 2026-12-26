@@ -21,6 +21,8 @@ pub(crate) struct Server {
     pub takes: Mutex<Vec<u64>>,
     /// The playlists with an uploaded cover.
     pub covers: Mutex<Vec<String>>,
+    /// Smart playlists nobody has read yet: the server lists them without songs.
+    pub unread: Mutex<Vec<String>>,
     /// How often lyrics were asked for.
     pub lyrics_asked: AtomicUsize,
 }
@@ -87,6 +89,7 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
         done: Mutex::default(),
         takes: Mutex::default(),
         covers: Mutex::default(),
+        unread: Mutex::default(),
         lyrics_asked: AtomicUsize::default(),
     });
     let id = ServerId(ID.into());
@@ -203,7 +206,12 @@ impl MusicSource for Server {
         Ok(SearchResults::default())
     }
     async fn playlists(&self) -> listen_source::Result<Vec<Playlist>> {
-        Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| p.clone()).collect())
+        let unread = self.unread.lock().unwrap();
+        let counted = |p: &Playlist| Playlist {
+            song_count: if unread.contains(&p.id) { Some(0) } else { p.song_count },
+            ..p.clone()
+        };
+        Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| counted(p)).collect())
     }
     async fn create_playlist(&self, name: &str, songs: &[String]) -> listen_source::Result<Playlist> {
         self.told(format!("create {name}")).await?;
@@ -245,6 +253,7 @@ impl MusicSource for Server {
     }
     async fn playlist_songs(&self, id: &str) -> listen_source::Result<Vec<Song>> {
         tokio::time::sleep(Duration::from_millis(5)).await;
+        self.unread.lock().unwrap().retain(|p| p != id);
         let all = self.playlists.lock().unwrap();
         all.iter().find(|(p, _)| p.id == id).map(|(_, songs)| songs.clone()).ok_or(SourceError::NotFound)
     }

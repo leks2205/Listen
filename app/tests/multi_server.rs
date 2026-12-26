@@ -448,3 +448,19 @@ fn add_server_stays_open_when_the_active_server_answers() {
     assert!(!state.needs_login());
     assert_eq!(state.config.active_server, Some(ServerId("new".into())));
 }
+
+/// The song that is current after the playing one went with its server shows its own length.
+#[test]
+fn the_next_song_after_a_removed_server_shows_its_own_length() {
+    let mut state = common::boot_offline();
+    state.config.servers = vec![server("nd", "Navidrome"), server("yt", "YouTube Music")];
+    let song = |id: &str, secs: u64| listen_core::model::Song {
+        server_id: ServerId(id.into()),
+        duration: std::time::Duration::from_secs(secs),
+        ..demo::album_songs(0).remove(0)
+    };
+    state.queue.set(vec![song("nd", 300), song("yt", 77)], 0);
+    state.playback.duration = Some(std::time::Duration::from_secs(300));
+    let _ = state.update(Message::RemoveServer(ServerId("nd".into())));
+    assert_eq!(state.duration().as_secs(), 77);
+}

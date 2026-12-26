@@ -292,8 +292,9 @@ impl Listen {
                 self.toast_success(
                     if editing { "Smart playlist saved." } else { "Smart playlist created." }.into(),
                 );
-                // The playlist page lists the songs the rules select.
-                return Task::batch([self.load_playlists(), self.navigate(Route::Playlist(id))]);
+                // The server fills the playlist when its songs are read: only then the list has their number.
+                let open = Task::batch([self.load_playlists(), self.navigate(Route::Playlist(id))]);
+                return open.chain(self.load_playlists());
             }
             SmartMsg::Saved(Err(e)) => {
                 // Not `edit`, which leaves an editor that saves alone.

@@ -214,6 +214,17 @@ fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail, size: 
             .on_press(m)
     };
     let uploaded = state.library.uploaded_covers.contains(&detail.playlist.id);
+    if state.playlist_page.cover_saving.as_ref() == Some(&detail.playlist.id) {
+        let saving = container(label("Saving…", metrics::font_sm(), Color::WHITE))
+            .padding(Padding::from([4.0, 8.0]))
+            .style(|_| container::Style {
+                background: Some(Color { a: 0.7, ..Color::BLACK }.into()),
+                border: iced::border::rounded(999),
+                ..Default::default()
+            });
+        let saving = container(saving).padding(8).align_right(size).align_bottom(size);
+        return stack![art, saving].into();
+    }
     let controls = container(
         row![small(Icon::LuPlus, msg(P::CoverPick))]
             .push(uploaded.then(|| small(Icon::LuTrash2, msg(P::CoverDelete))))

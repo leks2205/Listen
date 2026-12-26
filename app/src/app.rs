@@ -4688,6 +4688,7 @@ impl Listen {
                     self.queue.remove(uid);
                 }
                 let mut tasks = vec![if current_removed {
+                    self.playback.duration = None;
                     self.wait_at(Duration::ZERO); // the song that is current now was not playing
                     self.stop_player()
                 } else {

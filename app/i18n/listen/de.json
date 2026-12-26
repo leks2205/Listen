@@ -16,7 +16,6 @@
 "songs whose files are missing right now would get lost; try again when they are back": "Lieder, deren Dateien gerade fehlen, würden verloren gehen; versuche es noch einmal, wenn sie wieder da sind",
 "the playlist changed on the server; open it again": "Die Wiedergabeliste wurde auf dem Server geändert; öffne sie noch einmal",
 "{} ({})": "{} ({})",
-"{} songs • {}": "{} Titel • {}",
 "Mix": "Mix",
 "History": "Verlauf",
 "No Milkdrop preset folder set": "Kein Milkdrop-Voreinstellungsordner festgelegt",
