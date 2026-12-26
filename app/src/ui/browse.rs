@@ -72,19 +72,20 @@ impl ListItem for Genre {
 pub fn genres(state: &Listen) -> Element<'_, Message> {
     let t = state.tokens;
     let x = &state.extra;
-    let controls = row![
+    let controls = vec![
         text_input(crate::i18n::tr("Search genres"), &x.genre_search)
             .font(crate::ui::font_for(&x.genre_search, crate::appearance::current_font()))
             .on_input(|v| Message::Extra(ExtraMsg::GenreSearch(v)))
             .width(200)
-            .style(style::input(t)),
-        pick_list(GenreSort::ALL, Some(x.genre_sort), |s| Message::Extra(ExtraMsg::GenreSort(s))),
+            .style(style::input(t))
+            .into(),
+        pick_list(GenreSort::ALL, Some(x.genre_sort), |s| Message::Extra(ExtraMsg::GenreSort(s))).into(),
         crate::ui::tip::tip(
             state,
             button(icon(
                 if x.genre_descending { Icon::LuArrowDown } else { Icon::LuArrowUp },
                 metrics::font_lg(),
-                t.foreground
+                t.foreground,
             ))
             .padding(6)
             .style(style::icon_button(t, false))
@@ -93,15 +94,12 @@ pub fn genres(state: &Listen) -> Element<'_, Message> {
             None,
             crate::ui::tip::Position::Bottom,
         ),
-    ]
-    .spacing(metrics::space_sm())
-    .align_y(Alignment::Center)
-    .wrap();
+    ];
     ListView::new(state, ListId::Genres, &x.genres_view)
         .title("Genres")
         .subtitle(plural(x.genres_view.len(), "genre"))
         .loading(!state.library.genres_loaded)
-        .extra(controls)
+        .extras(controls)
         .empty("No genres")
         .view()
 }
@@ -411,7 +409,7 @@ pub fn folder(state: &Listen) -> Element<'_, Message> {
             // The name of the root comes from Listen, not from the server.
             let name = if current.is_empty() { crate::i18n::tr(&folder.name) } else { &folder.name };
             let list = ListView::new(state, ListId::Folder, &folder.songs)
-                .data_title(super::ellipsize_px(name, folder_width(state), 36.0))
+                .data_title(super::ellipsize_bold_px(name, folder_width(state), 36.0))
                 .subtitle(plural(folder.songs.len(), "track"))
                 .loading(state.extra.folder_loading)
                 .extra(play)

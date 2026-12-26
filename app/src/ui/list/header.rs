@@ -661,7 +661,7 @@ pub fn page_header_with<'a>(
         - crate::ui::text_px(&count, metrics::font_md())
         - 40.0;
     let title = row![
-        data_label_w(crate::ui::ellipsize_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
+        data_label_w(crate::ui::ellipsize_bold_px(&title, room, 36.0), 36.0, t.foreground, Weight::Bold),
         container(label(count, metrics::font_md(), t.muted)).padding(Padding::from([0.0, 4.0]))
     ]
     .spacing(metrics::space_md())

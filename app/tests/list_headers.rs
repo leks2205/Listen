@@ -335,6 +335,60 @@ fn header_buttons_stay_whole_and_in_the_window_when_it_is_narrow() {
     }
 }
 
+#[test]
+fn a_long_folder_name_ends_before_the_edge_of_the_page() {
+    use iced_test::selector::Candidate;
+    for width in [1600.0, 1000.0] {
+        let window = iced::Size::new(width, 950.0);
+        let mut s = page(Route::Folder(Some(listen::demo::albums()[0].id.clone())));
+        let _ = s.update(Message::WindowResized(window));
+        s.extra.folder.as_mut().unwrap().name = "Gammelbandaufnahmen der Hammondgruppe ".repeat(5);
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+        let title = |c: Candidate<'_>| match c {
+            Candidate::Text { content, bounds, .. }
+                if content.starts_with("Gammel") && bounds.height > 40.0 =>
+            {
+                Some(bounds)
+            }
+            _ => None,
+        };
+        let b = ui.find(title).expect("the title");
+        // The box ends in time in any case; what is drawn does not.
+        let img = common::pixels(&ui.snapshot(&s.theme()).unwrap(), &format!("folder-title-{width}"));
+        let scale = img.width() as f32 / width;
+        let px = |v: f32| (v * scale) as u32;
+        let end = width - listen::style::metrics::PAGE_PADDING_X;
+        let ground = *img.get_pixel(px(end + 8.0), px(b.y - 4.0));
+        let drawn = (px(end + 1.0)..px(width - 1.0))
+            .flat_map(|x| (px(b.y)..px(b.y + b.height)).map(move |y| (x, y)))
+            .any(|(x, y)| *img.get_pixel(x, y) != ground);
+        assert!(!drawn, "at {width}: the title goes on after {end}");
+    }
+}
+
+#[test]
+fn the_controls_of_the_genres_page_stand_in_rows() {
+    use iced_test::selector::Candidate;
+    let window = iced::Size::new(800.0, 950.0);
+    let mut s = page(Route::Genres);
+    let _ = s.update(Message::WindowResized(window));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), window, s.view());
+    let (mut count, mut search) = (None, None);
+    let _ = ui.find(|c: Candidate<'_>| {
+        match c {
+            Candidate::Text { content: "5 genres", bounds, .. } => count = Some(bounds.center_y()),
+            // The last field: the sidebar's comes first.
+            Candidate::TextInput { bounds, .. } => search = Some(bounds.center_y()),
+            _ => {}
+        }
+        None::<()>
+    });
+    let (count, search) = (count.expect("the count"), search.expect("the search field"));
+    assert!((count - search).abs() < 2.0, "the count at {count}, the search field at {search}");
+}
+
 /// How far the text `wanted` is from the middle of the row (28 to 44 px high) it stands in.
 fn off_centre(s: &Listen, wanted: &str) -> f32 {
     use iced_test::selector::Candidate;

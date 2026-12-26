@@ -329,6 +329,11 @@ pub fn ellipsize_px(s: &str, max_px: f32, size: f32) -> String {
     format!("{}…", out.trim_end())
 }
 
+/// [`ellipsize_px`] for a bold title: bold letters are up to a tenth wider than the measure counts.
+pub fn ellipsize_bold_px(s: &str, max_px: f32, size: f32) -> String {
+    ellipsize_px(s, max_px * 0.9, size)
+}
+
 /// The glyph of a play mode: the letters "AI" for the AI DJ,
 /// the mode's icon otherwise.
 pub fn mode_glyph<'a>(
