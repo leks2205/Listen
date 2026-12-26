@@ -2,7 +2,7 @@
 //! edit-server dialog and the action-required page.
 
 use super::overlay::ModalParts;
-use super::{icon, label, label_w};
+use super::{button_label, icon, label, label_w};
 use crate::app::servers::{EditForm, Failure, ServersMsg as S, failure_text};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
@@ -101,11 +101,13 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
         .enumerate()
         .filter(|(_, f)| !known.contains(&f.url.as_str()))
         .collect();
-    if found.is_empty() && !state.servers.discovering {
+    // Only once there is something in it: a box that came for the few seconds of looking and went again
+    // moved the form under the pointer twice.
+    if found.is_empty() {
         return None;
     }
     let status = if state.servers.discovering { "Looking…" } else { "Scan again" };
-    let scan = button(label_w(status, metrics::font_sm(), t.foreground, Weight::Semibold))
+    let scan = button(button_label(status, metrics::font_sm(), Weight::Semibold))
         .padding(Padding::from([4.0, 10.0]))
         .style(style::default_button(t))
         .on_press_maybe((!state.servers.discovering).then_some(Message::Servers(S::Discover)));
@@ -153,9 +155,8 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
 pub fn quick_connect<'a>(state: &'a Listen) -> Element<'a, Message> {
     let t = state.tokens;
     let wide = |title: &'static str, primary: bool, msg: Option<Message>| {
-        let color = if primary { iced::Color::WHITE } else { t.foreground };
         let b = button(
-            container(label_w(title, metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill),
+            container(button_label(title, metrics::font_md(), Weight::Semibold)).center_x(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::CONTROL)
@@ -226,10 +227,9 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
             ));
             if form.ytm_channels.is_empty() {
                 body = body.push(
-                    button(label_w(
+                    button(button_label(
                         if form.busy { "Looking…" } else { "Change channel…" },
                         metrics::font_md(),
-                        t.foreground,
                         Weight::Semibold,
                     ))
                     .padding(Padding::from([8.0, 16.0]))
@@ -270,10 +270,9 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
                     .filter(|(_, p)| Some(*p) != form.ytm_profile.as_ref())
                 {
                     body = body.push(
-                        button(label_w(
+                        button(button_label(
                             crate::i18n::trf("Use {} instead", &[&other.label()]),
                             metrics::font_md(),
-                            t.foreground,
                             Weight::Semibold,
                         ))
                         .padding(Padding::from([8.0, 16.0]))
@@ -345,12 +344,17 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press(Message::Overlay(crate::app::overlay::OverlayMsg::CloseModal));
-    let save =
-        button(label(if form.busy { "Checking…" } else { "Save" }, metrics::font_md(), iced::Color::WHITE))
-            .padding(Padding::from([6.0, 16.0]))
-            .style(style::primary_button(t))
-            .on_press_maybe((!form.busy).then_some(Message::Servers(S::EditSave)));
-    Some(("Edit server", scrollable(body).into(), vec![cancel.into(), save.into()]))
+    let save = button(button_label(
+        if form.busy { "Checking…" } else { "Save" },
+        metrics::font_md(),
+        Weight::Normal,
+    ))
+    .padding(Padding::from([6.0, 16.0]))
+    .style(style::primary_button(t))
+    .on_press_maybe((!form.busy).then_some(Message::Servers(S::EditSave)));
+    // Room for the scrollbar beside the switches.
+    let body = scrollable(body.padding(Padding { right: 12.0, ..Padding::ZERO })).style(style::scrollbar(t));
+    Some(("Edit server", body.into(), vec![cancel.into(), save.into()]))
 }
 
 /// The page shown when the server to browse needs attention.
@@ -364,9 +368,8 @@ pub fn action_required<'a>(state: &'a Listen, failure: &'a Failure) -> Element<'
         .map_or_else(|| crate::i18n::tr("this server").to_string(), |s| s.name.clone());
     let (title, message) = failure_text(failure, &name);
     let wide = |title: &'static str, primary: bool, msg: Message| {
-        let color = if primary { iced::Color::WHITE } else { t.foreground };
         let b = button(
-            container(label_w(title, metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill),
+            container(button_label(title, metrics::font_md(), Weight::Semibold)).center_x(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::CONTROL)

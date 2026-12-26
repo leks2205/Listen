@@ -8,7 +8,7 @@
 
 mod about;
 mod advanced;
-mod appearance;
+pub mod appearance;
 mod artist;
 mod controls;
 mod fullscreen;
@@ -159,7 +159,8 @@ fn line_in<'a>(
         }
     }
     let text = column![
-        label_w(name, metrics::font_md(), t.foreground, Weight::Medium),
+        label_w(name, metrics::font_md(), t.foreground, Weight::Medium)
+            .wrapping(iced::widget::text::Wrapping::Word),
         iced::widget::text(hint)
             .font(crate::appearance::current_font())
             .size(metrics::font_sm())
@@ -177,6 +178,12 @@ fn line_in<'a>(
 /// The page is too narrow for a control beside its text (compact windows, a wide sidebar or queue).
 pub(super) fn narrow(state: &Listen) -> bool {
     state.page_width() - 2.0 * 32.0 - 2.0 * 20.0 < 560.0
+}
+
+/// The width of a text field that has buttons beside it: `px`, or what the buttons leave when the page is
+/// [`narrow`].
+pub(super) fn field_width(state: &Listen, px: f32) -> Length {
+    if narrow(state) { Length::Fill } else { Length::Fixed(px) }
 }
 
 /// A row that is not a [`line`] (e.g. a hotkey) taking part in the search: it counts like a line and

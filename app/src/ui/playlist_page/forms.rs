@@ -7,10 +7,10 @@ use crate::app::playlists::PlaylistPageMsg as P;
 use crate::app::{Listen, Message};
 use crate::style::{self, metrics};
 use crate::ui::overlay::ModalParts;
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, button, checkbox, column, row, text_input};
-use iced::{Alignment, Color, Padding};
+use iced::{Alignment, Padding};
 
 fn msg(m: P) -> Message {
     Message::PlaylistPage(m)
@@ -54,14 +54,14 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
             row![
                 label(status, metrics::font_sm(), t.muted),
                 iced::widget::space::horizontal(),
-                button(label("Upload…", metrics::font_sm(), t.foreground))
+                button(button_label("Upload…", metrics::font_sm(), Weight::Normal))
                     .padding(Padding::from([4.0, 10.0]))
                     .style(style::default_button(t))
                     .on_press_maybe((!form.busy).then(|| msg(P::FormPickImage))),
-                button(label(
+                button(button_label(
                     if form.remove_image { "Keep cover" } else { "Remove cover" },
                     metrics::font_sm(),
-                    t.foreground
+                    Weight::Normal
                 ))
                 .padding(Padding::from([4.0, 10.0]))
                 .style(style::default_button(t))
@@ -82,7 +82,7 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press(Message::Overlay(OverlayMsg::CloseModal));
-    let submit = button(label(
+    let submit = button(button_label(
         if form.busy {
             "Saving…"
         } else if form.is_create() {
@@ -91,7 +91,7 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
             "Save"
         },
         metrics::font_md(),
-        Color::WHITE,
+        Weight::Normal,
     ))
     .padding(Padding::from([6.0, 16.0]))
     .style(style::primary_button(t))

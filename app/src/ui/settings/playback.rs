@@ -4,7 +4,7 @@ use super::{line, section, stepper, switch, switch_with};
 use crate::app::audio::{AudioMsg, CompParam, device_choices};
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{
     button, column, container, pick_list, row, slider, text_editor, text_input, toggler, vertical_slider,
@@ -57,16 +57,11 @@ fn audio_slider<'a>(
 
 fn small_button<'a>(state: &Listen, text: &'static str, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(label_w(
-        text,
-        metrics::font_sm(),
-        if msg.is_some() { t.foreground } else { t.muted },
-        Weight::Semibold,
-    ))
-    .padding(Padding::from([6.0, 10.0]))
-    .style(style::default_button(t))
-    .on_press_maybe(msg)
-    .into()
+    button(button_label(text, metrics::font_sm(), Weight::Semibold))
+        .padding(Padding::from([6.0, 10.0]))
+        .style(style::default_button(t))
+        .on_press_maybe(msg)
+        .into()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,7 +341,7 @@ fn mpv(state: &Listen) -> Element<'_, Message> {
             .size(metrics::font_md())
             .padding(Padding::from([6.0, 8.0]))
             .style(style::input(t))
-            .width(260)
+            .width(super::field_width(state, 260.0))
             .on_input(|v| Message::Audio(AudioMsg::MpvPath(v))),
         small_button(
             state,
@@ -486,7 +481,8 @@ fn equalizer(state: &Listen) -> Element<'_, Message> {
             ]
             .spacing(4)
             .align_x(Alignment::Center),
-            eq,
+            // In a narrow window the bands take a second row.
+            eq.wrap().vertical_spacing(metrics::space_md()),
         ]
         .spacing(metrics::space_xl())
         .into(),
@@ -939,7 +935,7 @@ pub(super) fn ai_dj(state: &Listen) -> Element<'_, Message> {
                     .on_input(|v| Message::Setting(Setting::AiDjKeyInput(v)))
                     .on_submit(Message::Setting(Setting::AiDjSaveKey))
                     .style(style::input(t))
-                    .width(220),
+                    .width(super::field_width(state, 220.0)),
                 button(label("Save", metrics::font_md(), t.foreground))
                     .style(style::default_button(t))
                     .on_press(Message::Setting(Setting::AiDjSaveKey)),
@@ -958,10 +954,10 @@ pub(super) fn ai_dj(state: &Listen) -> Element<'_, Message> {
                     Some(PersonaChoice(persona)),
                     |c| Message::Setting(Setting::AiDjPersona(c.0.id.into())),
                 ),
-                button(label(
+                button(button_label(
                     if state.dj.previewing { "Playing…" } else { "Preview" },
                     metrics::font_md(),
-                    t.foreground
+                    Weight::Normal
                 ))
                 .style(style::default_button(t))
                 .on_press_maybe(
@@ -1129,10 +1125,10 @@ pub(super) fn dj_transitions(state: &Listen) -> Element<'_, Message> {
         .size(metrics::font_md())
         .padding(Padding::from([6.0, 8.0]))
         .style(style::input(t))
-        .width(320)
+        .width(super::field_width(state, 320.0))
         .on_input(|v| Message::Setting(Setting::AnalysisDirInput(v)))
         .on_submit(Message::Setting(Setting::AnalysisDirSave)),
-        button(label_w("Save", metrics::font_sm(), t.foreground, Weight::Semibold))
+        button(button_label("Save", metrics::font_sm(), Weight::Semibold))
             .padding(Padding::from([6.0, 10.0]))
             .style(style::default_button(t))
             .on_press_maybe(
@@ -1340,7 +1336,7 @@ fn voice_button(state: &Listen) -> Element<'_, Message> {
     } else {
         ("Download", Some(Message::Setting(Setting::VoiceDownload)))
     };
-    let button = button(label_w(text, metrics::font_sm(), t.foreground, Weight::Semibold))
+    let button = button(button_label(text, metrics::font_sm(), Weight::Semibold))
         .padding(Padding::from([6.0, 10.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg);

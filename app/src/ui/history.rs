@@ -124,7 +124,7 @@ pub fn mixes(state: &Listen) -> Element<'_, Message> {
         page = page.push(
             button(
                 column![
-                    label_w(kind.title(), metrics::font_lg(), t.foreground, Weight::Semibold),
+                    super::button_label(kind.title(), metrics::font_lg(), Weight::Semibold),
                     label(detail, metrics::font_sm(), t.muted),
                 ]
                 .spacing(metrics::space_xs()),

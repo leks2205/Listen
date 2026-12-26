@@ -5,7 +5,7 @@ use crate::app::updater::{InstallMode, Phase, UpdateMsg, Version, detect_install
 use crate::app::{Listen, Message};
 use crate::style::{self, metrics};
 use crate::ui::overlay::ModalParts;
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label};
 use iced::font::Weight;
 use iced::widget::{button, column, container, scrollable};
 use iced::{Element, Length, Padding};
@@ -43,14 +43,9 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
     let u = &state.adv.update;
     let rel = u.available.as_ref()?;
     let button_for = |text: &'static str, msg: Option<UpdateMsg>, primary: bool| -> Element<'_, Message> {
-        let b = button(label_w(
-            text,
-            metrics::font_md(),
-            if primary { iced::Color::WHITE } else { t.foreground },
-            Weight::Semibold,
-        ))
-        .padding(Padding::from([8.0, 16.0]))
-        .on_press_maybe(msg.map(Message::Update));
+        let b = button(button_label(text, metrics::font_md(), Weight::Semibold))
+            .padding(Padding::from([8.0, 16.0]))
+            .on_press_maybe(msg.map(Message::Update));
         if primary {
             b.style(style::primary_button(t)).into()
         } else {

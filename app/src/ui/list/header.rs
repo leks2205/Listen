@@ -796,10 +796,10 @@ fn popup_box<'a>(state: &Listen, width: f32, body: Element<'a, Message>) -> Elem
     }))
 }
 
-/// The sort dropdown and the collections list over `root`.
+/// The sort dropdown and the collections list over `root`, which stays the first child of a stack.
 pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    let Some(popup) = &state.list_queries.popup else { return root };
+    let Some(popup) = &state.list_queries.popup else { return iced::widget::stack![root].into() };
     let close = query(ListQueryMsg::ClosePopup);
     match popup {
         Popup::Sort { list, at } => {

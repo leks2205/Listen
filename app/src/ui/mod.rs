@@ -2,6 +2,7 @@
 
 pub mod album_detail;
 pub mod albums;
+pub mod aligned;
 pub mod app_menu;
 pub mod artist_detail;
 pub mod artists;
@@ -53,6 +54,7 @@ pub mod song_links;
 pub mod songs;
 pub mod tip;
 pub mod title_bar;
+pub mod unheard;
 pub mod update_dialog;
 pub mod visualizer;
 pub mod waveform;
@@ -234,6 +236,17 @@ pub fn label_w<'a>(
     weight: Weight,
 ) -> Text<'a> {
     text_in(content, font(weight)).size(size).color(color).wrapping(Wrapping::None)
+}
+
+/// Like [`label_w`] for the label of a button: it takes the button's text colour, which is dimmed while the
+/// button has nothing to do. A label with a colour of its own keeps it and looks pressable all the time.
+pub fn button_label<'a>(content: impl text::IntoFragment<'a>, size: f32, weight: Weight) -> Text<'a> {
+    text_in(content, font(weight)).size(size).wrapping(Wrapping::None)
+}
+
+/// [`button_label`] for user data, never translated.
+pub fn data_button_label<'a>(content: impl text::IntoFragment<'a>, size: f32, weight: Weight) -> Text<'a> {
+    verbatim(content, font(weight)).size(size).wrapping(Wrapping::None)
 }
 
 /// Single-line user data (a title, a name) in Inter at `size` px, never translated.

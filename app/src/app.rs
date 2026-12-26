@@ -5160,8 +5160,9 @@ impl Listen {
                 .into()
         };
         let custom_bar = self.config.settings.window.custom_title_bar;
-        let content: Element<'_, Message> =
-            if custom_bar { column![ui::title_bar::view(self), ui::divider_h(t), body].into() } else { body };
+        // The page keeps its place in the tree with and without the bar, and with it its scroll position.
+        let bar = if custom_bar { column![ui::title_bar::view(self), ui::divider_h(t)] } else { column![] };
+        let content = column![bar, body];
         let root: Element<'_, Message> = container(content)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -5180,8 +5181,11 @@ impl Listen {
         // Touchpad momentum for every scrollable in the window.
         let factor = ui::kinetic::factor(self.config.settings.appearance.scroll_speed, self.scale_factor);
         let root: Element<'_, Message> = ui::kinetic::kinetic(root, factor).into();
-        let root =
-            if custom_bar && self.screenshot.is_none() { ui::title_bar::resize_edges(root) } else { root };
+        let root = if custom_bar && self.screenshot.is_none() {
+            ui::title_bar::resize_edges(root)
+        } else {
+            iced::widget::stack![root].into()
+        };
         ui::right_click::right_clicks(root).into()
     }
 }
