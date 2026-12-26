@@ -633,6 +633,10 @@ pub struct Listen {
     connecting_behind: std::collections::HashSet<ServerId>,
     /// The server `connecting` is about (`None`: the active one).
     connecting_to: Option<ServerId>,
+    /// The number of the newest connect of a server and whether it still runs; none once the server is
+    /// connected. See `Message::ConnectDone`.
+    connects: std::collections::HashMap<ServerId, (u64, bool)>,
+    connect_count: u64,
     pub images: Images,
     http: reqwest::Client,
     /// For servers set to ignore certificate errors (artwork).
@@ -953,6 +957,9 @@ pub enum Message {
     Login(LoginMsg),
     LoggedIn(Result<(ServerConfig, String, SourceHandle), String>),
     Connected(ServerId, Result<SourceHandle, String>),
+    /// The answer of the connect with this number. It counts only while nothing newer took its place:
+    /// another connect, a changed entry or its removal.
+    ConnectDone(u64, ServerId, Result<SourceHandle, String>),
     /// Browse another configured server.
     SwitchServer(ServerId),
     /// Scans a local folder again (files added, removed or retagged). `full`
@@ -1321,6 +1328,8 @@ impl Listen {
             connecting: false,
             connecting_behind: Default::default(),
             connecting_to: None,
+            connects: Default::default(),
+            connect_count: 0,
             http,
             insecure_http,
             decks: decks::Decks::default(),
@@ -1875,7 +1884,20 @@ impl Listen {
         self.config.music_dirs.remove(&id.0);
         self.sources.remove(id);
         self.library_cache.remove(id);
+        self.connects.remove(id);
         self.connect_ended(id);
+    }
+
+    /// Runs a connect of `id`.
+    fn connect_task(
+        &mut self,
+        id: ServerId,
+        connect: impl Future<Output = Result<SourceHandle, String>> + Send + 'static,
+    ) -> Task<Message> {
+        self.connect_count += 1;
+        let number = self.connect_count;
+        self.connects.insert(id.clone(), (number, true));
+        Task::perform(connect, move |r| Message::ConnectDone(number, id.clone(), r))
     }
 
     /// The user waits for `id` now; one waited for before goes on in the background.
@@ -1937,30 +1959,27 @@ impl Listen {
         };
         self.connect_begins(&id);
         let options = self.config.options_of(&id);
-        Task::perform(
-            async move {
-                let mut failures = 0;
-                loop {
-                    match Self::connect_source(server.clone(), secret.clone(), options, false).await {
-                        Ok(handle) => return Ok(handle),
-                        Err(e) => {
-                            failures += 1;
-                            let Some(delay) = STARTUP_RETRY_DELAYS.get(failures - 1) else {
-                                tracing::warn!("start-up connect to {} failed, giving up: {e}", server.id.0);
-                                return Err(e);
-                            };
-                            tracing::warn!(
-                                "start-up connect to {} failed (attempt {failures}), retrying in {} s: {e}",
-                                server.id.0,
-                                delay.as_secs()
-                            );
-                            tokio::time::sleep(*delay).await;
-                        }
+        self.connect_task(id, async move {
+            let mut failures = 0;
+            loop {
+                match Self::connect_source(server.clone(), secret.clone(), options, false).await {
+                    Ok(handle) => return Ok(handle),
+                    Err(e) => {
+                        failures += 1;
+                        let Some(delay) = STARTUP_RETRY_DELAYS.get(failures - 1) else {
+                            tracing::warn!("start-up connect to {} failed, giving up: {e}", server.id.0);
+                            return Err(e);
+                        };
+                        tracing::warn!(
+                            "start-up connect to {} failed (attempt {failures}), retrying in {} s: {e}",
+                            server.id.0,
+                            delay.as_secs()
+                        );
+                        tokio::time::sleep(*delay).await;
                     }
                 }
-            },
-            move |r| Message::Connected(id.clone(), r),
-        )
+            }
+        })
     }
 
     /// The stored credential; local folders have none.
@@ -1988,9 +2007,7 @@ impl Listen {
         let id = server.id.clone();
         let options = self.config.options_of(&id);
         self.connecting_behind.insert(id.clone());
-        Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
-            Message::Connected(id.clone(), r)
-        })
+        self.connect_task(id, Self::connect_source(server, secret, options, full_scan))
     }
 
     /// Connects a configured server with its stored credentials.
@@ -2013,9 +2030,7 @@ impl Listen {
         };
         self.connect_begins(&id);
         let options = self.config.options_of(&id);
-        Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
-            Message::Connected(id.clone(), r)
-        })
+        self.connect_task(id, Self::connect_source(server, secret, options, full_scan))
     }
 
     /// Looks for a browser that is signed in to YouTube (off the UI thread).
@@ -4351,7 +4366,23 @@ impl Listen {
                 self.login.busy = false;
                 self.login.error = Some(e);
             }
+            Message::ConnectDone(number, id, result) => {
+                let counts = match self.connects.get_mut(&id) {
+                    Some((newest, running)) if *newest == number => {
+                        *running = false;
+                        true
+                    }
+                    // The newest one failed: an older one that works still helps.
+                    Some((_, false)) => result.is_ok(),
+                    _ => false,
+                };
+                if counts {
+                    return self.update(Message::Connected(id, result));
+                }
+                tracing::info!("an outdated connect to {} ended", id.0);
+            }
             Message::Connected(id, Ok(handle)) => {
+                self.connects.remove(&id);
                 self.connect_ended(&id);
                 // What is kept of its library was read before.
                 self.lists.forget_albums(&id);

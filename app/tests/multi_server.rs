@@ -289,3 +289,47 @@ fn every_connect_ends() {
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
 }
+
+/// A connect that was started before its server was edited or removed changes nothing any more.
+#[test]
+fn only_the_newest_connect_counts() {
+    let a = ServerId("a".into());
+    let done = |n: u64, s: &str| Message::ConnectDone(n, ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |n: u64| Message::ConnectDone(n, ServerId("a".into()), Err("no answer".into()));
+    let rescan = || Message::RescanServer(ServerId("a".into()), false);
+    let start = |servers: &[&str]| {
+        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        state.config.servers = servers.iter().map(|s| local(s)).collect();
+        let _ = state.update(Message::Connected(ServerId("a".into()), Ok(SourceHandle(source("a")))));
+        state
+    };
+    // Its folder was changed while the old one was read.
+    let mut state = start(&["a"]);
+    let _ = state.update(rescan());
+    let edited = source("a");
+    let _ = state.update(Message::Connected(a.clone(), Ok(SourceHandle(edited.clone()))));
+    assert!(!state.still_connecting(&a));
+    let _ = state.update(done(1, "a"));
+    assert!(Arc::ptr_eq(&state.sources[&a], &edited), "not the old folder again");
+    // Two at once: the newer one is waited for, the older one only helps when that failed.
+    let _ = (state.update(rescan()), state.update(rescan()));
+    let _ = state.update(done(2, "a"));
+    assert!(state.still_connecting(&a) && Arc::ptr_eq(&state.sources[&a], &edited));
+    let _ = (state.update(failed(3)), state.update(done(2, "a")));
+    assert!(!state.still_connecting(&a) && !Arc::ptr_eq(&state.sources[&a], &edited));
+    // The only server is removed during its scan.
+    for answer in [done(1, "a"), failed(1)] {
+        let mut state = start(&["a"]);
+        let _ = (state.update(rescan()), state.update(Message::RemoveServer(a.clone())));
+        assert!(!state.connecting && state.needs_login());
+        let _ = state.update(answer);
+        assert!(state.needs_login() && state.sources.is_empty() && state.servers.failure.is_none());
+        assert_eq!(state.config.active_server, None);
+    }
+    // With another one, that one is opened.
+    let mut state = start(&["a", "b"]);
+    let _ = (state.update(rescan()), state.update(Message::RemoveServer(a.clone())));
+    let _ = (state.update(done(1, "a")), state.update(done(2, "b")));
+    assert_eq!(state.config.active_server, Some(ServerId("b".into())));
+    assert!(!state.connecting && !state.sources.contains_key(&a));
+}
