@@ -3,9 +3,12 @@
 //!
 //! - A later Play, Pause, Stop or Clear calls an earlier Play off; its answer, and its error, are dropped.
 //! - Added songs are never lost, only a Clear or a Play asked for after them calls them off. They wait for a
-//!   Play asked for before them, which replaces the queue. After a Pause or Stop they start nothing.
+//!   Play asked for before them, which replaces the queue, and for the answer to "Replace the queue?".
+//!   After a Pause or Stop they start nothing.
 
 use super::menu::{MenuAction, MenuMsg};
+use super::overlay::{Confirm, Modal};
+use super::queue_ui::QueueMsg;
 use super::*;
 
 #[derive(Default)]
@@ -20,7 +23,9 @@ pub(super) struct Asks {
     queue: u64,
     /// The Play still on its way.
     coming: Option<u64>,
-    /// Added songs that wait for it.
+    /// The Play that asks whether it may replace the queue.
+    question: Option<u64>,
+    /// Added songs that wait for one of the two.
     held: Vec<(u64, Message)>,
 }
 
@@ -70,6 +75,11 @@ impl Asks {
     /// A Play is on its way.
     pub(super) fn play_coming(&self) -> bool {
         self.coming.is_some()
+    }
+
+    /// The queue may be about to go: songs added now have to wait.
+    fn queue_may_go(&self) -> bool {
+        self.coming.is_some() || self.question.is_some()
     }
 
     /// Whether what was asked for as `number` was called off since.
@@ -122,7 +132,7 @@ impl Listen {
         if self.asks.coming == Some(number) {
             self.asks.coming = None;
         }
-        if ask == Ask::Add && self.asks.coming.is_some() {
+        if ask == Ask::Add && self.asks.queue_may_go() {
             self.asks.held.push((number, message));
             return Task::none();
         }
@@ -132,9 +142,29 @@ impl Listen {
         task
     }
 
+    /// Asks before a Play replaces the queue. An earlier Play is called off already: this one was chosen last.
+    pub(super) fn ask_to_replace(&mut self, replace: QueueMsg) -> Task<Message> {
+        self.asks.question = Some(self.asks.player());
+        let text = "Playing this replaces the songs in your queue.";
+        let confirm = Confirm::new("Replace the queue?", text, Message::Queue(replace));
+        self.confirm(confirm.labels("Replace", "Cancel"));
+        Task::none()
+    }
+
+    /// "Replace" was chosen: `play` replaces the queue. Songs added since the question came up follow it.
+    pub(super) fn replace_confirmed(
+        &mut self,
+        play: impl FnOnce(&mut Self) -> Task<Message>,
+    ) -> Task<Message> {
+        let asked = self.asks.question.take().map_or(u64::MAX, |n| n.max(self.asks.queue));
+        let task = self.without_queue_confirm(play);
+        self.asks.queue = self.asks.queue.min(asked);
+        task
+    }
+
     /// Adding `songs` right now would lose them to a Play still on its way: they are added after it.
     pub(super) fn add_after_play(&mut self, action: &MenuAction, songs: &[Song]) -> bool {
-        let waits = action.ask() == Some(Ask::Add) && self.asks.coming.is_some();
+        let waits = action.ask() == Some(Ask::Add) && self.asks.queue_may_go();
         if waits {
             let number = self.asks.number();
             let add = MenuMsg::Songs(action.clone(), Ok(songs.to_vec()));
@@ -145,7 +175,10 @@ impl Listen {
 
     /// Adds the songs that waited for a Play, once it is there or called off.
     pub(super) fn asks_settle(&mut self) -> Task<Message> {
-        if self.asks.coming.is_some() || self.asks.held.is_empty() {
+        if !matches!(self.overlay.modal, Some(Modal::Confirm(_))) {
+            self.asks.question = None; // cancelled
+        }
+        if self.asks.queue_may_go() || self.asks.held.is_empty() {
             return Task::none();
         }
         let held = std::mem::take(&mut self.asks.held);
@@ -156,9 +189,9 @@ impl Listen {
 #[cfg(test)]
 mod tests {
     use super::super::menu::MenuTarget;
+    use super::super::overlay::OverlayMsg;
     use super::super::test_server::{connected, notices, playlist, run, song};
     use super::*;
-    use crate::app::queue_ui::QueueMsg;
 
     /// The song "old" plays; the lists "a" and "b" are on the server.
     fn playing() -> Listen {
@@ -311,6 +344,36 @@ mod tests {
         run(&mut s, play);
         assert_eq!(queue(&s), ["old", "b1", "b2", "a1", "a2"]);
         assert_eq!(notices(&s).iter().filter(|n| n.contains("not found")).count(), 1, "{:?}", notices(&s));
+    }
+
+    #[test]
+    fn songs_added_around_the_question_about_the_queue_are_not_lost() {
+        // Added songs play before the rest of a list.
+        let added = ["early", "b1", "b2", "late"];
+        for (answer, first, rest) in
+            [(OverlayMsg::Confirmed, "a1", &["a2"][..]), (OverlayMsg::CloseModal, "old", &[])]
+        {
+            let mut s = playing();
+            s.config.settings.queue.confirm_queue_changes = true;
+            let play = choose(&mut s, MenuAction::Play, "a");
+            let add = choose(&mut s, MenuAction::AddToQueue, "b");
+            let early = s.apply_to_songs(MenuAction::AddToQueue, vec![song("early")]);
+            run(&mut s, early);
+            run(&mut s, play);
+            assert!(s.overlay.modal.is_some(), "it asks");
+            // While the question is open, too: the fetched ones, a phone's.
+            run(&mut s, add);
+            let late = s.apply_to_songs(MenuAction::AddToQueue, vec![song("late")]);
+            run(&mut s, late);
+            let task = s.update(Message::Overlay(answer));
+            run(&mut s, task);
+            assert_eq!(queue(&s), [&[first], &added[..], rest].concat());
+            assert!(s.playback.playing);
+            // Later ones go in at once.
+            let more = s.apply_to_songs(MenuAction::AddToQueue, vec![song("more")]);
+            run(&mut s, more);
+            assert_eq!(queue(&s), [&[first], &added[..], &["more"], rest].concat());
+        }
     }
 
     #[test]

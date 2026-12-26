@@ -459,29 +459,11 @@ impl Listen {
     }
 
     pub(super) fn queue_confirm_play(&mut self, songs: Vec<Song>, start: usize) -> Task<Message> {
-        self.asks.player(); // chosen last, though the question is still open
-        self.confirm(
-            Confirm::new(
-                "Replace the queue?",
-                "Playing this replaces the songs in your queue.",
-                Message::Queue(QueueMsg::PlayConfirmed(songs, start)),
-            )
-            .labels("Replace", "Cancel"),
-        );
-        Task::none()
+        self.ask_to_replace(QueueMsg::PlayConfirmed(songs, start))
     }
 
     pub(super) fn queue_confirm_apply(&mut self, action: MenuAction, songs: Vec<Song>) -> Task<Message> {
-        self.asks.player();
-        self.confirm(
-            Confirm::new(
-                "Replace the queue?",
-                "Playing this replaces the songs in your queue.",
-                Message::Queue(QueueMsg::ApplyConfirmed(action, songs)),
-            )
-            .labels("Replace", "Cancel"),
-        );
-        Task::none()
+        self.ask_to_replace(QueueMsg::ApplyConfirmed(action, songs))
     }
 
     // ---- the server's play queue -------------------------------------------------
@@ -728,16 +710,10 @@ impl Listen {
                 }
             }
             QueueMsg::PlayConfirmed(songs, start) => {
-                self.queue_ui.bypass_confirm = true;
-                let task = self.play_picked(songs, start);
-                self.queue_ui.bypass_confirm = false;
-                return task;
+                return self.replace_confirmed(|s| s.play_picked(songs, start));
             }
             QueueMsg::ApplyConfirmed(action, songs) => {
-                self.queue_ui.bypass_confirm = true;
-                let task = self.apply_to_songs(action, songs);
-                self.queue_ui.bypass_confirm = false;
-                return task;
+                return self.replace_confirmed(|s| s.apply_to_songs(action, songs));
             }
             QueueMsg::Setting(change) => return self.queue_setting(change),
         }
