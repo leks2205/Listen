@@ -1,4 +1,4 @@
-//! Hearts, stars and follows. Every button, menu, key and remote goes through [`Listen::set_mark`]: each
+//! Hearts, stars and follows. Every button, menu, key and remote goes through [`Listen::set_marks`]: each
 //! list that shows the item changes at once, the server is told, and a refusal takes it back everywhere.
 //! A list with songs, albums or artists of its own belongs in `songs_mut`, `albums_mut` or `artists_mut`.
 
@@ -15,6 +15,18 @@ pub struct Item {
     pub kind: ItemKind,
     pub server: ServerId,
     pub id: String,
+}
+
+impl Item {
+    pub fn song(s: &Song) -> Self {
+        Self { kind: ItemKind::Song, server: s.server_id.clone(), id: s.id.clone() }
+    }
+    pub fn album(a: &Album) -> Self {
+        Self { kind: ItemKind::Album, server: a.server_id.clone(), id: a.id.clone() }
+    }
+    pub fn artist(a: &Artist) -> Self {
+        Self { kind: ItemKind::Artist, server: a.server_id.clone(), id: a.id.clone() }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +78,7 @@ impl Likes {
             return;
         }
         for s in songs {
-            let item = Item { kind: ItemKind::Song, server: s.server_id.clone(), id: s.id.clone() };
+            let item = Item::song(s);
             for kind in [Mark::Heart(false), Mark::Stars(0)] {
                 if let Some(mark) = self.set.get(&(item.clone(), std::mem::discriminant(&kind))) {
                     mark.put(&mut s.favorite, &mut s.rating);
@@ -79,25 +91,40 @@ impl Likes {
 impl Listen {
     /// Likes or unlikes a song.
     pub(super) fn set_song_favorite(&mut self, song: &Song, favorite: bool) -> Task<Message> {
-        if !self.sources.contains_key(&song.server_id) {
-            return Task::none();
+        self.set_songs_favorite(std::iter::once(song), favorite)
+    }
+
+    /// Likes or unlikes songs.
+    pub(super) fn set_songs_favorite<'a>(
+        &mut self,
+        songs: impl Iterator<Item = &'a Song>,
+        favorite: bool,
+    ) -> Task<Message> {
+        let songs: Vec<&Song> = songs.filter(|s| self.sources.contains_key(&s.server_id)).collect();
+        let items: Vec<Item> = songs.iter().map(|s| Item::song(s)).collect();
+        if favorite {
+            // A song no list holds still goes to the Favorites page.
+            let mut held = vec![false; items.len()];
+            self.visit(&items, &mut |i, _, _| held[i] = true);
+            for (song, _) in songs.iter().zip(held).filter(|(_, held)| !held) {
+                remember_removed(&mut self.extra.removed_songs, (0, Song::clone(song)));
+            }
         }
-        let item = Item { kind: ItemKind::Song, server: song.server_id.clone(), id: song.id.clone() };
-        // A song no list holds still goes to the Favorites page.
-        let mut held = false;
-        self.songs_mut(&mut |s| held |= s.id == song.id && s.server_id == song.server_id);
-        if favorite && !held {
-            remember_removed(&mut self.extra.removed_songs, (0, song.clone()));
-        }
-        self.set_mark(item, Mark::Heart(favorite))
+        self.set_marks(items, Mark::Heart(favorite))
     }
 
     /// Rates a song (0 clears); sources without ratings (YouTube Music) ignore it.
     pub(super) fn rate_song(&mut self, song: &Song, stars: u8) -> Task<Message> {
-        if song.source == SourceKind::YouTubeMusic {
-            return Task::none();
-        }
-        self.set_item_rating(ItemKind::Song, &song.server_id, &song.id, stars)
+        self.rate_songs(std::iter::once(song), stars)
+    }
+
+    pub(super) fn rate_songs<'a>(
+        &mut self,
+        songs: impl Iterator<Item = &'a Song>,
+        stars: u8,
+    ) -> Task<Message> {
+        let rated = songs.filter(|s| s.source != SourceKind::YouTubeMusic);
+        self.set_items_rating(rated.map(Item::song).collect(), stars)
     }
 
     /// Favourites or un-favourites an album or artist.
@@ -108,10 +135,13 @@ impl Listen {
         id: &str,
         favorite: bool,
     ) -> Task<Message> {
-        if kind == ItemKind::Song || !(self.demo || self.can_favorite_items(server)) {
-            return Task::none();
-        }
-        self.set_mark(Item { kind, server: server.clone(), id: id.into() }, Mark::Heart(favorite))
+        self.set_items_favorite(vec![Item { kind, server: server.clone(), id: id.into() }], favorite)
+    }
+
+    /// The same for items of one kind.
+    pub fn set_items_favorite(&mut self, mut items: Vec<Item>, favorite: bool) -> Task<Message> {
+        items.retain(|i| i.kind != ItemKind::Song && (self.demo || self.can_favorite_items(&i.server)));
+        self.set_marks(items, Mark::Heart(favorite))
     }
 
     /// Rates an item (0 clears); sources without ratings ignore it.
@@ -122,38 +152,47 @@ impl Listen {
         id: &str,
         stars: u8,
     ) -> Task<Message> {
+        self.set_items_rating(vec![Item { kind, server: server.clone(), id: id.into() }], stars)
+    }
+
+    /// The same for items of one kind.
+    pub fn set_items_rating(&mut self, mut items: Vec<Item>, stars: u8) -> Task<Message> {
         let rates = |s: &Arc<dyn MusicSource>| {
             s.kind() != SourceKind::YouTubeMusic && s.capabilities().contains(Capabilities::RATINGS)
         };
-        if !(self.demo || self.sources.get(server).is_some_and(rates)) {
-            return Task::none();
-        }
-        self.set_mark(Item { kind, server: server.clone(), id: id.into() }, Mark::Stars(stars.min(5)))
+        items.retain(|i| self.demo || self.sources.get(&i.server).is_some_and(rates));
+        self.set_marks(items, Mark::Stars(stars.min(5)))
     }
 
-    /// Shows the change at once and tells the server.
-    fn set_mark(&mut self, item: Item, mark: Mark) -> Task<Message> {
+    /// Shows the change of these items (of one kind) at once and tells the server.
+    fn set_marks(&mut self, items: Vec<Item>, mark: Mark) -> Task<Message> {
         // Lists can disagree about an item they loaded at different times.
-        let (mut before, mut held) = (None, false);
-        self.visit(&item, &mut |heart, stars| {
-            held = true;
-            before = before.or(Some(mark.of(*heart, *stars)).filter(|m| *m != mark));
+        let mut before: Vec<(Option<Mark>, bool)> = vec![(None, false); items.len()];
+        self.visit(&items, &mut |i, heart, stars| {
+            let (before, held) = &mut before[i];
+            *held = true;
+            *before = before.or(Some(mark.of(*heart, *stars)).filter(|m| *m != mark));
         });
+        self.show_marks(&items, mark, false);
+        if self.demo {
+            return Task::none();
+        }
         let unknown = match mark {
             Mark::Heart(on) => Mark::Heart(!on),
             Mark::Stars(_) => Mark::Stars(0),
         };
-        let before = before.unwrap_or(if held { mark } else { unknown });
-        self.show_mark(&item, mark, false);
-        if self.demo {
-            return Task::none();
+        let mut sent = Vec::new();
+        for (item, (before, held)) in items.into_iter().zip(before) {
+            let key = (item.clone(), std::mem::discriminant(&mark));
+            match self.likes.sent.get_mut(&key) {
+                Some(sent) => sent.wanted = mark,
+                None => {
+                    let before = before.unwrap_or(if held { mark } else { unknown });
+                    sent.push(self.send_mark(item, mark, before));
+                }
+            }
         }
-        let key = (item.clone(), std::mem::discriminant(&mark));
-        if let Some(sent) = self.likes.sent.get_mut(&key) {
-            sent.wanted = mark;
-            return Task::none();
-        }
-        self.send_mark(item, mark, before)
+        Task::batch(sent)
     }
 
     fn send_mark(&mut self, item: Item, mark: Mark, before: Mark) -> Task<Message> {
@@ -200,7 +239,7 @@ impl Listen {
             return self.send_mark(item, wanted, mark);
         }
         // Again: a list can have been loaded since, from before the change.
-        self.show_mark(&item, mark, false);
+        self.show_marks(std::slice::from_ref(&item), mark, false);
         let ytm = self.sources.get(&item.server).is_some_and(|s| s.kind() == SourceKind::YouTubeMusic);
         let text = match (mark, ytm, item.kind) {
             (Mark::Stars(0), ..) => "Rating cleared.".to_string(),
@@ -225,17 +264,16 @@ impl Listen {
             Some(wanted) => return self.send_mark(item.clone(), wanted, before),
             None => {}
         }
-        self.show_mark(item, before, true);
+        self.show_marks(std::slice::from_ref(item), before, true);
         self.toast_error(error.to_string());
         Task::none()
     }
 
     /// The server took the hearts of these songs along with another change.
     pub(super) fn songs_lost_hearts(&mut self, server: &ServerId, ids: Vec<String>) {
-        for id in ids {
-            let item = Item { kind: ItemKind::Song, server: server.clone(), id };
-            self.show_mark(&item, Mark::Heart(false), false);
-        }
+        let song = |id| Item { kind: ItemKind::Song, server: server.clone(), id };
+        let items: Vec<Item> = ids.into_iter().map(song).collect();
+        self.show_marks(&items, Mark::Heart(false), false);
     }
 
     /// The change of this kind has its answer. Returns what was clicked while it was on its way.
@@ -244,42 +282,41 @@ impl Listen {
         (sent.wanted != sent.mark).then_some(sent.wanted)
     }
 
-    /// Every loaded copy of the item gets the mark, and the favorites follow. `back`: a refused change is
-    /// undone, the item returns to its row.
-    fn show_mark(&mut self, item: &Item, mark: Mark, back: bool) {
-        self.likes.set.insert((item.clone(), std::mem::discriminant(&mark)), mark);
+    /// Every loaded copy of the items (of one kind) gets the mark, and the favorites follow. `back`: a refused
+    /// change is undone, the item returns to its row.
+    fn show_marks(&mut self, items: &[Item], mark: Mark, back: bool) {
+        for item in items {
+            self.likes.set.insert((item.clone(), std::mem::discriminant(&mark)), mark);
+        }
         if let Mark::Heart(on) = mark {
-            self.favorites_follow(item, on, back);
+            self.favorites_follow(items, on, back);
         }
         let mut changed = false;
-        self.visit(item, &mut |heart, stars| {
+        self.visit(items, &mut |_, heart, stars| {
             changed |= mark.of(*heart, *stars) != mark;
             mark.put(heart, stars);
         });
-        if changed && item.kind == ItemKind::Song {
+        if changed && items[0].kind == ItemKind::Song {
             // Their rows can be filtered and sorted by it.
             self.album_rows_sync();
             self.playlist_rows_sync();
         }
     }
 
-    /// Runs `f` on the heart and the stars of every loaded copy of the item.
-    fn visit(&mut self, item: &Item, f: &mut dyn FnMut(&mut bool, &mut Option<u8>)) {
-        match item.kind {
+    /// Runs `f` on the heart and the stars of every loaded copy of the items (of one kind), with the place of
+    /// the item in `items`. The lists are gone through once, however many items there are.
+    fn visit(&mut self, items: &[Item], f: &mut dyn FnMut(usize, &mut bool, &mut Option<u8>)) {
+        let Some(kind) = items.first().map(|i| i.kind) else { return };
+        let find = Places::of(items);
+        match kind {
             ItemKind::Song => self.songs_mut(&mut |s| {
-                if s.id == item.id && s.server_id == item.server {
-                    f(&mut s.favorite, &mut s.rating);
-                }
+                find.each(&s.server_id, &s.id, |i| f(i, &mut s.favorite, &mut s.rating));
             }),
             ItemKind::Album => self.albums_mut(&mut |a| {
-                if a.id == item.id && a.server_id == item.server {
-                    f(&mut a.favorite, &mut a.rating);
-                }
+                find.each(&a.server_id, &a.id, |i| f(i, &mut a.favorite, &mut a.rating));
             }),
             ItemKind::Artist => self.artists_mut(&mut |a| {
-                if a.id == item.id && a.server_id == item.server {
-                    f(&mut a.favorite, &mut a.rating);
-                }
+                find.each(&a.server_id, &a.id, |i| f(i, &mut a.favorite, &mut a.rating));
             }),
         }
     }
@@ -356,40 +393,70 @@ impl Listen {
     }
 
     /// The Favorites page follows in place: what is not a favorite any more leaves, a new one goes on top.
-    fn favorites_follow(&mut self, item: &Item, on: bool, back: bool) {
+    fn favorites_follow(&mut self, items: &[Item], on: bool, back: bool) {
         // It shows the active server's.
-        if self.config.active_server.as_ref().is_some_and(|active| *active != item.server) {
-            return;
-        }
-        let (tab, changed) = match item.kind {
+        let active = self.config.active_server.as_ref();
+        let items = items.iter().filter(|i| active.is_none_or(|active| *active == i.server));
+        let items: Vec<Item> = items.cloned().collect();
+        let Some(kind) = items.first().map(|i| i.kind) else { return };
+        let find = Places::of(&items);
+        let (tab, changed) = match kind {
             // A page that is not loaded yet is loaded with it on the next visit.
             ItemKind::Song if !self.library.favorites_loaded => return,
             ItemKind::Song => {
-                let same = |s: &Song| s.id == item.id && s.server_id == item.server;
-                let mut known = None;
-                self.songs_mut(&mut |x| keep_first(&mut known, x, same));
+                let mut known = vec![None; items.len()];
+                self.songs_mut(&mut |x| find.each(&x.server_id, &x.id, |i| keep_first(&mut known[i], x)));
                 let (list, gone) = (&mut self.library.favorites, &mut self.extra.removed_songs);
-                (FavoritesTab::Songs, follow(list, gone, same, known, on, back))
+                let same = |s: &Song, i: &Item| s.id == i.id && s.server_id == i.server;
+                (FavoritesTab::Songs, follow(list, gone, &items, same, known, on, back))
             }
             ItemKind::Album => {
-                let same = |a: &Album| a.id == item.id && a.server_id == item.server;
-                let mut known = None;
-                self.albums_mut(&mut |x| keep_first(&mut known, x, same));
+                let mut known = vec![None; items.len()];
+                self.albums_mut(&mut |x| find.each(&x.server_id, &x.id, |i| keep_first(&mut known[i], x)));
                 let (list, gone) = (&mut self.extra.fav_albums, &mut self.extra.removed_albums);
-                (FavoritesTab::Albums, follow(list, gone, same, known, on, back))
+                let same = |a: &Album, i: &Item| a.id == i.id && a.server_id == i.server;
+                (FavoritesTab::Albums, follow(list, gone, &items, same, known, on, back))
             }
             ItemKind::Artist => {
-                let same = |a: &Artist| a.id == item.id && a.server_id == item.server;
-                let mut known = None;
-                self.artists_mut(&mut |x| keep_first(&mut known, x, same));
+                let mut known = vec![None; items.len()];
+                self.artists_mut(&mut |x| find.each(&x.server_id, &x.id, |i| keep_first(&mut known[i], x)));
                 let (list, gone) = (&mut self.extra.fav_artists, &mut self.extra.removed_artists);
-                (FavoritesTab::Artists, follow(list, gone, same, known, on, back))
+                let same = |a: &Artist, i: &Item| a.id == i.id && a.server_id == i.server;
+                (FavoritesTab::Artists, follow(list, gone, &items, same, known, on, back))
             }
         };
         if changed {
             // The rows moved: a selection would stand for other items.
             self.lists.reset(&ListId::Favorites(tab));
         }
+    }
+}
+
+/// Finds the items a row stands for.
+struct Places<'a> {
+    items: &'a [Item],
+    by_id: HashMap<&'a str, Vec<usize>>,
+}
+
+impl<'a> Places<'a> {
+    fn of(items: &'a [Item]) -> Self {
+        let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, item) in items.iter().enumerate() {
+            by_id.entry(&item.id).or_default().push(i);
+        }
+        Self { items, by_id }
+    }
+
+    fn each(&self, server: &ServerId, id: &str, mut f: impl FnMut(usize)) {
+        // Each answer of the server is about one item: cheaper to compare than to look up.
+        if let [item] = self.items {
+            if item.id == id && item.server == *server {
+                f(0);
+            }
+            return;
+        }
+        let same_id = self.by_id.get(id).into_iter().flatten().copied();
+        same_id.filter(|&i| self.items[i].server == *server).for_each(f);
     }
 }
 
@@ -425,36 +492,38 @@ fn library_artists(lib: &mut Library, f: &mut dyn FnMut(&mut Artist)) {
     lists.chain(lib.artist.as_mut().map(|d| &mut d.artist)).for_each(f);
 }
 
-fn keep_first<T: Clone>(found: &mut Option<T>, x: &T, same: impl Fn(&T) -> bool) {
-    if found.is_none() && same(x) {
-        *found = Some(x.clone());
-    }
+fn keep_first<T: Clone>(found: &mut Option<T>, x: &T) {
+    found.get_or_insert_with(|| x.clone());
 }
 
-/// Puts an item into a list of favorites or takes it out. `gone` keeps what left, with its row.
+/// Puts items into a list of favorites or takes them out. `gone` keeps what left, with its row.
 /// Returns whether the list changed.
 fn follow<T>(
     list: &mut Vec<T>,
     gone: &mut Vec<(usize, T)>,
-    same: impl Fn(&T) -> bool,
-    known: Option<T>,
+    items: &[Item],
+    same: impl Fn(&T, &Item) -> bool,
+    known: Vec<Option<T>>,
     on: bool,
     back: bool,
 ) -> bool {
-    let at = list.iter().position(&same);
-    if !on {
-        let Some(at) = at else { return false };
-        let item = list.remove(at);
-        remember_removed(gone, (at, item));
-        return true;
+    let mut changed = false;
+    for (item, known) in items.iter().zip(known) {
+        let at = list.iter().position(|x| same(x, item));
+        if !on {
+            let Some(at) = at else { continue };
+            remember_removed(gone, (at, list.remove(at)));
+        } else {
+            if at.is_some() {
+                continue;
+            }
+            let kept = gone.iter().position(|(_, x)| same(x, item)).map(|i| gone.remove(i));
+            let Some((row, x)) = kept.or_else(|| Some((0, known?))) else { continue };
+            list.insert(if back { row.min(list.len()) } else { 0 }, x);
+        }
+        changed = true;
     }
-    if at.is_some() {
-        return false;
-    }
-    let kept = gone.iter().position(|(_, x)| same(x)).map(|i| gone.remove(i));
-    let Some((row, item)) = kept.or_else(|| Some((0, known?))) else { return false };
-    list.insert(if back { row.min(list.len()) } else { 0 }, item);
-    true
+    changed
 }
 
 #[cfg(test)]
@@ -727,6 +796,36 @@ mod tests {
         assert!(kept.songs[0].favorite);
         assert_eq!(kept.albums[0].rating, Some(3));
         assert!(kept.artists.rows[0].favorite && kept.album_artists.rows[0].favorite);
+    }
+
+    #[test]
+    fn many_songs_liked_at_once_go_back_one_by_one_when_refused() {
+        use crate::app::menu::{MenuAction, MenuMsg, MenuTarget};
+        let (mut s, server) = everywhere();
+        let songs = [song("1"), song("2"), Song { favorite: true, ..song("x") }];
+        let open = |s: &mut Listen, songs: &[Song]| {
+            let _ = s.update(Message::Menu(MenuMsg::Open(MenuTarget::songs(songs))));
+        };
+        open(&mut s, &songs);
+        let task = s.update(Message::Menu(MenuMsg::Do(MenuAction::Favorite(true))));
+        assert_eq!(wrong(song_shown(&s), true, None), [], "at once");
+        assert_eq!(favorites(&s), ["2", "1", "x", "y", "z"]);
+        run(&mut s, task);
+        let mut told = server.told.lock().unwrap().clone();
+        told.sort();
+        assert_eq!(told, [r#"song ["1"] true"#, r#"song ["2"] true"#], "one was liked already");
+        assert_eq!(wrong(song_shown(&s), true, None), []);
+        // Now the server refuses.
+        refuse(&server);
+        let liked = s.library.songs.clone();
+        open(&mut s, &liked);
+        let task = s.update(Message::Menu(MenuMsg::Do(MenuAction::Favorite(false))));
+        assert_eq!(favorites(&s), ["x", "y", "z"]);
+        run(&mut s, task);
+        assert_eq!(wrong(song_shown(&s), true, None), []);
+        let mut back = favorites(&s);
+        back.sort();
+        assert_eq!(back, ["1", "2", "x", "y", "z"]);
     }
 
     #[test]

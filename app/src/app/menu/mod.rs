@@ -21,12 +21,12 @@ pub mod target;
 pub use entry::{Ctx, Entry, EntryKind};
 pub use target::{MenuTarget, TargetKind};
 
+use super::likes::Item;
 use super::list::{ListId, ListMsg};
 use super::{Listen, Message, Route, err};
 use iced::{Point, Task};
 use listen_core::model::{Playlist, ServerId, Song, SourceKind};
 use listen_core::settings::PlayBehavior;
-use listen_source::ItemKind;
 use rand::seq::SliceRandom;
 
 /// The open menu.
@@ -671,19 +671,16 @@ impl Listen {
 
     /// Rates every targeted item (0 clears); sources without ratings ignore it.
     fn rate_target(&mut self, target: MenuTarget, stars: u8) -> Task<Message> {
-        let tasks: Vec<_> = match target {
-            MenuTarget::Songs { songs, .. } => songs.iter().map(|s| self.rate_song(s, stars)).collect(),
-            MenuTarget::Albums(albums) => albums
-                .iter()
-                .map(|a| self.set_item_rating(ItemKind::Album, &a.server_id, &a.id, stars))
-                .collect(),
-            MenuTarget::Artists(artists) => artists
-                .iter()
-                .map(|a| self.set_item_rating(ItemKind::Artist, &a.server_id, &a.id, stars))
-                .collect(),
-            _ => Vec::new(),
-        };
-        Task::batch(tasks)
+        match target {
+            MenuTarget::Songs { songs, .. } => self.rate_songs(songs.iter(), stars),
+            MenuTarget::Albums(albums) => {
+                self.set_items_rating(albums.iter().map(Item::album).collect(), stars)
+            }
+            MenuTarget::Artists(artists) => {
+                self.set_items_rating(artists.iter().map(Item::artist).collect(), stars)
+            }
+            _ => Task::none(),
+        }
     }
 
     /// Runs `action` on every song of the target, fetching the songs of albums etc. first.
