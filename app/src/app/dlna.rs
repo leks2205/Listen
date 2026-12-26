@@ -643,7 +643,7 @@ impl Listen {
     }
 
     /// The renderer finished the song: the next one, or the end of the queue.
-    fn dlna_song_ended(&mut self) -> Task<Message> {
+    pub(super) fn dlna_song_ended(&mut self) -> Task<Message> {
         if let Some(cast) = self.dlna.cast.as_mut() {
             cast.seen_playing = false;
             cast.loaded = false;
@@ -651,6 +651,7 @@ impl Listen {
         if self.queue.peek_next().is_none() {
             self.playback.playing = false;
             self.playback.position = Duration::ZERO;
+            self.playback.halt();
             return Task::none();
         }
         let finished = self.queue.current().map(|i| i.song.title.clone());
@@ -694,6 +695,7 @@ impl Listen {
             Message::Stop => {
                 self.playback.playing = false;
                 self.playback.position = Duration::ZERO;
+                self.playback.halt();
                 self.waiting = None;
                 self.held = loading;
                 if let Some(c) = self.dlna.cast.as_mut() {

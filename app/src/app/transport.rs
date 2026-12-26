@@ -1741,6 +1741,56 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_or_stopped_song_played_from_the_middle_is_a_new_play() {
+        let heard = |s: &mut Listen, from: u64| {
+            for at in from..=from + 20 {
+                stream_event(s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+        };
+        for end in
+            ["alone", "with the sleep timer", "with a late report", "past the end by Next", "on a device"]
+        {
+            let mut s = live_on_long_songs(1);
+            s.config.settings.playback.scrobble_at_secs = 10;
+            if end == "with the sleep timer" {
+                s.sleep_timer = Some(crate::app::sleep_timer::SleepTimer::end_of_song());
+            }
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Restarted);
+            heard(&mut s, 0);
+            assert_eq!(s.history.entries.len(), 1, "{end}");
+            stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+            match end {
+                "past the end by Next" => drop(s.update(Message::Next)),
+                "on a device" => {
+                    let _ = s.dlna_song_ended();
+                    s.wait_at(Duration::ZERO); // and back to this computer
+                }
+                _ => ended(&mut s),
+            }
+            if end == "with a late report" {
+                stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+            }
+            let _ = s.update(Message::Seek(5.0));
+            assert!(press_play(&mut s).is_some(), "{end}");
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Restarted);
+            heard(&mut s, 5);
+            assert_eq!(s.history.entries.len(), 2, "{end}");
+        }
+        // Stop rewinds the song, which stays loaded: Play goes on with the play that was counted.
+        let mut s = live_on_long_songs(1);
+        s.config.settings.playback.scrobble_at_secs = 10;
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        heard(&mut s, 0);
+        let _ = s.update(Message::Stop);
+        assert_eq!(press_play(&mut s), None);
+        heard(&mut s, 0);
+        assert_eq!(s.history.entries.len(), 1);
+    }
+
+    #[test]
     fn each_lap_of_repeat_one_counts() {
         let mut s = live_on_long_songs(1);
         s.queue.repeat = Repeat::One;

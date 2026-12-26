@@ -239,8 +239,9 @@ impl Playback {
         self.halted = false;
     }
 
-    /// Stopped or ended: leaving the track now is not a skip (see `halted`).
+    /// Stopped or ended: leaving the track now is not a skip (see `halted`), and starting it again is a new play.
     pub(crate) fn halt(&mut self) {
+        self.heard = None;
         self.last_pos = None;
         self.halted = true;
     }
@@ -3212,7 +3213,9 @@ impl Listen {
                 let (s, mode) = (&settings.playback, settings.integrations.scrobble_mode);
                 let total = self.duration();
                 self.playback.track_played(pos);
-                self.playback.heard = self.queue.current().map(|i| i.uid);
+                if !self.playback.halted {
+                    self.playback.heard = self.queue.current().map(|i| i.uid);
+                }
                 if !self.playback.scrobbled
                     && total > Duration::ZERO
                     && mode.reached(s.scrobble_at_percent, s.scrobble_at_secs, self.playback.played, total)
