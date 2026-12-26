@@ -271,7 +271,8 @@ mod tests {
         }
         let size = std::fs::metadata(&new).unwrap().len();
         let began = std::time::Instant::now();
-        [&old, &new].map(|path| redact_file(path));
+        redact_file(&old);
+        redact_file(&new);
         assert!(began.elapsed() < std::time::Duration::from_secs(1), "{:?}", began.elapsed());
         assert!(!old.exists());
         assert_eq!(std::fs::metadata(&new).unwrap().len(), size, "a log of this version is kept");

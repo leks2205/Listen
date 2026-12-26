@@ -329,9 +329,39 @@ pub fn ellipsize_px(s: &str, max_px: f32, size: f32) -> String {
     format!("{}…", out.trim_end())
 }
 
-/// [`ellipsize_px`] for a bold title: bold letters are up to a tenth wider than the measure counts.
+/// [`ellipsize_px`] for a semibold or bold title, whose letters are up to a tenth wider than it counts: this one
+/// measures a text that may not fit. Not for the rows of a list, it takes longer.
 pub fn ellipsize_bold_px(s: &str, max_px: f32, size: f32) -> String {
-    ellipsize_px(s, max_px * 0.9, size)
+    if text_px(s, size) * 1.3 < max_px {
+        return s.to_string();
+    }
+    let mut room = max_px;
+    loop {
+        let cut = ellipsize_px(s, room, size);
+        let width = bold_px(&cut, size);
+        if width <= max_px || room <= size {
+            return cut;
+        }
+        room *= 0.99 * max_px / width;
+    }
+}
+
+/// The width of `s` in semibold or bold: a font that stands in for Hangul may be wider in either.
+fn bold_px(s: &str, size: f32) -> f32 {
+    use iced::advanced::text::{self, Paragraph};
+    let text = |weight| text::Text {
+        content: s,
+        bounds: iced::Size::INFINITE,
+        size: size.into(),
+        line_height: text::LineHeight::default(),
+        font: font(weight),
+        align_x: text::Alignment::Default,
+        align_y: iced::alignment::Vertical::Top,
+        shaping: text::Shaping::Advanced,
+        wrapping: Wrapping::None,
+    };
+    let width = |weight| iced::advanced::graphics::text::Paragraph::with_text(text(weight)).min_width();
+    width(Weight::Semibold).max(width(Weight::Bold))
 }
 
 /// The glyph of a play mode: the letters "AI" for the AI DJ,
