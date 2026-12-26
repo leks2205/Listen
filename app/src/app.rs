@@ -3706,7 +3706,7 @@ impl Listen {
             }
             Message::Minimized(minimized) => {
                 self.minimized = minimized;
-                // Minimized by the desktop's own button (X11): go to the tray.
+                // Minimized by the desktop (its own button, the taskbar): go to the tray.
                 if minimized
                     && self.minimize_to_tray()
                     && let Some(task) = self.hide_to_tray()
