@@ -102,8 +102,9 @@ fn folder_browser_demo() {
 
 #[test]
 fn login_page() {
-    // Not demo and signed in nowhere: the sign-in page.
-    render("login", Args { theme: Some("tokyoNight".into()), ..Args::default() });
+    // Not demo and signed in nowhere: the sign-in page. Ephemeral: the settings and the downloads folder of
+    // whoever runs the tests stay out of it.
+    render("login", Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
 }
 
 fn fullscreen_state(tab: listen::app::FullscreenTab) -> Listen {
