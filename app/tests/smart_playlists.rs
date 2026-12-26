@@ -6,7 +6,6 @@ mod common;
 use async_trait::async_trait;
 use iced::Task;
 use iced_test::simulator::Simulator;
-use listen::Args;
 use listen::app::smart_playlist::{Editor, GroupEdit, MODAL_KEY, RuleEdit, SmartMsg, SortEdit};
 use listen::app::{Listen, Message, Route, SourceHandle};
 use listen_core::config::ServerConfig;

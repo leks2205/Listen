@@ -13,7 +13,7 @@ use listen::app::item::share::ShareMsg;
 use listen::app::item::tags::{Step, TagsMsg};
 use listen::app::menu::{ContextMenu, MenuAction, MenuMsg, MenuTarget};
 use listen::app::{Listen, Message, SourceHandle};
-use listen::{Args, demo};
+use listen::demo;
 use listen_core::config::ServerConfig;
 use listen_core::model::{
     Album, Artist, ImageRef, Page, Playlist, SearchResults, ServerId, Song, SourceKind,

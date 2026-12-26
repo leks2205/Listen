@@ -6,7 +6,6 @@ mod common;
 use async_trait::async_trait;
 use iced::Task;
 use iced_test::simulator::Simulator;
-use listen::Args;
 use listen::app::library_extra::ExtraMsg;
 use listen::app::list::{FavoritesTab, ListId, ListMsg};
 use listen::app::{Listen, Message, Route, ScrollState, SourceHandle};

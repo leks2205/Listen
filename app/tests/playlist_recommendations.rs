@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use iced::Task;
 use listen::app::playlists::PlaylistPageMsg;
 use listen::app::{Listen, Message, Route, SourceHandle};
-use listen::{Args, demo};
+use listen::demo;
 use listen_core::config::ServerConfig;
 use listen_core::model::{
     Album, Artist, ImageRef, Page, Playlist, SearchResults, ServerId, Song, SourceKind,
