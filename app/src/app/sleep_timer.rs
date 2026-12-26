@@ -154,7 +154,7 @@ impl Listen {
                 self.sleep_timer = None;
                 self.fs.sleep_ui.custom = None;
                 self.toast_info("Sleep timer off.".into());
-                return self.mix_consider();
+                return self.sleep_changed();
             }
             SleepMsg::CustomOpen => {
                 self.fs.sleep_ui.custom = Some(["0".into(), "20".into(), "0".into()]);
@@ -191,8 +191,17 @@ impl Listen {
         self.sleep_timer = Some(timer);
         self.fs.sleep_tick = None;
         self.fs.sleep_ui = SleepUi::default();
-        // The timer before it may have waited for the end of this song.
-        self.mix_consider()
+        self.sleep_changed()
+    }
+
+    /// Whether playback stops after this song may have changed: a spoken break before the next one leaves
+    /// mpv's next slot or comes back, and so does a DJ transition (one that is planned goes by itself).
+    fn sleep_changed(&mut self) -> Task<Message> {
+        if self.queue.peek_next().is_some_and(|next| self.dj_between_before(next.uid)) {
+            self.refresh_next()
+        } else {
+            self.mix_consider()
+        }
     }
 
     /// Time is up (or the song / album ended): pause and clear the timer.

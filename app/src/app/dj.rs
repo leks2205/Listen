@@ -605,6 +605,7 @@ impl Listen {
         if let Break::Armed { before_uid, clip: Some(clip), mode: BreakMode::Between, .. } = &self.dj.brk
             && next.uid == *before_uid
             && self.ai_dj_on()
+            && !self.sleep_stops_before(Some(&next.song))
             && (remaining > ARM_MARGIN || self.playback.position.is_zero())
         {
             self.dj.clip_in_slot = true;
@@ -1738,6 +1739,31 @@ mod tests {
             notices(&s),
             ["AI DJ unavailable (no songs to choose from); similar songs fill in for now."]
         );
+    }
+
+    /// The DJ keeps quiet at the end of the song the sleep timer pauses after.
+    #[test]
+    fn no_break_airs_before_the_pause_of_the_sleep_timer() {
+        use crate::app::sleep_timer::SleepMsg;
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        s.demo = false; // the AI DJ is never on in demo mode
+        s.config.settings.ai_dj.enabled = true;
+        s.decks.set(0, Some(listen_player::Player::inert()));
+        s.queue.set(crate::demo::album_songs(0), 0);
+        s.dj.brk = Break::Armed {
+            before_uid: s.queue.peek_next().unwrap().uid,
+            clip: Some("break.wav".into()),
+            line: "Next up.".into(),
+            mode: BreakMode::Between,
+            clip_secs: 3.0,
+        };
+        assert!(matches!(s.next_slot(), Some(Slot::Clip(_))));
+        let _ = s.on_sleep(SleepMsg::EndOfSong);
+        assert!(!s.dj.clip_in_slot, "mpv is given the song instead");
+        assert!(matches!(s.next_slot(), Some(Slot::Song(_))));
+        // The timer is off again: so is the DJ's silence.
+        let _ = s.on_sleep(SleepMsg::Cancel);
+        assert!(s.dj.clip_in_slot);
     }
 
     /// "N spoken breaks today" counts what was spoken, not what was asked for.
