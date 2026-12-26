@@ -258,6 +258,20 @@ fn shows(s: &Listen, text: &str) -> bool {
     ui.find(text).is_ok()
 }
 
+/// The number of rows a page without any claims to have ("0 albums", "0+ albums").
+fn count(s: &Listen) -> Option<String> {
+    use iced_test::selector::Candidate;
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let count = |c: Candidate<'_>| match c {
+        Candidate::Text { content, .. } if content.starts_with("0 ") || content.starts_with("0+") => {
+            Some(content.to_string())
+        }
+        _ => None,
+    };
+    ui.find(count).ok()
+}
+
 /// The list is scrolled to its end.
 fn scroll_down(s: &mut Listen, id: &ListId) {
     let end = ScrollState { offset: 1_000_000.0, height: 700.0, width: 1300.0 };
@@ -330,6 +344,7 @@ fn a_page_that_failed_says_so_and_loads_when_it_is_opened_again() {
         s.overlay.toasts.clear();
         assert!(shows(&s, failed), "{route:?} says why");
         assert!(!shows(&s, empty), "{route:?} doesn't know that");
+        assert_eq!(count(&s), None, "{route:?} doesn't know how many");
         down(&nd, false);
         open(&mut s, Route::Home);
         open(&mut s, route.clone());

@@ -585,6 +585,11 @@ pub(super) fn add_page<T>(rows: &mut Vec<T>, page: Vec<T>, id: fn(&T) -> &str) -
 }
 
 impl Listen {
+    /// Whether the number of rows of `id` is known: not when it has none because loading failed.
+    pub fn count_known(&self, id: &ListId) -> bool {
+        self.lists.get(id).failed.is_none() || self.list_data(id).is_some_and(|d| !d.is_empty())
+    }
+
     /// A load of `id` failed: its page keeps the reason, and a toast shows it on any page.
     pub(super) fn list_failed(&mut self, id: &ListId, reason: String) {
         self.lists.entry(id).failed = Some(reason.clone());

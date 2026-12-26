@@ -308,7 +308,7 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         if self.header {
             let title = data_label_w(self.title.unwrap_or_default(), 36.0, t.foreground, Weight::Bold);
             let mut bar = Row::new().align_y(Alignment::Center).spacing(metrics::space_md());
-            if let Some(sub) = &self.subtitle {
+            if let Some(sub) = self.subtitle.as_ref().filter(|_| state.count_known(&id)) {
                 bar = bar.push(label(sub.clone(), metrics::font_md(), t.muted));
             }
             bar = bar.extend(self.extra).push(header::toolbar(state, &id, &config));

@@ -50,7 +50,9 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     .padding(Padding::from([6.0, 14.0]))
     .style(style::primary_button(t))
     .on_press_maybe((!page.list.is_empty()).then(|| msg(P::ListPlay)));
-    let count = if page.list.len() == loaded {
+    let count = if !state.count_known(&ListId::Playlists) {
+        String::new()
+    } else if page.list.len() == loaded {
         plural(loaded, "playlist")
     } else {
         format!("{} of {loaded} playlists", page.list.len())

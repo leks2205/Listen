@@ -654,6 +654,7 @@ pub fn page_header_with<'a>(
         PlayBehavior::Next => "Play next",
         PlayBehavior::Last => "Play last",
     };
+    let count = if state.count_known(id) { count } else { String::new() };
     // A long genre name leaves room for the count beside it.
     let room = state.page_width()
         - 2.0 * metrics::PAGE_PADDING_X
