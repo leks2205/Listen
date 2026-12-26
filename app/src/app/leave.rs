@@ -29,18 +29,16 @@ impl Listen {
         exit()
     }
 
-    /// Queue, position, window and settings.
+    /// Queue, position, window and volume; every other setting is written when it changes.
     pub(super) fn save_all(&mut self) {
         self.save_queue_now();
         self.save_window_state_now();
-        self.volume_saved = self.config.settings.playback.volume;
-        self.save_config();
+        self.save_volume();
     }
 
     /// A slider changes the volume many times a second, so it is written every few seconds.
-    pub(super) fn save_volume(&mut self) {
-        if self.volume_saved != self.config.settings.playback.volume {
-            self.volume_saved = self.config.settings.playback.volume;
+    pub(super) fn save_volume(&self) {
+        if self.volume_saved.get() != self.config.settings.playback.volume {
             self.save_config();
         }
     }
@@ -150,6 +148,31 @@ mod tests {
         let _ = s.update(Message::Volume(23.0));
         s.save_all();
         assert_eq!(saved_volume(&paths), 23);
+        std::fs::remove_dir_all(paths.config_dir.parent().unwrap()).ok();
+    }
+
+    /// Someone may edit the file while Listen runs.
+    #[test]
+    fn leaving_with_nothing_unsaved_leaves_the_settings_file_alone() {
+        let (mut s, paths) = listen("untouched");
+        let _ = s.update(Message::Volume(23.0));
+        let _ = s.update(Message::SaveQueue);
+        std::fs::write(paths.config_file(), "# by hand").unwrap();
+        s.save_all();
+        assert_eq!(std::fs::read_to_string(paths.config_file()).unwrap(), "# by hand");
+        std::fs::remove_dir_all(paths.config_dir.parent().unwrap()).ok();
+    }
+
+    /// Another setting takes the volume of that moment to the file.
+    #[test]
+    fn a_volume_turned_back_after_another_save_is_written() {
+        let (mut s, paths) = listen("back");
+        let before = s.config.settings.playback.volume;
+        let _ = s.update(Message::Volume(31.0));
+        s.save_config();
+        let _ = s.update(Message::Volume(f32::from(before)));
+        s.save_all();
+        assert_eq!(saved_volume(&paths), before);
         std::fs::remove_dir_all(paths.config_dir.parent().unwrap()).ok();
     }
 

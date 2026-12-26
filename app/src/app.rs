@@ -618,9 +618,9 @@ pub struct Listen {
     /// The current song could not be loaded because its server does not answer: `keep_going` starts it once
     /// the server is back.
     waiting: Option<transport::ServerWait>,
-    /// What was last written to queue.json (to skip identical saves).
     /// The volume in the settings file: a change is written with the next `Message::SaveQueue`.
-    volume_saved: u8,
+    volume_saved: std::cell::Cell<u8>,
+    /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
     /// `SavedQueue::save`'s temp file, so they must never overlap.
@@ -1190,7 +1190,7 @@ impl Listen {
             servers: Default::default(),
             images: Images::new(paths.as_ref().map(|p| p.cache_dir.clone())),
             paths,
-            volume_saved: config.settings.playback.volume,
+            volume_saved: std::cell::Cell::new(config.settings.playback.volume),
             config,
             tokens: Tokens::from_palette(&theme::resolve("defaultDark", None, true)),
             theme: Theme::Dark,
@@ -1628,10 +1628,10 @@ impl Listen {
         if self.ephemeral || self.demo || !self.config_writable {
             return;
         }
-        if let Some(paths) = &self.paths
-            && let Err(e) = self.config.save(&paths.config_file())
-        {
-            tracing::error!("saving config: {e}");
+        let Some(paths) = &self.paths else { return };
+        match self.config.save(&paths.config_file()) {
+            Ok(()) => self.volume_saved.set(self.config.settings.playback.volume),
+            Err(e) => tracing::error!("saving config: {e}"),
         }
     }
 
