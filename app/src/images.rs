@@ -2,10 +2,31 @@
 //! (`~/.cache/Listen/covers`). Fetches are deduplicated. Only bytes that decode as an image are cached,
 //! written atomically; a cached file that is not an image counts as a miss.
 
+mod gate;
+
+pub use gate::Turn;
 use iced::widget::image::Handle;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// Why there is no cover.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NoCover {
+    /// The source has none.
+    None,
+    /// The server could not be asked or was too busy: worth another try.
+    Later,
+}
+
+/// A cover that could not be fetched is asked for again after this, when it is on the screen.
+const AGAIN_AFTER: Duration = Duration::from_secs(30);
+/// How long the server may take for one cover.
+const PATIENCE: Duration = Duration::from_secs(30);
+/// How often a busy server is asked for one cover in a row.
+const TRIES: usize = 4;
 
 /// Cache key `{server}/{image id or url}@{size}`; never the credential-bearing URL.
 pub type Key = String;
@@ -27,8 +48,12 @@ pub struct Images {
     /// Tiny blurred covers shown instead of explicit ones.
     explicit: HashMap<Key, Handle>,
     explicit_pending: HashSet<Key>,
-    pending: HashSet<Key>,
-    failed: HashSet<Key>,
+    /// What is being fetched, with its turn at the server.
+    pending: HashMap<Key, Turn>,
+    /// The turn of what is asked for now.
+    turn: u64,
+    /// Without a cover, until then (`None`: for good).
+    failed: HashMap<Key, Option<Instant>>,
     dir: Option<PathBuf>,
     /// Decoded ThumbHash previews of covers that loaded before.
     previews: HashMap<Key, Handle>,
@@ -47,10 +72,33 @@ impl Images {
 
     /// Marks `key` as requested; returns false if it is cached, in flight or failed.
     pub fn should_fetch(&mut self, key: &str) -> bool {
-        if self.handles.contains_key(key) || self.failed.contains(key) {
+        let failed = self.failed.get(key).is_some_and(|until| until.is_none_or(|t| Instant::now() < t));
+        if self.handles.contains_key(key) || failed {
             return false;
         }
-        self.pending.insert(key.to_string())
+        if let Some(turn) = self.pending.get(key) {
+            // Shown again while it waits.
+            turn.store(self.turn, Ordering::Relaxed);
+            return false;
+        }
+        self.pending.insert(key.to_string(), Turn::new(self.turn.into()));
+        true
+    }
+
+    /// The turn of a cover [`Images::should_fetch`] has just noted.
+    pub fn turn(&self, key: &str) -> Turn {
+        self.pending.get(key).cloned().unwrap_or_default()
+    }
+
+    /// What is asked for from now on comes before everything that waits.
+    pub fn next_turn(&mut self) {
+        self.turn += 1;
+    }
+
+    /// The cover could not be fetched this time.
+    pub fn later(&mut self, key: Key) {
+        self.pending.remove(&key);
+        self.failed.insert(key, Some(Instant::now() + AGAIN_AFTER));
     }
 
     pub fn loaded(&mut self, key: Key, bytes: Option<Arc<Vec<u8>>>) {
@@ -59,10 +107,11 @@ impl Images {
         match bytes.and_then(|b| Some((aspect_ratio(&b)?, b))) {
             Some((r, bytes)) => {
                 self.ratios.insert(key.clone(), r);
+                self.failed.remove(&key);
                 self.handles.insert(key, Handle::from_bytes(bytes.as_ref().clone()));
             }
             None => {
-                self.failed.insert(key);
+                self.failed.insert(key, None);
             }
         }
     }
@@ -157,52 +206,94 @@ impl Images {
 }
 
 /// Fetches bytes from the disk cache or the network (and fills the disk cache). `None` when the source
-/// gives no image: an error page served with HTTP 200 is neither returned nor cached.
+/// gives no image: an error page served with HTTP 200 is neither returned nor cached. For what the page shows
+/// large; a list uses [`fetch_in_turn`].
 pub async fn fetch(http: reqwest::Client, url: String, disk: Option<PathBuf>) -> Option<Arc<Vec<u8>>> {
-    let bytes = fetch_bytes(http, url, disk.clone()).await?;
+    fetch_in_turn(http, url, disk, Turn::new(u64::MAX.into())).await.ok()
+}
+
+/// [`fetch`], in its turn at the server and with the reason when there is no cover.
+pub async fn fetch_in_turn(
+    http: reqwest::Client,
+    url: String,
+    disk: Option<PathBuf>,
+    turn: Turn,
+) -> Result<Arc<Vec<u8>>, NoCover> {
+    let bytes = fetch_bytes(http, url, disk.clone(), &turn).await?;
     if let Some(path) = disk {
         // After the first load, remember a ThumbHash for the next time.
         let for_hash = bytes.clone();
         let _ = tokio::task::spawn_blocking(move || save_thumbhash(&path, &for_hash)).await;
     }
-    Some(bytes)
+    Ok(bytes)
 }
 
-async fn fetch_bytes(http: reqwest::Client, url: String, disk: Option<PathBuf>) -> Option<Arc<Vec<u8>>> {
+/// Asks the server of `url` for a cover, a few times when it is too busy.
+async fn download(http: &reqwest::Client, url: &str, turn: &Turn) -> Result<Vec<u8>, NoCover> {
+    let gate = gate::gate(url);
+    for _ in 0..TRIES {
+        let _pass = gate.enter(turn).await;
+        let failed = |e: reqwest::Error| {
+            tracing::debug!("cover fetch failed: {}", e.without_url());
+            NoCover::Later
+        };
+        let answer = http.get(url).timeout(PATIENCE).send().await.map_err(failed)?;
+        match answer.status().as_u16() {
+            200..300 => {
+                gate.answered();
+                return Ok(answer.bytes().await.map_err(failed)?.to_vec());
+            }
+            429 | 502..=504 => {
+                let after = answer.headers().get(reqwest::header::RETRY_AFTER);
+                let secs = after.and_then(|v| v.to_str().ok()?.trim().parse().ok());
+                gate.refused(secs.map(Duration::from_secs));
+            }
+            status => {
+                tracing::debug!("cover fetch failed: HTTP {status}");
+                return Err(NoCover::None);
+            }
+        }
+    }
+    tracing::debug!("cover fetch failed: the server is too busy");
+    Err(NoCover::Later)
+}
+
+async fn fetch_bytes(
+    http: reqwest::Client,
+    url: String,
+    disk: Option<PathBuf>,
+    turn: &Turn,
+) -> Result<Arc<Vec<u8>>, NoCover> {
     if let Some(path) = &disk
         && let Ok(bytes) = tokio::fs::read(path).await
     {
         if aspect_ratio(&bytes).is_some() {
-            return Some(Arc::new(bytes));
+            return Ok(Arc::new(bytes));
         }
         // Not an image (e.g. an error page an older version cached): a miss, fetched again below.
         let _ = tokio::fs::remove_file(path).await;
         let _ = tokio::fs::remove_file(thumbhash_path(path)).await;
     }
     let bytes = if url.starts_with("file://") {
-        tokio::task::spawn_blocking(move || listen_local::load_cover(&url)).await.ok()??
+        let cover = tokio::task::spawn_blocking(move || listen_local::load_cover(&url)).await;
+        cover.ok().flatten().ok_or(NoCover::None)?
     } else {
-        let resp = http.get(&url).send().await.ok()?;
-        if !resp.status().is_success() {
-            tracing::debug!("cover fetch failed: HTTP {}", resp.status());
-            return None;
-        }
-        resp.bytes().await.ok()?.to_vec()
+        download(&http, &url, turn).await?
     };
     let (bytes, decodes) = tokio::task::spawn_blocking(move || {
         let ok = image::load_from_memory(&bytes).is_ok();
         (bytes, ok)
     })
     .await
-    .ok()?;
+    .map_err(|_| NoCover::Later)?;
     if !decodes {
         tracing::debug!("cover fetch returned no decodable image");
-        return None;
+        return Err(NoCover::None);
     }
     if let Some(path) = disk {
         store(&path, &bytes).await;
     }
-    Some(Arc::new(bytes))
+    Ok(Arc::new(bytes))
 }
 
 /// Writes a cover into the disk cache atomically (`listen_core::files::write_atomic`), so a quit
@@ -288,6 +379,8 @@ fn fnv1a(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    use std::time::Duration;
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = image::RgbaImage::from_fn(w, h, |x, _| image::Rgba([(x * 255 / w) as u8, 40, 200, 255]));
@@ -319,12 +412,83 @@ mod tests {
         (dir.clone(), url, dir.join("cache").join("0123456789abcdef"))
     }
 
+    /// A music server for covers: how many it was asked for at once, and how often in all. It gives no
+    /// answer to the first `refuses` but "too many requests".
+    fn covers(refuses: usize) -> (String, Arc<[AtomicUsize; 3]>) {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cover", server.local_addr().unwrap());
+        let seen = Arc::new([0, 0, 0].map(AtomicUsize::new));
+        let counts = seen.clone();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                let seen = counts.clone();
+                std::thread::spawn(move || {
+                    let [now, most, asked] = &*seen;
+                    let _ = stream.read(&mut [0; 4096]);
+                    most.fetch_max(now.fetch_add(1, SeqCst) + 1, SeqCst);
+                    let busy = asked.fetch_add(1, SeqCst) < refuses;
+                    std::thread::sleep(Duration::from_millis(5));
+                    now.fetch_sub(1, SeqCst);
+                    let body = if busy { Vec::new() } else { png(4, 4) };
+                    let status = if busy { "429 Too Many Requests\r\nRetry-After: 1" } else { "200 OK" };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// The covers of every playlist are asked for as soon as the list is there: 1500 at once used up the
+    /// handles of Listen and made the server refuse most of them.
+    #[test]
+    fn covers_are_fetched_a_few_at_a_time() {
+        let (url, seen) = covers(0);
+        let http = reqwest::Client::new();
+        let all = (0..200).map(|n| fetch(http.clone(), format!("{url}?id={n}"), None));
+        let got = run(iced::futures::future::join_all(all));
+        assert_eq!(got.iter().flatten().count(), 200);
+        let most = seen[1].load(SeqCst);
+        assert!(most <= 8, "{most} at once");
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_again() {
+        let (url, seen) = covers(3);
+        let http = reqwest::Client::new();
+        let all = (0..20).map(|n| fetch(http.clone(), format!("{url}?id={n}"), None));
+        let got = run(iced::futures::future::join_all(all));
+        assert_eq!(got.iter().flatten().count(), 20, "every song shows its cover in the end");
+        assert!(seen[2].load(SeqCst) <= 20 + 8, "it is left alone for as long as it says");
+    }
+
+    /// A server that is away for a moment has its covers all the same.
+    #[test]
+    fn a_cover_that_could_not_be_fetched_is_asked_for_again() {
+        let http = reqwest::Client::new();
+        let away = fetch_in_turn(http.clone(), "http://127.0.0.1:1/cover".into(), None, Turn::default());
+        assert_eq!(run(away).err(), Some(NoCover::Later));
+        let mut images = Images::default();
+        assert!(images.should_fetch("k") && !images.should_fetch("k"));
+        images.later("k".into());
+        assert!(!images.should_fetch("k"), "not with every row that scrolls by");
+        images.failed.insert("k".into(), Some(Instant::now()));
+        assert!(images.should_fetch("k"));
+        images.loaded("k".into(), Some(Arc::new(png(4, 4))));
+        assert!(images.get("k").is_some() && images.failed.is_empty());
+    }
+
     #[test]
     fn a_cached_cover_that_is_no_image_is_fetched_again() {
         let (dir, url, cached) = local_cover("corrupt", &png(8, 4));
         std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
         std::fs::write(&cached, b"<html>captive portal</html>").unwrap();
-        let bytes = run(fetch_bytes(reqwest::Client::new(), url, Some(cached.clone()))).unwrap();
+        let bytes =
+            run(fetch_bytes(reqwest::Client::new(), url, Some(cached.clone()), &Turn::default())).unwrap();
         assert_eq!(aspect_ratio(&bytes), Some(2.0));
         assert_eq!(std::fs::read(&cached).unwrap(), *bytes, "the cache now holds the image");
         let left: Vec<_> =
@@ -336,7 +500,9 @@ mod tests {
     #[test]
     fn bytes_that_are_no_image_are_never_cached() {
         let (dir, url, cached) = local_cover("html", b"<html>not a cover</html>");
-        assert!(run(fetch_bytes(reqwest::Client::new(), url, Some(cached.clone()))).is_none());
+        assert!(
+            run(fetch_bytes(reqwest::Client::new(), url, Some(cached.clone()), &Turn::default())).is_err()
+        );
         assert!(!cached.exists());
         let mut images = Images::default();
         images.loaded("k".into(), Some(Arc::new(b"<html>".to_vec())));

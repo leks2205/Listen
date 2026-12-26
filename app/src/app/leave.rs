@@ -29,16 +29,18 @@ impl Listen {
         exit()
     }
 
-    /// Queue, position, window and volume; every other setting is written when it changes.
+    /// Queue, position, window and volume; every other setting is written when it changes, here only
+    /// when that failed.
     pub(super) fn save_all(&mut self) {
         self.save_queue_now();
         self.save_window_state_now();
         self.save_volume();
     }
 
-    /// A slider changes the volume many times a second, so it is written every few seconds.
+    /// A slider changes the volume many times a second, so it is written every few seconds. Also what
+    /// could not be written when it changed.
     pub(super) fn save_volume(&self) {
-        if self.volume_saved.get() != self.config.settings.playback.volume {
+        if self.volume_saved.get() != self.config.settings.playback.volume || self.config_unsaved.get() {
             self.save_config();
         }
     }
@@ -125,6 +127,50 @@ mod tests {
         s.ephemeral = false;
         s.paths = Some(paths.clone());
         (s, paths)
+    }
+
+    /// A file that cannot be written for a while: the full disk, or no handles left.
+    fn block(file: &std::path::Path) -> impl Fn() + use<> {
+        std::fs::create_dir_all(file.join("inside")).unwrap();
+        let file = file.to_path_buf();
+        move || std::fs::remove_dir_all(&file).unwrap()
+    }
+
+    /// Nothing changes any more after the save that failed, not even a position.
+    #[test]
+    fn a_save_that_failed_is_tried_again() {
+        let (mut s, paths) = listen("again");
+        let free = [paths.config_file(), paths.queue_file()].map(|f| block(&f));
+        let _ = s.update(Message::PlayDemoAlbum(0));
+        s.config.settings.appearance.follow_desktop_theme =
+            !s.config.settings.appearance.follow_desktop_theme;
+        s.save_config();
+        let _ = s.update(Message::SaveQueue);
+        drop(s.queue_write.lock());
+        std::thread::sleep(Duration::from_millis(200));
+        free.iter().for_each(|f| f());
+        let _ = s.update(Message::SaveQueue);
+        for _ in 0..100 {
+            if paths.queue_file().is_file() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let config = Config::load(&paths.config_file()).unwrap();
+        assert_eq!(config.settings, s.config.settings);
+        let queue = listen_core::queue::SavedQueue::load(&paths.queue_file()).expect("the queue is saved");
+        assert_eq!(queue.queue.len(), s.queue.len());
+
+        // Quitting right after the save that failed.
+        std::fs::remove_file(paths.config_file()).unwrap();
+        let free = block(&paths.config_file());
+        s.config.settings.appearance.follow_desktop_theme =
+            !s.config.settings.appearance.follow_desktop_theme;
+        s.save_config();
+        free();
+        s.save_all();
+        assert_eq!(Config::load(&paths.config_file()).unwrap().settings, s.config.settings);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
     }
 
     fn saved_volume(paths: &Paths) -> u8 {

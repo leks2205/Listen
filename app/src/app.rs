@@ -690,11 +690,15 @@ pub struct Listen {
     away: std::collections::HashSet<ServerId>,
     /// The volume in the settings file: a change is written with the next `Message::SaveQueue`.
     volume_saved: std::cell::Cell<u8>,
+    /// The last save failed; it is tried again every few seconds and when Listen ends.
+    config_unsaved: std::cell::Cell<bool>,
     /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
     /// `SavedQueue::save`'s temp file, so they must never overlap.
     queue_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The last write failed: the next save writes, changed or not.
+    queue_unsaved: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Stop mpv before resolving the next stream (after a failure, so nothing
     /// keeps playing from mpv's own playlist).
     stop_first: bool,
@@ -1093,6 +1097,8 @@ pub enum Message {
     /// The playlist / favorites list scrolled.
     ListScrolled(scrollable::Viewport),
     ImageLoaded(images::Key, Option<Arc<Vec<u8>>>),
+    /// The server of a cover could not be asked or was too busy.
+    ImageLater(images::Key),
     BlurLoaded(images::Key, Option<iced::widget::image::Handle>),
     /// The lookup for an own copy of this YouTube Music song finished.
     Substituted(String),
@@ -1267,6 +1273,7 @@ impl Listen {
             images: Images::new(paths.as_ref().map(|p| p.cache_dir.clone())),
             paths,
             volume_saved: std::cell::Cell::new(config.settings.playback.volume),
+            config_unsaved: Default::default(),
             config,
             tokens: Tokens::from_palette(&theme::resolve("defaultDark", None, true)),
             theme: Theme::Dark,
@@ -1358,6 +1365,7 @@ impl Listen {
             away: Default::default(),
             queue_saved: None,
             queue_write: Default::default(),
+            queue_unsaved: Default::default(),
             stop_first: false,
             overlay: overlay::OverlayState::default(),
             fullscreen: false,
@@ -1721,8 +1729,15 @@ impl Listen {
         }
         let Some(paths) = &self.paths else { return };
         match self.config.save(&paths.config_file()) {
-            Ok(()) => self.volume_saved.set(self.config.settings.playback.volume),
-            Err(e) => tracing::error!("saving config: {e}"),
+            Ok(()) => {
+                self.volume_saved.set(self.config.settings.playback.volume);
+                self.config_unsaved.set(false);
+            }
+            Err(e) => {
+                if !self.config_unsaved.replace(true) {
+                    tracing::error!("saving config: {e}");
+                }
+            }
         }
     }
 
@@ -1783,7 +1798,8 @@ impl Listen {
             self.queue.shuffle(),
             self.queue.repeat,
         );
-        if !blocking && self.queue_saved == Some(key) {
+        let failed = self.queue_unsaved.clone();
+        if !blocking && self.queue_saved == Some(key) && !failed.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         self.queue_saved = Some(key);
@@ -1793,7 +1809,11 @@ impl Listen {
         let path = paths.queue_file();
         let write = move || {
             let _held = one_at_a_time.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(e) = saved.save(&path) {
+            let result = saved.save(&path);
+            let failed_before = failed.swap(result.is_err(), std::sync::atomic::Ordering::Relaxed);
+            if let Err(e) = result
+                && !failed_before
+            {
                 tracing::error!("saving queue: {e}");
             }
         };
@@ -2245,7 +2265,11 @@ impl Listen {
         let Some(url) = url else { return Task::none() };
         let http =
             if self.config.options_of(server).ignore_ssl { &self.insecure_http } else { &self.http }.clone();
-        Task::perform(images::fetch(http, url, disk), move |bytes| Message::ImageLoaded(key.clone(), bytes))
+        let turn = self.images.turn(&key);
+        Task::perform(images::fetch_in_turn(http, url, disk, turn), move |cover| match cover {
+            Err(images::NoCover::Later) => Message::ImageLater(key.clone()),
+            cover => Message::ImageLoaded(key.clone(), cover.ok()),
+        })
     }
 
     /// Cache key of an image on the active server.
@@ -3552,6 +3576,7 @@ impl Listen {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.images.next_turn();
         let task = self.update_message(message);
         self.stream_settings_sync();
         // The queue panel's search result and selection follow the queue.
@@ -4709,6 +4734,7 @@ impl Listen {
                 self.images.loaded(key, bytes);
                 return explicit;
             }
+            Message::ImageLater(key) => self.images.later(key),
             Message::BlurLoaded(key, handle) => self.images.blur_loaded(key, handle),
             Message::StreamsResolved { token, current, next } => {
                 if token != self.play_token {
