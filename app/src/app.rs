@@ -2381,8 +2381,9 @@ impl Listen {
         self.swap_list_queries(&id, previous_server);
         // Analyse this server's library in the background (Navidrome only).
         self.analysis_crawl();
-        self.adding_server = false;
-        self.connecting_goes_behind();
+        if !self.adding_server {
+            self.connecting_goes_behind(); // else only the server entered there is waited for
+        }
         self.search.reset();
         self.back.clear();
         self.forward.clear();
@@ -4537,12 +4538,17 @@ impl Listen {
                 self.login = LoginForm::default();
                 self.servers.quick_connect = None;
                 self.adding_server = true;
+                self.connecting_goes_behind();
                 return self.start_discovery();
             }
             Message::CancelAddServer => {
                 self.adding_server = false;
                 self.servers.quick_connect = None;
                 self.login = LoginForm::default();
+                let active = self.config.active_server.clone();
+                if let Some(id) = active.filter(|id| self.source.is_none() && self.still_connecting(id)) {
+                    self.connect_begins(&id);
+                }
             }
             Message::ConfirmRemoveServer(id) => self.confirm_remove = id,
             Message::RemoveServer(id) => {

@@ -389,3 +389,36 @@ fn choosing_a_connecting_server_waits_for_it() {
     assert_eq!(state.config.active_server, Some(b.clone()));
     assert!(!state.connecting && !state.still_connecting(&b));
 }
+
+/// Listen has just started: the server browsed last answers while another one is being entered.
+#[test]
+fn add_server_stays_open_when_the_active_server_answers() {
+    let mut state = common::boot_offline();
+    state.config.servers = vec![server("nd", "Navidrome"), server("yt", "YouTube Music")];
+    let nd = ServerId("nd".into());
+    state.config.active_server = Some(nd.clone());
+    state.config.servers[0].kind = SourceKind::Local; // needs no password
+    let _ = state.update(Message::SwitchServer(nd.clone()));
+    assert!(state.connecting);
+    let _ = state.update(Message::AddServer);
+    assert!(state.needs_login() && !state.connecting, "the page is there at once");
+    let _ = state.update(Message::CancelAddServer);
+    assert!(state.connecting && !state.needs_login(), "back to waiting");
+    let _ = state.update(Message::AddServer);
+    state.login.url = "music.exam".into();
+    let _ = state.update(Message::ConnectDone(1, nd.clone(), Ok(SourceHandle(source("nd")))));
+    assert!(state.needs_login(), "the page stays");
+    assert_eq!(state.login.url, "music.exam");
+    let _ = state.update(Message::CancelAddServer);
+    assert!(!state.needs_login() && state.source.is_some(), "behind it the server is open");
+    // Choosing a server closes the page.
+    let _ = state.update(Message::AddServer);
+    let _ = state.update(Message::SwitchServer(nd));
+    assert!(!state.needs_login());
+    // So does the server entered there.
+    let _ = state.update(Message::AddServer);
+    let new = (server("new", "New"), "pw".to_string(), SourceHandle(source("new")));
+    let _ = state.update(Message::LoggedIn(Ok(new)));
+    assert!(!state.needs_login());
+    assert_eq!(state.config.active_server, Some(ServerId("new".into())));
+}
