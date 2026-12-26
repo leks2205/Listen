@@ -216,8 +216,7 @@ impl Listen {
             }
             P::EditCancel => {
                 self.playlist_page.edit = None;
-                self.playlist_drag = None;
-                self.playlist_rows_sync();
+                self.playlist_edit_ended();
                 return self.playlist_list_visible();
             }
             P::EditSave => {
@@ -255,7 +254,7 @@ impl Listen {
                         if e == PLAYLIST_CHANGED {
                             // This order fits no longer.
                             if current {
-                                reload = self.open_playlist(id);
+                                reload = Task::batch([self.open_playlist(id), self.load_playlists()]);
                             }
                         } else if let Some(edit) = edit {
                             self.playlist_page.edit = Some(Edit { saving: false, ..edit });
@@ -264,8 +263,7 @@ impl Listen {
                     }
                 }
                 if current {
-                    self.playlist_drag = None;
-                    self.playlist_rows_sync();
+                    self.playlist_edit_ended();
                 }
                 return Task::batch([self.playlist_list_visible(), reload]);
             }
@@ -297,6 +295,15 @@ impl Listen {
             other => return self.on_playlist_form(other),
         }
         Task::none()
+    }
+
+    /// The page shows the playlist's own order again: a selected row would stand for another song.
+    fn playlist_edit_ended(&mut self) {
+        self.playlist_drag = None;
+        if let Some(id) = self.playlist_page.id.clone() {
+            self.lists.entry(&ListId::Playlist(id)).selection.clear();
+        }
+        self.playlist_rows_sync();
     }
 
     fn playlist_save_order(&mut self) -> Task<Message> {
@@ -557,6 +564,30 @@ mod tests {
         run(&mut s, task);
         assert_eq!(shown(&s), ["1", "2", "3"]);
         assert!(notices(&s)[0].starts_with("Could not remove"), "{:?}", notices(&s));
+    }
+
+    #[test]
+    fn a_selected_song_is_not_another_one_after_the_editing() {
+        for saves in [false, true] {
+            let (mut s, server) = connected(&["1", "2", "3"]);
+            let _ = s.update(Message::PlaylistPage(PlaylistPageMsg::EditStart));
+            s.playlist_page.edit.as_mut().unwrap().move_row(2, 0);
+            let list = ListId::Playlist("p".into());
+            s.lists.entry(&list).selection.set_only(0);
+            // Saved over a change made elsewhere, or cancelled: "1" is on top again, not "3".
+            server.change("p", |songs| drop(songs.pop()));
+            server.playlists.lock().unwrap()[0].0.song_count = Some(2);
+            let task = s.update(Message::PlaylistPage(match saves {
+                true => PlaylistPageMsg::EditSaveConfirmed,
+                false => PlaylistPageMsg::EditCancel,
+            }));
+            run(&mut s, task);
+            assert_eq!(shown(&s)[..2], ["1", "2"]);
+            assert!(s.lists.get(&list).selection.indices().is_empty(), "saves: {saves}");
+            if saves {
+                assert_eq!(s.library.playlists[0].song_count, Some(2), "the sidebar follows");
+            }
+        }
     }
 
     #[test]
