@@ -63,6 +63,10 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |
 | `rank::synced_first` | `crates/listen-lyrics/src/rank.rs` | ordering lyric search results (synced lyrics first) |
 | `providers::lrclib` | `crates/listen-lyrics/src/providers.rs` | parsing lrclib answers (`listen_lyrics::lrclib` uses it) |
+| `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
+| `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
+| `overlay::fit_body` | `app/src/ui/overlay.rs` | the body of a dialog that is not built through `Modal`: keeps the buttons inside a low window |
+| `field_width` | `app/src/ui/settings/mod.rs` | a settings text field with buttons beside it |
 | `gpu()`, `iced_settings()`, `save_png()`, `layout` | `app/tests/common/` | app tests: hold `gpu()` while a `Simulator` lives, the app's iced settings, render-check PNGs (they compare nothing), `settle()` to feed produced messages back, click points from the app's layout constants (`shared_test_helpers.rs` checks) |
 
 ## Traps that already cost a bug
@@ -80,6 +84,10 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
   (DJ dedupe, exclusions); `Listen::server_song_key` is one exact song on one server (caches).
 - Every song a DJ adds from outside its own pool (fills, bridges, tempo picks) must pass the scene
   gate (`listen_mix::pool::gate_pool`, `listen_analysis::bridge_scene_gate`).
+- iced finds the state of a widget (scroll position, typing focus) by its place in the tree. Anything that
+  appears over or beside a page must leave the page where it is: a function that takes `root` always returns
+  `stack![root, …]`, also with nothing to add (`source_rules` checks), and `app/tests/overlay.rs` lists every
+  layer; add a new one there.
 - An iced `Task` is lazy: a method that returns one (`dlna_call`, `player_task`, `start_current`, …)
   has done nothing until the task is returned from `update` or batched into what is. `let _ =`
   silences `#[must_use]` and drops the work.

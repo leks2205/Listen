@@ -121,6 +121,16 @@ pub fn toasts(state: &Listen) -> Option<Element<'_, Message>> {
     )
 }
 
+/// The `body` of a dialog, no taller than the window has room for beside the panel's title, buttons and
+/// paddings: a body that scrolls does so then, and no longer pushes the buttons out of the panel.
+pub fn fit_body<'a>(state: &Listen, body: Element<'a, Message>) -> Element<'a, Message> {
+    let title = metrics::font_lg() * 1.3;
+    let buttons = metrics::font_md() * 1.3 + 16.0;
+    // The panel's padding and the gaps between its three parts, and some room around the panel.
+    let around = 4.0 * metrics::space_lg() + 24.0;
+    container(body).max_height((state.window_size.height - title - buttons - around).max(80.0)).into()
+}
+
 /// A modal panel: title, `body` and a right-aligned row of `actions`.
 pub fn modal_panel<'a>(
     t: Tokens,
@@ -206,12 +216,8 @@ fn custom_modal<'a>(state: &'a Listen, key: &str) -> Option<ModalParts<'a>> {
     }
 }
 
-/// `panel` centred over a dimmed backdrop; clicking the backdrop sends `close`.
-pub fn modal_over<'a>(
-    root: Element<'a, Message>,
-    panel: Element<'a, Message>,
-    close: Message,
-) -> Element<'a, Message> {
+/// `panel` centred over a dimmed backdrop, as two layers; clicking the backdrop sends `close`.
+fn modal_layers<'a>(panel: Element<'a, Message>, close: Message) -> [Element<'a, Message>; 2] {
     let backdrop = mouse_area(
         container(space().width(Length::Fill).height(Length::Fill))
             .width(Length::Fill)
@@ -223,16 +229,16 @@ pub fn modal_over<'a>(
     )
     .on_press(close);
     let centred = container(opaque(panel)).width(Length::Fill).height(Length::Fill).center(Length::Fill);
-    stack![root, opaque(backdrop), centred].into()
+    [opaque(backdrop), centred.into()]
 }
 
-/// `root` with the open modal and the toasts on top.
+/// `root` with the open modal and the toasts on top. One stack in every case, `root` first and the toasts
+/// last, so that neither the page nor an open modal loses its scroll position or the typing focus when one
+/// of them comes or goes.
 pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    let mut root = root;
-    if let Some(modal) = &state.overlay.modal {
-        let close = Message::Overlay(OverlayMsg::CloseModal);
-        let panel = match modal {
+    let panel = state.overlay.modal.as_ref().and_then(|modal| {
+        match modal {
             Modal::Confirm(c) => Some(confirm_panel(t, c)),
             Modal::Custom(crate::app::palette::MODAL_KEY) => Some(super::palette::panel(state)),
             Modal::Custom(crate::app::smart_playlist::MODAL_KEY) => Some(super::smart_playlist::panel(state)),
@@ -248,16 +254,17 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
                     } else {
                         MODAL_WIDTH
                     };
-                    modal_panel_sized(t, title, body, actions, width)
+                    modal_panel_sized(t, title, fit_body(state, body), actions, width)
                 })
             }
-        };
-        if let Some(panel) = panel {
-            root = modal_over(root, panel, close);
         }
+    });
+    let mut out = stack![super::unheard::unheard(root, panel.is_some())];
+    if let Some(panel) = panel {
+        out = out.extend(modal_layers(panel, Message::Overlay(OverlayMsg::CloseModal)));
     }
-    match toasts(state) {
-        Some(toasts) => stack![root, toasts].into(),
-        None => root,
+    if let Some(toasts) = toasts(state) {
+        out = out.push(toasts);
     }
+    out.into()
 }

@@ -3,7 +3,7 @@
 //! each toggleable), the cover-derived background, the gear's settings and
 //! the full-window visualizer.
 
-mod about;
+pub mod about;
 mod background;
 pub mod lyrics;
 pub mod metadata;

@@ -1,6 +1,6 @@
 //! The player-config popover (Feishin's `player-config.tsx`) and the volume button's device menu.
 
-use super::{label, label_w};
+use super::{button_label, label, label_w};
 use crate::app::audio::{
     AudioMsg, DeviceChoice, Popup, SPEED_MAX, SPEED_MIN, device_choices, speed_to_pitch,
 };
@@ -131,16 +131,11 @@ fn card<'a>(state: &Listen, rows: Vec<Element<'a, Message>>) -> Element<'a, Mess
 
 fn small_button<'a>(state: &Listen, text: String, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(label_w(
-        text,
-        metrics::font_sm(),
-        if msg.is_some() { t.foreground } else { t.muted },
-        Weight::Medium,
-    ))
-    .padding(Padding::from([4.0, 10.0]))
-    .style(style::default_button(t))
-    .on_press_maybe(msg)
-    .into()
+    button(button_label(text, metrics::font_sm(), Weight::Medium))
+        .padding(Padding::from([4.0, 10.0]))
+        .style(style::default_button(t))
+        .on_press_maybe(msg)
+        .into()
 }
 
 /// Gapless / Crossfade segmented control, as in Feishin; Crossfade is disabled.
@@ -286,14 +281,11 @@ fn config_panel<'a>(state: &'a Listen) -> Element<'a, Message> {
     if !p.preserve_pitch {
         let step = |text: &'static str, semis: f32| {
             let msg = (!locked).then(|| act(AudioMsg::PitchStep(semis)));
-            button(
-                container(label_w(text, metrics::font_sm(), t.foreground, Weight::Medium))
-                    .center_x(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding(Padding::from([4.0, 6.0]))
-            .style(style::default_button(t))
-            .on_press_maybe(msg)
+            button(container(button_label(text, metrics::font_sm(), Weight::Medium)).center_x(Length::Fill))
+                .width(Length::Fill)
+                .padding(Padding::from([4.0, 6.0]))
+                .style(style::default_button(t))
+                .on_press_maybe(msg)
         };
         let mut pitch = row![].spacing(metrics::space_sm()).align_y(Alignment::Center);
         pitch = pitch.push(step("-1st", -1.0));

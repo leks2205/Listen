@@ -20,10 +20,11 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let songs_list = &state.offline.songs;
     let summary =
         format!("{} · {}", super::plural(songs_list.len(), "song"), format_bytes(store.total_bytes()));
+    let color = if songs_list.is_empty() { style::dimmed(t) } else { t.foreground };
     let mut remove_all = button(
         row![
-            icon(Icon::LuTrash2, metrics::font_md(), t.foreground),
-            label_w("Remove all", metrics::font_md(), t.foreground, Weight::Semibold)
+            icon(Icon::LuTrash2, metrics::font_md(), color),
+            super::button_label("Remove all", metrics::font_md(), Weight::Semibold)
         ]
         .spacing(metrics::space_sm())
         .align_y(Alignment::Center),

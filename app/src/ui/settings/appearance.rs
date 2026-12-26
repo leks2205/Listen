@@ -5,7 +5,7 @@ use super::line;
 use crate::app::appearance::AppearanceMsg as A;
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, data_label, label};
 use iced::font::Weight;
 use iced::widget::{button, pick_list, row, slider, text_input};
 use iced::{Alignment, Border, Color, Element};
@@ -41,12 +41,14 @@ pub fn theme_options(state: &Listen) -> Vec<ThemeOption> {
 pub fn theme_pick<'a>(state: &Listen, current: &str, on: fn(String) -> Setting) -> Element<'a, Message> {
     let options = theme_options(state);
     let selected = options.iter().find(|o| o.id == current).cloned();
-    pick_list(options, selected, move |o| Message::Setting(on(o.id))).into()
+    // What the longest built-in name needs. Without a width the longest of all sets it, and a file in the
+    // themes folder can have any name.
+    pick_list(options, selected, move |o| Message::Setting(on(o.id))).width(312).into()
 }
 
 fn small_button<'a>(state: &Listen, title: &'a str, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(label_w(title, metrics::font_md(), t.foreground, Weight::Semibold))
+    button(button_label(title, metrics::font_md(), Weight::Semibold))
         .padding(iced::Padding::from([6.0, 14.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg)
@@ -167,15 +169,17 @@ fn themes_folder(state: &Listen) -> Element<'_, Message> {
     )
 }
 
-/// Errors and warnings of the themes folder, one line each.
+/// Errors and warnings of the themes folder, one line each. The core makes them in English; their catalog
+/// keys have to match before the name of the theme is put in front.
 fn theme_problems(state: &Listen) -> Vec<Element<'_, Message>> {
     let t = state.tokens;
     let loaded = &state.appearance.loaded;
     let mut out: Vec<Element<'_, Message>> = Vec::new();
+    let problem = |text: &str| crate::i18n::tr_cow(text.to_string().into());
     for e in &loaded.errors {
         out.push(
-            label(
-                crate::i18n::trf("{}: could not be read as a theme ({})", &[&e.file, &e.message]),
+            data_label(
+                crate::i18n::trf("{}: could not be read as a theme ({})", &[&e.file, &problem(&e.message)]),
                 metrics::font_sm(),
                 t.error,
             )
@@ -184,11 +188,13 @@ fn theme_problems(state: &Listen) -> Vec<Element<'_, Message>> {
     }
     for theme in &loaded.themes {
         for w in &theme.warnings {
-            out.push(label(format!("{}: {w}", theme.id), metrics::font_sm(), t.muted).into());
+            let note = format!("{}: {}", theme.id, problem(w));
+            out.push(data_label(note, metrics::font_sm(), t.muted).into());
         }
     }
     for w in &loaded.override_warnings {
-        out.push(label(format!("overrides: {w}"), metrics::font_sm(), t.muted).into());
+        let note = format!("overrides: {}", problem(w));
+        out.push(data_label(note, metrics::font_sm(), t.muted).into());
     }
     out
 }
@@ -249,6 +255,7 @@ fn zoom_row(state: &Listen) -> Element<'_, Message> {
         ]
         .spacing(metrics::space_sm())
         .align_y(Alignment::Center)
+        .wrap()
         .into(),
     )
 }
@@ -299,7 +306,7 @@ fn font_rows(state: &Listen) -> Vec<Element<'_, Message>> {
                         .on_input(|v| Message::Appearance(A::FontPathInput(v)))
                         .on_submit(Message::Appearance(A::FontPathApply))
                         .style(style::input(t))
-                        .width(280),
+                        .width(super::field_width(state, 280.0)),
                     small_button(state, "Use", Some(Message::Appearance(A::FontPathApply))),
                 ]
                 .spacing(metrics::space_sm())

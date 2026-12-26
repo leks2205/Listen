@@ -245,7 +245,7 @@ pub(super) fn import_feishin(state: &Listen) -> Element<'_, Message> {
                     .on_input(|v| Message::Setting(Setting::ImportPath(v)))
                     .on_submit(Message::Setting(Setting::ImportFeishin))
                     .style(style::input(t))
-                    .width(320),
+                    .width(super::field_width(state, 320.0)),
                 button(label_w("Import", metrics::font_md(), iced::Color::WHITE, Weight::Semibold))
                     .padding(Padding::from([8.0, 16.0]))
                     .style(style::primary_button(t))

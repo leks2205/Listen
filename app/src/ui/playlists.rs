@@ -37,15 +37,11 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let config = state.config.settings.lists.config(id.kind());
     let loaded = state.library.playlists.len();
 
+    let glyph = style::alpha(iced::Color::WHITE, if page.list.is_empty() { 0.6 } else { 1.0 });
     let play = button(
         row![
-            icon(Icon::LuPlay, metrics::font_lg(), iced::Color::WHITE),
-            label_w(
-                state.play_behavior().button_label(),
-                metrics::font_md(),
-                iced::Color::WHITE,
-                Weight::Semibold
-            )
+            icon(Icon::LuPlay, metrics::font_lg(), glyph),
+            super::button_label(state.play_behavior().button_label(), metrics::font_md(), Weight::Semibold)
         ]
         .spacing(metrics::space_sm())
         .align_y(Alignment::Center),

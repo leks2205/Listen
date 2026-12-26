@@ -368,7 +368,8 @@ pub fn default_button(t: Tokens) -> impl Fn(&Theme, button::Status) -> button::S
         };
         button::Style {
             background: bg(background),
-            text_color: t.foreground,
+            // Labels take this colour: `ui::button_label`.
+            text_color: if status == button::Status::Disabled { dimmed(t) } else { t.foreground },
             border: Border { color: t.border, width: 1.0, radius: t.radius_sm.into() },
             snap: true,
             ..Default::default()
@@ -426,6 +427,11 @@ pub fn wide_play_button(_t: Tokens) -> impl Fn(&Theme, button::Status) -> button
             ..Default::default()
         }
     }
+}
+
+/// The text and glyph colour of a control that does nothing right now.
+pub fn dimmed(t: Tokens) -> Color {
+    alpha(t.foreground, 0.4)
 }
 
 /// Filled accent button (form submit).

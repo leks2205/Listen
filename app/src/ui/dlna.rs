@@ -2,7 +2,7 @@
 //! and the renderers found on the network, a refresh button, and while
 //! casting why the DJ features are off.
 
-use super::{icon, label, label_w};
+use super::{button_label, icon, label, label_w};
 use crate::app::dlna::DlnaMsg;
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
@@ -103,11 +103,14 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
     let refresh = button(
         container(
             row![
-                icon(Icon::LuRefreshCw, metrics::font_md(), t.foreground),
-                label_w(
+                icon(
+                    Icon::LuRefreshCw,
+                    metrics::font_md(),
+                    if d.scanning { style::dimmed(t) } else { t.foreground }
+                ),
+                button_label(
                     if d.scanning { "Searching…" } else { "Refresh" },
                     metrics::font_md(),
-                    t.foreground,
                     Weight::Medium
                 ),
             ]

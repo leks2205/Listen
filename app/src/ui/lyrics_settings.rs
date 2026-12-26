@@ -189,7 +189,7 @@ fn providers<'a>(t: Tokens, s: &listen_core::settings::LyricsSettings) -> Elemen
         let on = i < count;
         let name = source.name();
         let arrow = |text: &'static str, by: i32, ok: bool| {
-            button(label(text, metrics::font_sm(), if ok { t.foreground } else { t.muted }))
+            button(crate::ui::button_label(text, metrics::font_sm(), iced::font::Weight::Normal))
                 .padding(Padding::from([2.0, 8.0]))
                 .style(style::default_button(t))
                 .on_press_maybe(ok.then(|| set(LyricsSetting::MoveSource(name.into(), by))))

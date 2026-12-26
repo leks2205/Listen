@@ -66,3 +66,17 @@ pub fn save_png(snapshot: &Snapshot, name: &str) -> PathBuf {
     snapshot.matches_image(&path).expect("png written"); // writes a fresh PNG, compares nothing
     path
 }
+
+/// The pixels of `snapshot`, which also becomes the picture `name` (see [`save_png`]). For what the widget
+/// tree doesn't tell: whether a text is really drawn in its box, and how bright.
+pub fn pixels(snapshot: &Snapshot, name: &str) -> image::RgbaImage {
+    let path = save_png(snapshot, name);
+    let stem = format!("{name}-");
+    let file = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
+        .expect("the picture just written");
+    image::open(file).unwrap().to_rgba8()
+}

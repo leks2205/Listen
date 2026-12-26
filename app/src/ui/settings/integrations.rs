@@ -104,10 +104,10 @@ fn lastfm_rows(state: &Listen) -> Vec<Element<'_, Message>> {
     let t = state.tokens;
     let lf = &state.config.settings.integrations.lastfm;
     let button = |title: &'static str, msg: Option<Message>| -> Element<'static, Message> {
-        iced::widget::button(crate::ui::label(
+        iced::widget::button(crate::ui::button_label(
             crate::i18n::tr(title),
             crate::style::metrics::font_md(),
-            t.foreground,
+            iced::font::Weight::Normal,
         ))
         .padding(iced::Padding::from([6.0, 14.0]))
         .style(style::default_button(t))
