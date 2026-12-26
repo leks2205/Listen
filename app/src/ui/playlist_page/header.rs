@@ -211,7 +211,7 @@ fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Ele
     let t = state.tokens;
     let art = cover_art(state, detail, COVER);
     let caps = state.playlist_caps(&detail.playlist);
-    if !(detail.playlist.editable && caps.contains(Capabilities::PLAYLIST_IMAGE)) {
+    if !(state.playlist_is_mine(&detail.playlist) && caps.contains(Capabilities::PLAYLIST_IMAGE)) {
         return art;
     }
     let small = |glyph: Icon, m: Message| {
@@ -387,7 +387,10 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
         .push(tool(Icon::LuFilter, page.filters.active(), on(msg(P::OpenFilters))))
         .push(tool(Icon::LuRefreshCw, false, on(msg(P::Refresh))));
 
-    if state.is_smart(&detail.playlist.id) && state.smart_supported() && detail.playlist.editable {
+    if state.is_smart(&detail.playlist.id)
+        && state.smart_supported()
+        && state.playlist_is_mine(&detail.playlist)
+    {
         r = r.push(
             button(button_label("Edit rules", metrics::font_md(), Weight::Medium))
                 .padding(Padding::from([8.0, 12.0]))

@@ -91,7 +91,7 @@ With `play_songs` and `add_to_queue`, the songs of all refs are collected in the
 | `add_to_playlist` | Add songs, or the songs of albums and artists, to a playlist. All songs must come from the playlist's server. Returns `added_songs`. | `playlist` (string, required): playlist ref; `refs` (array of strings, required) |
 | `remove_from_playlist` | Remove entries by 0-based position (see `get_playlist`). | `playlist` (string, required); `positions` (array of integers, required) |
 | `rename_playlist` | Rename a playlist. | `playlist` (string, required); `name` (string, required) |
-| `delete_playlist` | Destructive: deletes a playlist on its server. This cannot be undone. Fails for playlists that are not editable. | `playlist` (string, required) |
+| `delete_playlist` | Destructive: deletes a playlist on its server. This cannot be undone. Fails for playlists that are not yours. | `playlist` (string, required) |
 
 Servers that cannot do an operation answer with an error such as `This server can't add to playlists.`
 

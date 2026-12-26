@@ -3,7 +3,7 @@
 
 use super::{Listen, Message, Route};
 use iced::{Point, Task};
-use listen_core::model::Playlist;
+use listen_core::model::{Playlist, ServerId, SourceKind};
 use listen_core::settings::{FolderView, PlaylistMode, SideQueueLayout};
 use regex::{Regex, RegexBuilder};
 use std::collections::BTreeSet;
@@ -174,7 +174,7 @@ pub fn compile_filter(src: &str) -> Option<Regex> {
 pub fn scope_of(p: &Playlist, username: &str) -> Scope {
     match p.owner.as_deref() {
         None | Some("") => Scope::Owned,
-        Some(owner) if owner == username => Scope::Owned,
+        Some(owner) if owner.eq_ignore_ascii_case(username) => Scope::Owned,
         Some(_) if username.is_empty() && p.editable => Scope::Owned,
         Some(_) => Scope::Shared,
     }
@@ -344,11 +344,19 @@ pub fn at_path<'a, 'b>(nodes: &'b [Node<'a>], stack: &[String]) -> &'b [Node<'a>
 impl Listen {
     /// The user name of the active server (empty in demo mode).
     pub fn server_username(&self) -> &str {
-        self.config
-            .active_server
-            .as_ref()
-            .and_then(|id| self.config.servers.iter().find(|s| &s.id == id))
-            .map_or("", |s| s.username.as_str())
+        self.config.active_server.as_ref().map_or("", |id| self.username_on(id))
+    }
+
+    fn username_on(&self, server: &ServerId) -> &str {
+        self.config.servers.iter().find(|s| &s.id == server).map_or("", |s| s.username.as_str())
+    }
+
+    /// The user may rename and delete the playlist, and change its cover and rules. Its songs only while it is
+    /// [`Playlist::editable`]: Navidrome fixes those of a smart playlist and of one read from a file.
+    pub fn playlist_is_mine(&self, p: &Playlist) -> bool {
+        // YouTube Music's own lists (Liked Music) have no owner either.
+        let navidrome = p.source == SourceKind::Subsonic;
+        p.editable || (navidrome && scope_of(p, self.username_on(&p.server_id)) == Scope::Owned)
     }
 
     fn order_key(&self, scope: Scope) -> String {
@@ -557,7 +565,6 @@ impl Listen {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use listen_core::model::{ServerId, SourceKind};
     use std::time::Duration;
 
     fn pl(id: &str, name: &str, owner: Option<&str>) -> Playlist {
@@ -593,6 +600,11 @@ mod tests {
         let shared = visible(&all, Scope::Shared, "me", None, None);
         assert_eq!(owned.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
         assert_eq!(shared.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), ["3"]);
+    }
+
+    #[test]
+    fn the_server_may_write_the_user_name_in_other_letters() {
+        assert_eq!(scope_of(&pl("1", "A", Some("me")), "Me"), Scope::Owned);
     }
 
     #[test]

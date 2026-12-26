@@ -71,6 +71,13 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
     let id = ServerId(ID.into());
     s.sources.insert(id.clone(), server.clone());
     s.source = Some(server.clone());
+    s.config.servers = vec![ServerConfig {
+        id: id.clone(),
+        name: "Test".into(),
+        kind: SourceKind::Subsonic,
+        url: String::new(),
+        username: "me".into(),
+    }];
     s.config.active_server = Some(id);
     s.library.playlists = vec![playlist("p")];
     let open = s.open_playlist("p".into());

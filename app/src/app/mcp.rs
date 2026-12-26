@@ -1054,7 +1054,7 @@ impl Listen {
                         })
                     }
                     _ => {
-                        if !caps.contains(Capabilities::PLAYLIST_DELETE) || !p.editable {
+                        if !caps.contains(Capabilities::PLAYLIST_DELETE) || !self.playlist_is_mine(&p) {
                             return Err("This playlist can't be deleted.".into());
                         }
                         Task::future(async move {
