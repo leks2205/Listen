@@ -376,14 +376,13 @@ impl Listen {
                 if let Some(p) = self.library.playlists.iter_mut().find(|p| p.id == id) {
                     p.name = name.clone();
                 }
-                if let Some(d) = self.library.playlist.as_mut().filter(|d| d.playlist.id == id) {
-                    d.playlist.name = name.clone();
-                }
+                self.playlists_changed();
                 self.toast_success(format!("Renamed to “{name}”."));
                 return self.load_playlists();
             }
             MenuMsg::Deleted(Ok((id, name))) => {
                 self.library.playlists.retain(|p| p.id != id);
+                self.playlists_changed();
                 self.toast_success(format!("Deleted “{name}”."));
                 let open = self.route == Route::Playlist(id.clone());
                 self.library.playlist = self.library.playlist.take().filter(|d| d.playlist.id != id);

@@ -93,6 +93,7 @@ impl Listen {
             p.name = name.to_string();
             p.song_count = Some(n as u32);
             self.library.playlists.push(p);
+            self.playlists_changed();
         }
         self.playlist_page.recent.insert(server.clone(), created.clone().unwrap_or_else(|| id.to_string()));
         let text = match created {

@@ -146,6 +146,17 @@ impl MusicSource for Server {
     async fn playlists(&self) -> listen_source::Result<Vec<Playlist>> {
         Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| p.clone()).collect())
     }
+    async fn create_playlist(&self, name: &str, songs: &[String]) -> listen_source::Result<Playlist> {
+        self.told(format!("create {name}")).await?;
+        let songs = songs.iter().map(|id| song(id)).collect();
+        self.playlists.lock().unwrap().push((playlist(name), songs));
+        Ok(playlist(name))
+    }
+    async fn delete_playlist(&self, id: &str) -> listen_source::Result<()> {
+        self.told(format!("delete {id}")).await?;
+        self.playlists.lock().unwrap().retain(|(p, _)| p.id != id);
+        Ok(())
+    }
     async fn playlist_songs(&self, id: &str) -> listen_source::Result<Vec<Song>> {
         tokio::time::sleep(Duration::from_millis(5)).await;
         let all = self.playlists.lock().unwrap();

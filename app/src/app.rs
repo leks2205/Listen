@@ -4649,6 +4649,7 @@ impl Listen {
             Message::PlaylistsLoaded(Ok(list)) => {
                 let refs: Vec<ImageRef> = list.iter().filter_map(|p| p.image.clone()).collect();
                 self.library.playlists = list;
+                self.playlists_changed();
                 return Task::batch([self.request_images(refs.iter().map(Some)), self.smart_ids_task()]);
             }
             Message::PlaylistsLoaded(Err(e)) => tracing::warn!("playlists: {e}"),
@@ -4667,7 +4668,7 @@ impl Listen {
             Message::PlaylistFirstPage(generation, _) | Message::PlaylistMore(generation, _)
                 if generation != self.library.playlist_gen => {}
             Message::PlaylistFirstPage(_, Ok((detail, next))) => {
-                self.library.playlist_more = None;
+                self.library.playlist_more = next.clone();
                 let task = self.update(Message::PlaylistLoaded(Ok(detail)));
                 return match next {
                     Some(cursor) => Task::batch([task, self.more_playlist(cursor)]),
@@ -4677,7 +4678,7 @@ impl Listen {
             Message::PlaylistFirstPage(_, Err(e)) => return self.update(Message::PlaylistLoaded(Err(e))),
             Message::PlaylistMore(_, Ok((songs, next))) => {
                 self.library.playlist_loading_more = false;
-                self.library.playlist_more = None;
+                self.library.playlist_more = next.clone();
                 if let Some(detail) = &mut self.library.playlist {
                     detail.songs.extend(songs);
                 }

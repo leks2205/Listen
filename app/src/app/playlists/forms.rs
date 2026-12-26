@@ -369,12 +369,11 @@ impl Listen {
                 self.close_modal();
                 self.toast_success(format!("Created “{}”.", p.name));
                 self.playlist_page.recent.insert(p.server_id.clone(), p.id.clone());
-                if self.demo {
+                if self.config.active_server.as_ref().is_none_or(|active| *active == p.server_id) {
                     self.library.playlists.push(p);
-                    self.playlists_list_sync();
-                    return Task::none();
+                    self.playlists_changed();
                 }
-                Task::batch([self.load_playlists()])
+                if self.demo { Task::none() } else { self.load_playlists() }
             }
             Ok(FormDone::Updated(p)) => {
                 self.playlist_page.form = None;
@@ -386,10 +385,7 @@ impl Listen {
                     q.public = p.public;
                 };
                 self.library.playlists.iter_mut().filter(|q| q.id == p.id).for_each(patch);
-                if let Some(d) = self.library.playlist.as_mut().filter(|d| d.playlist.id == p.id) {
-                    patch(&mut d.playlist);
-                }
-                self.playlists_list_sync();
+                self.playlists_changed();
                 if self.demo { Task::none() } else { self.load_playlists() }
             }
         }
