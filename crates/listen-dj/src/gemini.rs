@@ -22,6 +22,9 @@ pub enum DjError {
     Api(String),
     #[error("network: {0}")]
     Network(String),
+    /// Not Gemini's doing: no songs to pick from, a file that could not be written.
+    #[error("{0}")]
+    Local(String),
 }
 
 /// Token usage of one call (for the log and cost estimates).

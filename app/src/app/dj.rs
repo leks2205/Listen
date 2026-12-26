@@ -1049,7 +1049,7 @@ impl Listen {
                     if seed_context.is_empty() { " (looked up)" } else { " (kept for the session)" }
                 );
                 if pool.is_empty() {
-                    return Err(DjError::Api("no songs to choose from".into()));
+                    return Err(DjError::Local("no songs to choose from".into()));
                 }
                 // Measured tempo/key/energy for the prompt.
                 let mut notes: std::collections::HashMap<String, String> = pool
@@ -1180,7 +1180,7 @@ impl Listen {
                             save_clip(d, &pcm)
                         }) {
                             Some(Ok(path)) => clip = Some(path),
-                            Some(Err(e)) => tts_error = Some(DjError::Api(e)),
+                            Some(Err(e)) => tts_error = Some(DjError::Local(e)),
                             None => {}
                         },
                         Err(e) => {
@@ -1441,9 +1441,9 @@ impl Listen {
                         s.place_pronunciation().as_slice(),
                     )
                     .await?;
-                    std::fs::create_dir_all(&dir).map_err(|e| DjError::Api(e.to_string()))?;
+                    std::fs::create_dir_all(&dir).map_err(|e| DjError::Local(e.to_string()))?;
                     std::fs::write(&path, listen_dj::wav::encode(&pcm))
-                        .map_err(|e| DjError::Api(e.to_string()))?;
+                        .map_err(|e| DjError::Local(e.to_string()))?;
                 }
                 let mut cmd = tokio::process::Command::new(mpv);
                 listen_core::platform::no_window(cmd.as_std_mut());
@@ -1723,6 +1723,22 @@ mod tests {
             pool: vec![],
             whys: vec![],
         }
+    }
+
+    /// Gemini was not even asked: the message must not blame it.
+    #[test]
+    fn a_library_without_songs_for_the_dj_is_not_reported_as_a_gemini_error() {
+        use crate::app::test_server::{connected, notices, run, song};
+        let (mut s, _) = connected(&[]);
+        s.config.settings.ai_dj.enabled = true;
+        s.dj.key = Some("test".into());
+        s.queue.set(vec![song("a")], 0);
+        let plan = s.dj_plan_past(0);
+        run(&mut s, plan);
+        assert_eq!(
+            notices(&s),
+            ["AI DJ unavailable (no songs to choose from); similar songs fill in for now."]
+        );
     }
 
     /// "N spoken breaks today" counts what was spoken, not what was asked for.
