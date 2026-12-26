@@ -1478,7 +1478,7 @@ mod tests {
         });
         let (mut s, _) = playing();
         let client = reqwest::Client::builder().user_agent(listen_core::USER_AGENT);
-        s.http = client.proxy(proxy).build().unwrap();
+        s.http = client.redirect(listen_source::redirect_policy()).proxy(proxy).build().unwrap();
         s.paths = None; // nothing is kept on disk
         s.dj.key = Some("k".into());
         s.config.settings.lyrics.translation_api_provider = listen_lyrics::gemini::PROVIDER.into();
