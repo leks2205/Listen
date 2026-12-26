@@ -2837,6 +2837,9 @@ impl Listen {
                 let wait = 20 * self.autodj_fails.min(3);
                 self.autodj_again = Some(std::time::Instant::now() + Duration::from_secs(wait.into()));
                 tracing::warn!("Auto-DJ: {e}; asking again in {wait} s");
+                if self.playback.idle && self.autodj_fails == 1 {
+                    self.toast_error(crate::i18n::trf("Could not load the songs: {}", &[&e]));
+                }
                 return Task::none();
             }
         }
@@ -3526,6 +3529,9 @@ impl Listen {
                     return slept;
                 }
                 self.dj_queue_ended();
+                // Without its songs the music ends here: they are asked for at once, and a failure is told.
+                self.autodj_fails = 0;
+                self.autodj_again = self.autodj_again.map(|_| std::time::Instant::now());
             }
             PlayerEvent::Error(e) => {
                 if let Some(task) = self.dj_clip_failed() {
@@ -5250,7 +5256,7 @@ impl Listen {
                 let keep = self.keep_going();
                 let mut dj = self.dj_watch();
                 // The songs that did not come. While paused the queue does not run out.
-                if self.playback.playing
+                if (self.playback.playing || self.playback.idle)
                     && !self.ai_dj_on()
                     && self.autodj_again.take_if(|at| *at <= std::time::Instant::now()).is_some()
                 {
@@ -5922,6 +5928,54 @@ mod autodj_generation_tests {
             let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Ok(fill)));
             assert_eq!((s.queue.upcoming(), s.autodj_again, s.autodj_fails), (1, None, 0));
         }
+    }
+
+    #[test]
+    fn a_queue_that_ends_without_its_fill_says_so_and_goes_on_when_the_songs_come() {
+        let end = |s: &mut Listen| {
+            let _ = s.update(Message::Deck(0, crate::playback::PlayerMsg::Event(PlayerEvent::Ended)));
+        };
+        let fails = |s: &mut Listen| {
+            let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Err("503".into())));
+        };
+        let said = |s: &Listen| test_server::notices(s).iter().filter(|n| n.contains("503")).count();
+        for (auto_dj, pending) in [(true, false), (false, false), (true, true)] {
+            let mut s = without_a_fill(auto_dj);
+            if pending {
+                let _ = s.on_track_changed(); // no answer until the song is over
+            }
+            assert_eq!(said(&s), 0, "the music plays: nothing to say yet");
+            end(&mut s);
+            assert!(!s.playback.playing);
+            let _ = s.update(Message::DjCheck);
+            assert!(s.autodj_busy, "asked at once when the music stops");
+            fails(&mut s);
+            assert_eq!(said(&s), 1, "Auto-DJ {auto_dj}, pending {pending}");
+            // It asks on, without a word.
+            for _ in 0..3 {
+                assert!(s.watches_playback());
+                s.autodj_again = Some(std::time::Instant::now());
+                let _ = s.update(Message::DjCheck);
+                assert!(s.autodj_busy);
+                fails(&mut s);
+            }
+            assert_eq!(test_server::notices(&s).len(), 1);
+            // The server is back.
+            s.autodj_again = Some(std::time::Instant::now());
+            let _ = s.update(Message::DjCheck);
+            let songs = vec![test_server::song("more")];
+            let fill = AutoDjFill { songs, similar: Default::default(), seed: "last".into() };
+            let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Ok(fill)));
+            assert_eq!(s.queue.current().map(|i| i.song.id.as_str()), Some("more"));
+            assert!(!s.playback.idle, "it plays");
+        }
+        // After Stop nothing is asked for any more.
+        let mut s = without_a_fill(true);
+        end(&mut s);
+        let _ = s.update(Message::Stop);
+        s.autodj_again = Some(std::time::Instant::now());
+        let _ = s.update(Message::DjCheck);
+        assert!(!s.autodj_busy);
     }
 
     #[test]
