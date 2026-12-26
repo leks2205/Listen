@@ -559,3 +559,56 @@ pub fn scrollbar(_t: Tokens) -> impl Fn(&Theme, scrollable::Status) -> scrollabl
 pub fn icon_color(color: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(color) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG contrast of two opaque colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (a.relative_luminance() + 0.05, b.relative_luminance() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn muted_text_can_be_read_in_every_theme() {
+        // As in Feishin: enough on the page, less on the cards or under the mouse.
+        const PAGE_ONLY: [&str; 9] = [
+            "dracula",
+            "githubDark",
+            "githubLight",
+            "oneDark",
+            "vscodeLightPlus",
+            "zenburn",
+            "riceGruvboxDark",
+            "riceNord",
+            "riceRosePine",
+        ];
+        let mut bad = Vec::new();
+        for (id, _) in listen_core::theme::theme_names() {
+            let t = Tokens::from_palette(&listen_core::theme::palette(id).unwrap());
+            // Every second row of a list.
+            let striped = |c: Color| {
+                let mix = |a: f32, b: f32| a + (b - a) * 0.04;
+                Color::from_rgb(mix(c.r, t.foreground.r), mix(c.g, t.foreground.g), mix(c.b, t.foreground.b))
+            };
+            let backgrounds = [
+                ("page", t.background),
+                ("sidebar", t.background_alt),
+                ("card", t.surface),
+                ("player bar", t.player_bar),
+                ("sidebar row", t.nav_hover),
+                ("striped page", striped(t.background)),
+                ("striped sidebar", striped(t.background_alt)),
+            ];
+            let some = if PAGE_ONLY.contains(&id) { 1 } else { backgrounds.len() };
+            for (name, background) in &backgrounds[..some] {
+                let c = contrast(t.muted, *background);
+                if c < 4.5 {
+                    bad.push(format!("{id}, {name}: {c:.2}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "muted text below 4.5:\n{}", bad.join("\n"));
+    }
+}

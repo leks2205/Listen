@@ -17,7 +17,7 @@ Every picker lists the same themes: the built-in ones, the desktop presets, and 
 | --- | --- |
 | Ayu Dark, Catppuccin Mocha, Default Dark, Dracula, Everforest Dark, Github Dark, Glassy Dark, Gruvbox Dark, High Contrast Dark, Material Dark, Monokai, Night Owl, Nord, One Dark, Rose Pine, Rose Pine Moon, Shades Of Purple, Solarized Dark, Tokyo Night, Vscode Dark Plus, Zenburn | Ayu Light, Catppuccin Latte, Default Light, Everforest Light, Github Light, Gruvbox Light, High Contrast Light, Material Light, Rose Pine Dawn, Solarized Light, Vscode Light Plus |
 
-The set is the same as in Feishin, which Listen's interface is modelled on.
+The set is the same as in Feishin, which Listen's interface is modelled on. In eleven of them the secondary (muted) text is a little darker or lighter than there, so that it can be read: Ayu Light, Catppuccin Latte, Everforest Light, Gruvbox Light, Material Light, Monokai, Rose Pine, Rose Pine Dawn, Rose Pine Moon, Solarized Dark and Solarized Light.
 
 ## Following the desktop theme
 

@@ -13,6 +13,22 @@ ids = re.findall(r"(\w+) = '(\w+)',", enum_src)
 KEYS = ["background", "background-alternate", "foreground", "foreground-muted", "primary",
         "state-error", "state-info", "state-success", "state-warning", "surface", "surface-foreground"]
 
+# Muted text that Feishin's own colour leaves below a contrast of 4.5 on the page: the same hue, only as much
+# lighter or darker as 4.5 needs on every background it stands on (a test in app/src/style.rs checks it).
+MUTED = {
+    "ayuLight": (102, 102, 102),
+    "catppuccinLatte": (92, 94, 113),
+    "everforestLight": (92, 101, 78),
+    "gruvboxLight": (104, 93, 84),
+    "materialLight": (100, 100, 100),
+    "monokai": (171, 167, 150),
+    "rosePine": (151, 148, 170),
+    "rosePineDawn": (100, 94, 113),
+    "rosePineMoon": (163, 160, 180),
+    "solarizedDark": (149, 169, 175),
+    "solarizedLight": (87, 100, 100),
+}
+
 def parse(text):
     block = re.search(r"colors:\s*\{(.*?)\}", text, re.S)
     colors = dict(re.findall(r"'?([\w-]+)'?:\s*'([^']+)'", block.group(1))) if block else {}
@@ -40,8 +56,9 @@ for enum_name, theme_id in ids:
         continue
     colors, mode = parse(files[0].read_text())
     merged = {**base, **colors}
-    fields = ",\n".join(
-        f"            {k.replace('-', '_')}: Rgb{rgb(merged[k])}" for k in KEYS)
+    values = {k: rgb(merged[k]) for k in KEYS}
+    values["foreground-muted"] = MUTED.get(theme_id, values["foreground-muted"])
+    fields = ",\n".join(f"            {k.replace('-', '_')}: Rgb{values[k]}" for k in KEYS)
     label = re.sub(r"(?<!^)(?=[A-Z])", " ", theme_id).title()
     out.append(f'    ("{theme_id}", "{label}", Palette {{\n            mode: ThemeMode::{mode.title()},\n{fields},\n        }}),')
 out.append("];")
