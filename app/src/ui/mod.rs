@@ -40,6 +40,7 @@ pub mod playlists;
 pub mod popover;
 pub mod queue;
 pub mod radio;
+pub mod reveal;
 pub mod right_click;
 pub mod rip_panel;
 pub mod rip_window;

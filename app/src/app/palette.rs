@@ -10,6 +10,9 @@ use std::collections::HashSet;
 pub const MODAL_KEY: &str = "palette";
 /// The id of the palette's text input.
 pub const INPUT_ID: &str = "palette-input";
+/// The list of items, and in it the selected one.
+pub const LIST_ID: &str = "palette-list";
+pub const SELECTED_ID: &str = "palette-selected";
 /// Results per type shown in the palette.
 pub const RESULT_LIMIT: usize = 5;
 
@@ -368,8 +371,11 @@ impl Listen {
             .collect()
     }
 
-    fn palette_reset_selection(&mut self) {
+    /// The first item is selected again and the list is back at its top.
+    fn palette_reset_selection(&mut self) -> Task<Message> {
         self.palette.selected = 0;
+        let top = iced::widget::operation::AbsoluteOffset { x: 0.0, y: 0.0 };
+        iced::widget::operation::scroll_to(iced::widget::Id::new(LIST_ID), top)
     }
 
     /// Covers of the result items.
@@ -404,15 +410,17 @@ impl Listen {
             PaletteMsg::Open => {}
             PaletteMsg::Input(text) => {
                 self.palette.query = text;
-                self.palette_reset_selection();
+                let top = self.palette_reset_selection();
                 let token = self.palette.debounce.bump();
                 if self.palette.query.trim().is_empty() {
                     self.palette.generation += 1;
                     self.palette.loading = false;
                     self.palette.results = SearchResults::default();
                 } else {
-                    return Debounce::after(token, |t| Message::Palette(PaletteMsg::Debounced(t)));
+                    let wait = Debounce::after(token, |t| Message::Palette(PaletteMsg::Debounced(t)));
+                    return Task::batch([top, wait]);
                 }
+                return top;
             }
             PaletteMsg::Debounced(token) => {
                 let query = self.palette.query.trim().to_string();
@@ -438,8 +446,8 @@ impl Listen {
                 match result {
                     Ok(results) => {
                         self.palette.results = results;
-                        self.palette_reset_selection();
-                        return self.palette_images();
+                        let top = self.palette_reset_selection();
+                        return Task::batch([top, self.palette_images()]);
                     }
                     Err(e) => tracing::warn!("palette search: {e}"),
                 }
@@ -449,6 +457,12 @@ impl Listen {
                 if n > 0 {
                     let s = self.palette.selected.min(n - 1);
                     self.palette.selected = if dir >= 0 { (s + 1) % n } else { (s + n - 1) % n };
+                    // The first item brings its heading along.
+                    if self.palette.selected == 0 {
+                        return self.palette_reset_selection();
+                    }
+                    let id = iced::widget::Id::new;
+                    return crate::ui::reveal::reveal(id(LIST_ID), id(SELECTED_ID));
                 }
             }
             PaletteMsg::Activate => {
@@ -459,29 +473,27 @@ impl Listen {
             PaletteMsg::Back => {
                 if self.palette.pages.len() > 1 {
                     self.palette.pages.pop();
-                    self.palette_reset_selection();
-                    return focus();
+                    return Task::batch([self.palette_reset_selection(), focus()]);
                 }
                 self.palette_close();
             }
             PaletteMsg::Crumb(depth) => {
                 self.palette.pages.truncate(depth + 1);
-                self.palette_reset_selection();
-                return focus();
+                return Task::batch([self.palette_reset_selection(), focus()]);
             }
             PaletteMsg::Clear => {
                 self.palette.query.clear();
                 self.palette.results = SearchResults::default();
                 self.palette.generation += 1;
                 self.palette.loading = false;
-                self.palette_reset_selection();
-                return focus();
+                return Task::batch([self.palette_reset_selection(), focus()]);
             }
             PaletteMsg::Toggle(group) => {
                 if !self.palette.collapsed.remove(&group) {
                     self.palette.collapsed.insert(group);
                 }
-                self.palette_reset_selection();
+                // The list stays where the click was.
+                self.palette.selected = 0;
             }
             PaletteMsg::ViewAll(group) => {
                 let tab = match group {
@@ -507,14 +519,12 @@ impl Listen {
             Cmd::GoToPage => {
                 self.palette.pages.push(Page::GoTo);
                 self.palette.query.clear();
-                self.palette_reset_selection();
-                return focus;
+                return Task::batch([self.palette_reset_selection(), focus]);
             }
             Cmd::ServerCommands => {
                 self.palette.pages.push(Page::Servers);
                 self.palette.query.clear();
-                self.palette_reset_selection();
-                return focus;
+                return Task::batch([self.palette_reset_selection(), focus]);
             }
             _ => {}
         }

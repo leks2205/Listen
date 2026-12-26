@@ -1,7 +1,7 @@
 //! The command palette panel (`app/palette.rs`), shown by the overlay modal.
 
 use super::{cover, ellipsize, icon, label, label_w};
-use crate::app::palette::{Cmd, INPUT_ID, PaletteMsg, Row as PRow};
+use crate::app::palette::{Cmd, INPUT_ID, LIST_ID, PaletteMsg, Row as PRow, SELECTED_ID};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
@@ -134,7 +134,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
                     content = content.push(l);
                 }
                 content = content.push(text);
-                list = list.push(
+                let row = container(
                     button(content)
                         .width(Length::Fill)
                         .padding(Padding::from([6.0, 8.0]))
@@ -147,6 +147,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
                         })
                         .on_press(Message::Palette(PaletteMsg::Choose(at))),
                 );
+                list = list.push(if selected { row.id(SELECTED_ID) } else { row });
                 at += 1;
             }
         }
@@ -186,7 +187,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
         column![
             input,
             super::divider_h(t),
-            scrollable(list).style(style::scrollbar(t)).height(Length::Fixed(LIST_HEIGHT)),
+            scrollable(list).id(LIST_ID).style(style::scrollbar(t)).height(Length::Fixed(LIST_HEIGHT)),
             super::divider_h(t),
             footer,
         ]

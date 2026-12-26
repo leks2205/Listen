@@ -104,3 +104,74 @@ fn the_search_page_has_tabs() {
     assert!(in_tree(&s, "Albums"));
     assert!(in_tree(&s, "Artists"));
 }
+
+/// A window that lives on between updates, so a list keeps its scroll position: what `task` does to the
+/// widgets is done, then says where the text `find` is (None: not there or scrolled out of sight).
+struct Window {
+    cache: iced_runtime::user_interface::Cache,
+    renderer: iced::Renderer,
+}
+
+impl Window {
+    fn new() -> Self {
+        use iced::advanced::renderer::Headless;
+        let new = iced::Renderer::new(iced::Font::DEFAULT, 14.0.into(), None);
+        let renderer = iced::futures::executor::block_on(new).expect("a renderer");
+        Self { cache: Default::default(), renderer }
+    }
+
+    fn run(&mut self, s: &Listen, task: iced::Task<Message>, find: &str) -> Option<iced::Rectangle> {
+        let find = find.to_string();
+        use iced::advanced::widget::operation::{Operation, Outcome, black_box};
+        use iced::futures::StreamExt;
+        use iced_test::selector::{Candidate, Selector};
+        let cache = std::mem::take(&mut self.cache);
+        let mut ui = iced_runtime::UserInterface::build(s.view(), s.window_size, cache, &mut self.renderer);
+        let mut stream = iced_runtime::task::into_stream(task);
+        while let Some(action) = stream.as_mut().and_then(|t| iced::futures::executor::block_on(t.next())) {
+            let iced_runtime::Action::Widget(mut op) = action else { continue };
+            loop {
+                ui.operate(&self.renderer, op.as_mut());
+                let Outcome::Chain(next) = op.finish() else { break };
+                op = next;
+            }
+        }
+        // In the palette, not in the sidebar.
+        let wanted = move |c: Candidate<'_>| match c {
+            Candidate::Text { content, visible_bounds: Some(b), .. } if content == find && b.x > 480.0 => {
+                Some(b)
+            }
+            _ => None,
+        };
+        let mut look = wanted.find();
+        ui.operate(&self.renderer, &mut black_box(&mut look));
+        let found = match look.finish() {
+            Outcome::Some(found) => found,
+            _ => None,
+        };
+        self.cache = ui.into_cache();
+        found
+    }
+}
+
+#[test]
+fn the_arrow_keys_keep_the_selected_palette_item_in_sight() {
+    let _gpu = common::gpu();
+    let mut s = state();
+    let mut w = Window::new();
+    let _ = s.update(Message::Palette(PaletteMsg::Open));
+    let at = s.palette_items().iter().position(|i| i.label == "Go to page...").unwrap();
+    let _ = s.update(Message::Palette(PaletteMsg::Choose(at)));
+    let pages: Vec<String> = s.palette_items().into_iter().map(|i| i.label).collect();
+    assert!(pages.len() > 10, "more pages than fit");
+    let whole = w.run(&s, iced::Task::none(), &pages[1]).expect("the list begins at its top").height;
+    // Down to the last one, then around to the first, up to the last and back up.
+    let down = (1..pages.len()).chain([0]).map(|i| (1, i));
+    let up = (0..pages.len()).rev().map(|i| (-1, i));
+    for (dir, i) in down.chain(up) {
+        let task = s.update(Message::Palette(PaletteMsg::Move(dir)));
+        assert_eq!(s.palette.selected, i);
+        let seen = w.run(&s, task, &pages[i]).unwrap_or_else(|| panic!("{:?} is out of sight", pages[i]));
+        assert!(seen.height >= whole - 0.5, "{:?} is cut off: {seen:?}", pages[i]);
+    }
+}
