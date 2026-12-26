@@ -7,7 +7,7 @@ use async_trait::async_trait;
 use iced::Task;
 use listen::app::radio::RadioMsg;
 use listen::app::{Listen, Message, Route, SourceHandle};
-use listen::{Args, demo};
+use listen::demo;
 use listen_core::config::ServerConfig;
 use listen_core::model::{
     Album, Artist, ImageRef, Page, Playlist, SearchResults, ServerId, Song, SourceKind,
@@ -137,8 +137,7 @@ fn songs(n: usize) -> Vec<Song> {
 }
 
 fn app(caps: Capabilities, jukebox_ok: bool) -> (Listen, Arc<Mutex<Calls>>) {
-    let (mut s, _) =
-        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let mut s = common::boot_offline();
     let id = ServerId("srv".into());
     s.config.servers = vec![ServerConfig {
         id: id.clone(),

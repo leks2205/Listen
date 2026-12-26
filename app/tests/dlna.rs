@@ -115,8 +115,7 @@ fn songs(kind: SourceKind) -> Vec<Song> {
 }
 
 fn app(src: Src) -> Listen {
-    let (mut s, _) =
-        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let mut s = common::boot_offline();
     let id = ServerId("srv".into());
     s.config.servers = vec![ServerConfig {
         id: id.clone(),

@@ -6,7 +6,6 @@ mod common;
 use async_trait::async_trait;
 use iced::Task;
 use iced_test::simulator::Simulator;
-use listen::Args;
 use listen::app::library_extra::ExtraMsg;
 use listen::app::list::{FavoritesTab, ListId, ListMsg};
 use listen::app::{Listen, Message, Route, ScrollState, SourceHandle};
@@ -226,7 +225,7 @@ fn open(s: &mut Listen, route: Route) {
 
 /// The app signed in to servers of these names, the first one shown.
 fn app<const N: usize>(names: [&'static str; N]) -> (Listen, [Arc<Server>; N]) {
-    let (mut s, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut s = common::boot_offline();
     let _ = s.update(Message::WindowResized(SIZE));
     s.config.servers = names
         .iter()

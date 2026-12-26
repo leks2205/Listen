@@ -3,7 +3,8 @@
 //! Every Simulator test takes `common::gpu()` and holds the guard while its `Simulator` lives, builds the
 //! `Simulator` with `common::iced_settings()`, and writes pictures with `common::save_png()`. Click points
 //! that depend on the app's layout come from `common::layout`. A message and the messages its tasks produce
-//! are processed with `common::settle()`. `tests/shared_test_helpers.rs` fails when a test file copies one of
+//! are processed with `common::settle()`, on an app from
+//! `common::boot_offline()` when it is not the demo. `tests/shared_test_helpers.rs` fails when a test file copies one of
 //! these instead.
 //!
 //! Each `tests/*.rs` file is compiled as its own crate, so every test binary gets its own copy of this module
@@ -14,6 +15,7 @@ pub mod layout;
 
 use iced::Task;
 use iced_test::simulator::Snapshot;
+use listen::Args;
 use listen::app::{Listen, Message};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -38,6 +40,15 @@ pub fn iced_settings() -> iced::Settings {
         default_font: listen::app::INTER,
         ..Default::default()
     }
+}
+
+/// The app as it really starts, not the demo, for tests that run its tasks. No lyrics provider is on, so lyrics
+/// come from the test's own server and nothing is asked on the internet.
+pub fn boot_offline() -> Listen {
+    let (mut s, _) =
+        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    s.config.settings.lyrics.sources.clear();
+    s
 }
 
 /// Sends `m` to `app`, then feeds the produced messages back `rounds` times (the follow-up rounds); messages
