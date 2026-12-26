@@ -16,6 +16,8 @@ pub struct State {
     pub position: u64,
     pub volume: u32,
     pub muted: bool,
+    /// The device refuses every action.
+    pub failing: bool,
     /// Every action received, in order, with its arguments.
     pub log: Vec<(String, HashMap<String, String>)>,
 }
@@ -87,6 +89,7 @@ async fn handle(mut s: TcpStream, dev: Arc<Mutex<State>>) {
         d.log.push((action.clone(), args.clone()));
         let ns = if path == "/avt" { "AVTransport" } else { "RenderingControl" };
         let out: Result<String, (u32, &str)> = match action.as_str() {
+            _ if d.failing => Err((501, "Action Failed")),
             "SetAVTransportURI" => {
                 d.uri = args["CurrentURI"].clone();
                 d.didl = args["CurrentURIMetaData"].clone();

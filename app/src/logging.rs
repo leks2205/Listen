@@ -78,19 +78,22 @@ fn rotate(path: &std::path::Path) {
     }
 }
 
-/// Sets up logging to the terminal and to `listen.log`.
-pub fn init() {
+/// Sets up logging to the terminal and to `listen.log`. `running`: this start owns the logs; without
+/// the single-instance lock (a demo, a screenshot) it only adds to the file, which another Listen may use.
+pub fn init(running: bool) {
     let terminal = fmt::layer().with_filter(
         EnvFilter::try_from_default_env().unwrap_or_else(|_| "listen=info,listen_core=info,warn".into()),
     );
     let file = dir().and_then(|dir| {
         std::fs::create_dir_all(&dir).ok()?;
         let path = dir.join("listen.log");
-        rotate(&path);
-        if let Some(mpv) = mpv_log() {
-            rotate(&mpv);
+        if running {
+            rotate(&path);
+            if let Some(mpv) = mpv_log() {
+                rotate(&mpv);
+            }
         }
-        std::fs::File::create(&path).ok()
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).ok()
     });
     let (filter, handle) = tracing_subscriber::reload::Layer::new(EnvFilter::new(FILE_FILTER.as_str()));
     let _ = FILE_LEVEL.set(handle);

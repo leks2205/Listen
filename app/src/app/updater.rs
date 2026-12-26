@@ -666,13 +666,9 @@ fn run_windows_installer(installer: &Path) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("cannot start the installer: {e}"))
 }
 
-/// Ends the process for the installer even when iced's shutdown stalls: a window that stops
-/// repainting keeps the installer waiting for it to close, and the user is left with a frozen
-/// Listen instead of the new version. Queue and window state are saved before this runs.
-fn exit_for_installer() {
-    // Only this process: the installer was started by it and must survive.
-    crate::shutdown::watchdog(Duration::from_secs(8), crate::shutdown::Leave::ProcessOnly, "update");
-}
+/// How long leaving for the installer may take: a window that stops repainting keeps the installer
+/// waiting for it to close, and the user is left with a frozen Listen instead of the new version.
+const INSTALLER_GRACE: Duration = Duration::from_secs(8);
 
 /// The `listen` file one folder down in an unpacked release tarball.
 pub fn find_binary(dir: &Path) -> Option<PathBuf> {
@@ -834,12 +830,9 @@ impl Listen {
             UpdateMsg::Installed(result) => match result {
                 Ok(Installed::Windows) => {
                     // The installer replaces the files and starts the new Listen.
-                    self.save_queue_now();
-                    self.save_window_state_now();
                     tracing::info!("update: leaving so the installer can replace the files");
-                    self.leave_tray();
-                    exit_for_installer();
-                    return iced::exit();
+                    // Only this process: the installer was started by it and must survive.
+                    return self.leave(INSTALLER_GRACE, crate::shutdown::Leave::ProcessOnly, "update");
                 }
                 Ok(done) => {
                     self.adv.update.phase = Phase::Done(done);

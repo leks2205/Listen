@@ -173,26 +173,33 @@ fn main() -> iced::Result {
     };
     // SAFETY: no other thread runs yet (the logger and iced start below).
     unsafe { listen_analysis::limit_threads(listen_analysis::thread_count(settings.analysis.threads)) };
-    listen::logging::init();
 
     // A relaunch (Windows) lets the old process release its single-instance lock first.
     if let Some(ms) = std::env::var("LISTEN_STARTUP_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
         std::thread::sleep(std::time::Duration::from_millis(ms.min(5000)));
     }
-    // One Listen per user: a second launch brings the running one forward and exits.
-    if !listen::single_instance::exempt(&args) {
+    // One Listen per user: a second launch brings the running one forward and exits, before it touches
+    // the log files of the running one.
+    if listen::single_instance::exempt(&args) {
+        listen::logging::init(false);
+    } else {
         use listen::single_instance::{Instance, acquire, forward_for, install, runtime_dir, take_over};
         let (dir, forward) = (runtime_dir(), forward_for(args.route.as_deref()));
-        let got = match acquire(&dir, &forward) {
-            Ok(Instance::Stuck { pid }) => take_over(&dir, &forward, pid),
-            other => other,
+        let handed_over = || {
+            eprintln!("Listen is already running; brought it forward.");
+            std::process::exit(0);
         };
+        let mut got = acquire(&dir, &forward);
+        if matches!(got, Ok(Instance::Secondary)) {
+            handed_over();
+        }
+        listen::logging::init(true);
+        if let Ok(Instance::Stuck { pid }) = got {
+            got = take_over(&dir, &forward, pid);
+        }
         match got {
             Ok(Instance::Primary(lock)) => install(lock),
-            Ok(Instance::Secondary) => {
-                eprintln!("Listen is already running; brought it forward.");
-                std::process::exit(0);
-            }
+            Ok(Instance::Secondary) => handed_over(),
             Ok(Instance::Stuck { .. }) => unreachable!("take_over resolves a stuck holder"),
             Err(e) => tracing::warn!("single-instance lock unavailable: {e}"),
         }

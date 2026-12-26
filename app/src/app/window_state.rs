@@ -221,8 +221,9 @@ impl Listen {
         match msg {
             // A minimised window has no place, size or mode of its own (Windows moves it to -32000 and
             // drops the maximised flag): keep what it had, so it comes back like that.
-            WindowStateMsg::Probe { minimized: true, .. } => {}
+            WindowStateMsg::Probe { minimized: true, .. } => return self.handle(Message::Minimized(true)),
             WindowStateMsg::Probe { maximized, fullscreen, .. } => {
+                self.minimized = false;
                 self.win.maximized = maximized;
                 self.win.fullscreen = fullscreen;
                 if !maximized && !fullscreen {
@@ -482,6 +483,21 @@ mod tests {
             let _ = s.update(m);
         }
         assert_eq!(s.win_open_state().position, Some((50.0, 60.0)));
+    }
+
+    /// From its preview in the taskbar, or with all others: it loses no focus then.
+    #[test]
+    fn a_window_minimised_in_the_background_counts_as_minimised() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ephemeral: true, ..crate::Args::default() });
+        // And back, still without the focus.
+        for minimized in [true, false] {
+            let _ = s.update(Message::WindowState(WindowStateMsg::Probe {
+                maximized: false,
+                fullscreen: false,
+                minimized,
+            }));
+            assert_eq!(s.minimized, minimized);
+        }
     }
 
     #[test]

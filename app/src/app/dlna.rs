@@ -94,8 +94,11 @@ pub enum DlnaMsg {
         token: u64,
         result: Result<Box<Polled>, String>,
     },
-    /// A fire-and-forget action finished.
-    Done(Result<(), String>),
+    /// A fire-and-forget action on this device finished.
+    Done {
+        device: String,
+        result: Result<(), String>,
+    },
     VolumeDone,
 }
 
@@ -111,7 +114,7 @@ pub enum Delivery {
 }
 
 /// How to hand a resolved stream to a renderer: renderers rarely do TLS and
-/// cannot send headers, so only a bare `http://` URL goes out directly.
+/// cannot send headers, so only a bare `http://` URL goes out directly, and only one they can reach.
 pub fn delivery(url: &str, headers: &[(String, String)]) -> Delivery {
     if !url.starts_with("http://") && !url.starts_with("https://") {
         // Local folders hand out `file://` addresses, in which characters are encoded; offline copies come as
@@ -120,7 +123,13 @@ pub fn delivery(url: &str, headers: &[(String, String)]) -> Delivery {
             url::Url::parse(url).ok().filter(|u| u.scheme() == "file").and_then(|u| u.to_file_path().ok());
         return Delivery::File(path.unwrap_or_else(|| url.into()));
     }
-    if url.starts_with("http://") && headers.is_empty() {
+    let own = match url::Url::parse(url).ok().as_ref().and_then(|u| u.host()) {
+        Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if url.starts_with("http://") && headers.is_empty() && !own {
         return Delivery::Direct(url.to_string());
     }
     Delivery::Remote { url: url.to_string(), headers: headers.to_vec() }
@@ -294,8 +303,16 @@ impl Listen {
         }
     }
 
-    fn dlna_done(result: Result<(), listen_dlna::Error>) -> Message {
-        Message::Dlna(DlnaMsg::Done(result.map_err(err)))
+    /// An action on a renderer in the background.
+    fn dlna_run<F, Fut>(renderer: Renderer, f: F) -> Task<Message>
+    where
+        F: FnOnce(Renderer) -> Fut,
+        Fut: std::future::Future<Output = Result<(), listen_dlna::Error>> + Send + 'static,
+    {
+        let device = renderer.name.clone();
+        Task::perform(f(renderer), move |result| {
+            Message::Dlna(DlnaMsg::Done { device: device.clone(), result: result.map_err(err) })
+        })
     }
 
     /// An action on the connected renderer. Like every iced `Task` it does nothing until it is
@@ -306,7 +323,7 @@ impl Listen {
         Fut: std::future::Future<Output = Result<(), listen_dlna::Error>> + Send + 'static,
     {
         match &self.dlna.cast {
-            Some(c) => Task::perform(f(c.renderer.clone()), Self::dlna_done),
+            Some(c) => Self::dlna_run(c.renderer.clone(), f),
             None => Task::none(),
         }
     }
@@ -404,11 +421,10 @@ impl Listen {
                 );
             }
             DlnaMsg::Polled { token, result } => return self.dlna_polled(token, result),
-            DlnaMsg::Done(result) => {
+            DlnaMsg::Done { device, result } => {
                 if let Err(e) = result {
-                    tracing::warn!("DLNA: {e}");
-                    let name = self.dlna_device().unwrap_or("The device").to_string();
-                    self.toast_warning(format!("{name}: {e}"));
+                    tracing::warn!("DLNA: {device}: {e}");
+                    self.toast_warning(format!("{device}: {e}"));
                 }
             }
             DlnaMsg::VolumeDone => {
@@ -465,7 +481,7 @@ impl Listen {
         };
         let mut tasks = Vec::new();
         if let Some(old) = old {
-            tasks.push(Task::perform(async move { old.stop().await }, Self::dlna_done));
+            tasks.push(Self::dlna_run(old, |r| async move { r.stop().await }));
         } else {
             // mpv rests while casting.
             tasks.push(self.mix_cancel("casting started"));
@@ -532,8 +548,22 @@ impl Listen {
         self.playback.muted = cast.local_volume.1;
         self.dlna.resume = None;
         self.load_ended();
-        let renderer = cast.renderer;
-        Task::perform(async move { renderer.stop().await }, Self::dlna_done)
+        Self::dlna_run(cast.renderer, |r| async move { r.stop().await })
+    }
+
+    /// Asks the device to stop because Listen leaves (a `Task` no longer runs then); the answer comes
+    /// through the receiver.
+    pub(super) fn dlna_leave(&mut self) -> Option<std::sync::mpsc::Receiver<()>> {
+        let cast = self.dlna.cast.take()?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let (done, wait) = std::sync::mpsc::channel();
+        runtime.spawn(async move {
+            if let Err(e) = cast.renderer.stop().await {
+                tracing::warn!("{} did not stop: {e}", cast.renderer.name);
+            }
+            let _ = done.send(());
+        });
+        Some(wait)
     }
 
     /// "This computer": the song goes on here at the same position.
@@ -575,7 +605,11 @@ impl Listen {
                 if cast.fails >= DLNA_MAX_POLL_FAILS {
                     let name = cast.renderer.name.clone();
                     self.toast_error(format!("Lost the connection to {name}; playing on this computer."));
-                    return self.dlna_disconnect();
+                    // It is asked to stop as well, but that it does not answer is known by now.
+                    return self.dlna_disconnect().then(|m| match m {
+                        Message::Dlna(DlnaMsg::Done { .. }) => Task::none(),
+                        m => Task::done(m),
+                    });
                 }
                 return Task::none();
             }
@@ -741,6 +775,10 @@ mod tests {
             Delivery::Direct("http://nas/stream?id=1".into())
         );
         assert!(matches!(delivery("https://nas/stream?id=1", &[]), Delivery::Remote { .. }));
+        // This computer's own address means the device itself over there.
+        for own in ["http://localhost:4533/a", "http://127.0.0.1/a", "http://[::1]:4533/a"] {
+            assert!(matches!(delivery(own, &[]), Delivery::Remote { .. }), "{own}");
+        }
         let h = vec![("User-Agent".to_string(), "x".to_string())];
         assert!(matches!(delivery("http://x/a", &h), Delivery::Remote { .. }));
         assert_eq!(delivery("/home/me/a.flac", &[]), Delivery::File("/home/me/a.flac".into()));

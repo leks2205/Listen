@@ -18,7 +18,7 @@ If your device is not listed, make sure it is switched on and on the same networ
 
 If a song was playing, it continues on the device from the same position. If nothing played, the device gets the playing song when you press Play. The queue stays in Listen; the device plays the songs one after another as the queue advances. Pause, stop, seek, next and previous in the player bar control the device.
 
-To go back, open the popover and choose **This computer**. A song that was playing continues here at the same position.
+To go back, open the popover and choose **This computer**. A song that was playing continues here at the same position. When you quit Listen, the device stops too.
 
 ## Volume
 
@@ -26,7 +26,7 @@ While you cast, the volume slider and the mute button in the player bar control 
 
 ## How the music reaches the device
 
-The device fetches each song itself. For a plain `http://` address, Listen simply passes the address on. For local files, and for streams that use HTTPS or need request headers, Listen starts a small web server on your computer, bound to the network address that reaches the device. The device then loads the audio from your computer. Each song gets an unguessable address, and Listen never passes your account's cookies on. The server stops when you stop casting.
+The device fetches each song itself. For a plain `http://` address, Listen simply passes the address on. For local files, for a music server on this computer (`localhost`), and for streams that use HTTPS or need request headers, Listen starts a small web server on your computer, bound to the network address that reaches the device. The device then loads the audio from your computer. Each song gets an unguessable address, and Listen never passes your account's cookies on. The server stops when you stop casting.
 
 The device shows the title, artist and album of the song.
 
