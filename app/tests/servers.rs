@@ -236,3 +236,34 @@ fn a_working_connection_clears_the_page() {
     assert!(s.action_required().is_none());
     assert!(!s.needs_login());
 }
+
+/// The box of the first text `text` that is not scrolled or cut away.
+fn text_box(s: &Listen, text: &str) -> Option<iced::Rectangle> {
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+    ui.find(text).ok().and_then(|t| iced_test::selector::Bounded::visible_bounds(&t))
+}
+
+#[test]
+fn the_buttons_of_a_long_dialog_stay_in_a_small_window() {
+    use listen::app::{fullscreen_state, lyrics_state};
+    for size in [iced::Size::new(1366.0, 560.0), iced::Size::new(480.0, 480.0)] {
+        let mut s = state();
+        s.config.servers = vec![nd()];
+        let _ = s.update(Message::WindowResized(size));
+        let _ = s.update(Message::Servers(ServersMsg::Edit(ServerId("test-nd".into()))));
+        let _ = s.update(Message::Servers(ServersMsg::EditIgnoreSsl(true)));
+        let _ = s.update(Message::Servers(ServersMsg::EditSaved(Err("Wrong username or password.".into()))));
+        let whole = |s: &Listen, button: &str| {
+            let b = text_box(s, button).unwrap_or_else(|| panic!("{size:?}: no {button:?}"));
+            // The button around the text needs a few px more.
+            assert!(b.height > 12.0 && b.y + b.height + 8.0 <= size.height, "{size:?}: {button:?} at {b:?}");
+        };
+        whole(&s, "Cancel");
+        whole(&s, "Save");
+        s.open_modal(fullscreen_state::SETTINGS_MODAL);
+        whole(&s, "Done");
+        s.open_modal(lyrics_state::SETTINGS_MODAL);
+        whole(&s, "Close");
+    }
+}

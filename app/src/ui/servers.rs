@@ -350,7 +350,9 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
             .padding(Padding::from([6.0, 16.0]))
             .style(style::primary_button(t))
             .on_press_maybe((!form.busy).then_some(Message::Servers(S::EditSave)));
-    Some(("Edit server", scrollable(body).into(), vec![cancel.into(), save.into()]))
+    // Room for the scrollbar beside the switches.
+    let body = scrollable(body.padding(Padding { right: 12.0, ..Padding::ZERO })).style(style::scrollbar(t));
+    Some(("Edit server", body.into(), vec![cancel.into(), save.into()]))
 }
 
 /// The page shown when the server to browse needs attention.

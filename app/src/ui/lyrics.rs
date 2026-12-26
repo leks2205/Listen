@@ -624,6 +624,7 @@ pub fn panel<'a>(state: &'a Listen, key: &str) -> Option<Element<'a, Message>> {
         }
         _ => return None,
     };
+    let body = crate::ui::overlay::fit_body(state, body);
     Some(crate::ui::overlay::modal_panel_sized(t, title, body, actions, width))
 }
 

@@ -121,6 +121,16 @@ pub fn toasts(state: &Listen) -> Option<Element<'_, Message>> {
     )
 }
 
+/// The `body` of a dialog, no taller than the window has room for beside the panel's title, buttons and
+/// paddings: a body that scrolls does so then, and no longer pushes the buttons out of the panel.
+pub fn fit_body<'a>(state: &Listen, body: Element<'a, Message>) -> Element<'a, Message> {
+    let title = metrics::font_lg() * 1.3;
+    let buttons = metrics::font_md() * 1.3 + 16.0;
+    // The panel's padding and the gaps between its three parts, and some room around the panel.
+    let around = 4.0 * metrics::space_lg() + 24.0;
+    container(body).max_height((state.window_size.height - title - buttons - around).max(80.0)).into()
+}
+
 /// A modal panel: title, `body` and a right-aligned row of `actions`.
 pub fn modal_panel<'a>(
     t: Tokens,
@@ -246,7 +256,7 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
                     } else {
                         MODAL_WIDTH
                     };
-                    modal_panel_sized(t, title, body, actions, width)
+                    modal_panel_sized(t, title, fit_body(state, body), actions, width)
                 })
             }
         };
