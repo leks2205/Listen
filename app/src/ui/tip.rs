@@ -140,10 +140,24 @@ pub fn tip_raw<'a>(
         || state.overlay.modal.is_some()
         || state.sb.popup.is_some()
         || state.audio.popup.is_some()
+        || state.list_queries.popup.is_some()
+        || state.lists.menu.is_some()
+        || state.queue_ui.more_menu.is_some()
     {
         return tooltip(content, hidden_bubble(), position).delay(DELAY).gap(4).into();
     }
     let text = tip_text_raw(state, label, action);
+    tooltip(content, bubble(state.tokens, text), position).delay(DELAY).gap(4).into()
+}
+
+/// [`tip`] for a button inside such a menu.
+pub fn tip_in_menu<'a>(
+    state: &Listen,
+    content: impl Into<Element<'a, Message>>,
+    label: &str,
+    position: Position,
+) -> Element<'a, Message> {
+    let text = tip_text_raw(state, crate::i18n::tr(label), None);
     tooltip(content, bubble(state.tokens, text), position).delay(DELAY).gap(4).into()
 }
 

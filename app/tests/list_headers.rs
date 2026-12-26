@@ -334,3 +334,45 @@ fn header_buttons_stay_whole_and_in_the_window_when_it_is_narrow() {
         }
     }
 }
+
+/// How far the text `wanted` is from the middle of the row (28 to 44 px high) it stands in.
+fn off_centre(s: &Listen, wanted: &str) -> f32 {
+    use iced_test::selector::Candidate;
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let (mut rows, mut found) = (Vec::<iced::Rectangle>::new(), None);
+    let _ = ui.find(|c: Candidate<'_>| {
+        match c {
+            Candidate::Container { bounds, .. } if (28.0..=44.0).contains(&bounds.height) => {
+                rows.push(bounds)
+            }
+            // The last one in a row: a popover is visited after the page.
+            Candidate::Text { content, bounds, .. } if content == wanted => {
+                let row = rows.iter().rfind(|r| r.contains(bounds.position()));
+                found = row.map(|r| (r.center_y() - bounds.center_y()).abs()).or(found);
+            }
+            _ => {}
+        }
+        None::<()>
+    });
+    found.unwrap_or_else(|| panic!("{wanted:?} is not in a row"))
+}
+
+#[test]
+fn names_stand_in_the_middle_of_their_rows() {
+    let mut s = page(Route::Albums);
+    q(&mut s, ListQueryMsg::Filter(ListId::Albums, FilterEdit::YearFrom("2025".into())));
+    q(&mut s, ListQueryMsg::CollectionName("Brand new".into()));
+    q(&mut s, ListQueryMsg::SaveCollection(ListId::Albums));
+    let mut off = vec![("in the sidebar", off_centre(&s, "Brand new"))];
+    q(&mut s, ListQueryMsg::OpenCollections(ListId::Albums, iced::Point::new(700.0, 120.0)));
+    off.push(("in the collections list", off_centre(&s, "Brand new")));
+    q(&mut s, ListQueryMsg::ClosePopup);
+    q(&mut s, ListQueryMsg::OpenSort(ListId::Albums, iced::Point::new(700.0, 120.0)));
+    off.push(("in the sort list", off_centre(&s, "Artist")));
+    let _ = s.update(Message::Navigate(Route::Folders));
+    let folder = s.extra.folder.as_ref().unwrap().folders[0].name.clone();
+    off.push(("a folder", off_centre(&s, &folder)));
+    let bad: Vec<_> = off.into_iter().filter(|(_, d)| *d > 2.0).collect();
+    assert!(bad.is_empty(), "off centre: {bad:?}");
+}

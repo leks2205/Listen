@@ -10,7 +10,7 @@ use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::spread::spread;
-use crate::ui::tip::{Position, tip};
+use crate::ui::tip::{Position, tip, tip_in_menu};
 use crate::ui::{data_label, data_label_w, icon, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, checkbox, container, mouse_area, row, scrollable, space};
@@ -21,7 +21,7 @@ use listen_core::settings::{
 use std::ops::Range;
 
 const HEADER_H: f32 = 40.0;
-const RESIZE_W: f32 = 6.0;
+pub(super) const RESIZE_W: f32 = 6.0;
 
 /// The label a column has in the header (icons for the narrow ones).
 /// `room` is the width the label may use, `row_size` the table's row height class (a title cell that
@@ -817,15 +817,18 @@ pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, 
             for (i, (name, selected)) in labels.into_iter().enumerate() {
                 col = col.push(
                     button(
-                        row![
-                            container(label(name, metrics::font_md(), t.foreground)).width(Length::Fill),
-                            if selected {
-                                icon(Icon::LuCheck, metrics::font_md(), t.primary)
-                            } else {
-                                space().width(metrics::font_md()).into()
-                            }
-                        ]
-                        .align_y(Alignment::Center),
+                        container(
+                            row![
+                                container(label(name, metrics::font_md(), t.foreground)).width(Length::Fill),
+                                if selected {
+                                    icon(Icon::LuCheck, metrics::font_md(), t.primary)
+                                } else {
+                                    space().width(metrics::font_md()).into()
+                                }
+                            ]
+                            .align_y(Alignment::Center),
+                        )
+                        .center_y(Length::Fill),
                     )
                     .width(Length::Fill)
                     .height(SORT_ITEM)
@@ -847,19 +850,23 @@ pub fn popups<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a, 
                 shown += 1;
                 col = col.push(
                     row![
-                        button(data_label(c.name.clone(), metrics::font_md(), t.foreground))
-                            .width(Length::Fill)
-                            .height(SORT_ITEM)
-                            .padding(Padding::from([0.0, metrics::space_md()]))
-                            .style(style::nav_item(t, false))
-                            .on_press(query(ListQueryMsg::ApplyCollection(i))),
-                        tool(
+                        button(
+                            container(data_label(c.name.clone(), metrics::font_md(), t.foreground))
+                                .center_y(Length::Fill)
+                        )
+                        .width(Length::Fill)
+                        .height(SORT_ITEM)
+                        .padding(Padding::from([0.0, metrics::space_md()]))
+                        .style(style::nav_item(t, false))
+                        .on_press(query(ListQueryMsg::ApplyCollection(i))),
+                        tip_in_menu(
                             state,
-                            Icon::LuTrash2,
-                            false,
-                            query(ListQueryMsg::DeleteCollection(i)),
+                            button(icon(Icon::LuTrash2, metrics::font_lg(), t.muted))
+                                .padding(6)
+                                .style(style::icon_button(t, false))
+                                .on_press(query(ListQueryMsg::DeleteCollection(i))),
                             "Delete collection",
-                            None
+                            Position::Bottom,
                         ),
                     ]
                     .align_y(Alignment::Center),

@@ -316,18 +316,25 @@ fn subfolders<'a>(state: &'a Listen, folder: &'a listen_core::model::Folder) -> 
         col = col.push(super::with_menu(
             row![
                 button(
-                    row![
-                        icon(Icon::RiFolder3Line, metrics::font_lg(), t.muted),
-                        super::data_label_w(
-                            // The folder icon, the play button, paddings and the scrollbar.
-                            super::ellipsize_px(&entry.name, folder_width(state) - 100.0, metrics::font_md()),
-                            metrics::font_md(),
-                            t.foreground,
-                            Weight::Medium
-                        ),
-                    ]
-                    .spacing(metrics::space_md())
-                    .align_y(Alignment::Center),
+                    container(
+                        row![
+                            icon(Icon::RiFolder3Line, metrics::font_lg(), t.muted),
+                            super::data_label_w(
+                                // The folder icon, the play button, paddings and the scrollbar.
+                                super::ellipsize_px(
+                                    &entry.name,
+                                    folder_width(state) - 100.0,
+                                    metrics::font_md()
+                                ),
+                                metrics::font_md(),
+                                t.foreground,
+                                Weight::Medium
+                            ),
+                        ]
+                        .spacing(metrics::space_md())
+                        .align_y(Alignment::Center)
+                    )
+                    .center_y(Length::Fill)
                 )
                 .width(Length::Fill)
                 .height(metrics::ROW_HEIGHT_COMPACT)

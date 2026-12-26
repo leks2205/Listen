@@ -175,6 +175,51 @@ fn a_tooltip_waits_for_the_pointer_to_rest() {
     assert!(!ui.snapshot(&s.theme()).unwrap().matches_hash(&path).unwrap(), "shown after the delay");
 }
 
+/// Whether resting on `at` draws something after the delay.
+fn opens(s: &Listen, at: (f32, f32), name: &str) -> bool {
+    let path = hash_path(name);
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, s.view());
+    ui.point_at(at);
+    let moved = iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: at.into() });
+    let _ = ui.simulate([moved.clone()]);
+    assert!(ui.snapshot(&s.theme()).unwrap().matches_hash(&path).unwrap());
+    std::thread::sleep(listen::ui::tip::DELAY + Duration::from_millis(250));
+    let _ = ui.simulate([moved]);
+    !ui.snapshot(&s.theme()).unwrap().matches_hash(&path).unwrap()
+}
+
+#[test]
+fn the_tooltip_of_a_button_does_not_lie_over_the_list_it_opened() {
+    use listen::app::list::{ListId, ListMenu};
+    use listen::app::list_query::ListQueryMsg as Q;
+    let mut s = state();
+    let _ = s.update(Message::Navigate(listen::app::Route::Tracks));
+    let button = |s: &Listen, wanted| find_at(s, &[132.0, 126.0, 120.0], wanted);
+    let sort = button(&s, |m| matches!(m, Message::ListQuery(Q::OpenSort(..))));
+    let collections = button(&s, |m| matches!(m, Message::ListQuery(Q::OpenCollections(..))));
+    let under = |at: (f32, f32)| iced::Point::new(at.0, at.1 + 20.0);
+    assert!(opens(&s, collections, "collections-closed"));
+
+    let _ = s.update(Message::ListQuery(Q::OpenSort(ListId::Songs, under(sort))));
+    assert!(!opens(&s, sort, "sort-open"), "over the sort list");
+    let _ = s.update(Message::ListQuery(Q::ClosePopup));
+    let _ = s.update(Message::ListQuery(Q::OpenCollections(ListId::Songs, under(collections))));
+    assert!(!opens(&s, collections, "collections-open"), "over the collections");
+    let _ = s.update(Message::ListQuery(Q::ClosePopup));
+    s.lists.menu = Some(ListMenu::Config { list: ListId::Songs, at: under(collections) });
+    assert!(!opens(&s, collections, "options-open"), "over the list options");
+
+    // The buttons inside keep theirs.
+    let _ = s.update(Message::ListQuery(Q::CollectionName("Mine".into())));
+    let _ = s.update(Message::ListQuery(Q::SaveCollection(ListId::Songs)));
+    s.lists.menu = None;
+    let _ = s.update(Message::ListQuery(Q::OpenCollections(ListId::Songs, under(collections))));
+    let ys: Vec<f32> = (150..200).step_by(6).map(|y| y as f32).collect();
+    let delete = find_at(&s, &ys, |m| matches!(m, Message::ListQuery(Q::DeleteCollection(_))));
+    assert!(opens(&s, delete, "delete-collection"), "the delete button in the list says what it does");
+}
+
 /// Writes the hovered picture to `target/snapshots/<name>-*.png` for a look.
 fn save(name: &str, s: &Listen, at: (f32, f32)) {
     common::save_png(&hovered(s, at), name);
