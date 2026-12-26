@@ -466,11 +466,13 @@ impl Listen {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let start = now - self.playback.position.as_secs() as i64;
+        // Position and clock tick at different moments: a start that moved by a second or two is the same one.
+        let sent = self.integ.discord_key.as_ref().map(|k| k.start);
+        let start = sent.filter(|s| s.abs_diff(start) < 3).unwrap_or(start);
         let key = DiscordKey {
             what: if radio.is_some() { Some(u64::MAX) } else { current.map(|i| i.uid) },
             playing: self.playback.playing,
-            // Rounded to 5 s so small clock drift doesn't cause updates.
-            start: if radio.is_some() { 0 } else { start - start % 5 },
+            start: if radio.is_some() { 0 } else { start },
             length: self.duration().as_secs() as i64,
             sig: settings_sig(d, &w.discord_client_id) ^ u64::from(want),
             covers: self.integ.covers.len(),

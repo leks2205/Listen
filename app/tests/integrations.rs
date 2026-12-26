@@ -461,3 +461,27 @@ fn the_discord_presence_follows_the_settings_pause_and_private_mode() {
     let _ = s.update(Message::Noop);
     assert!(s.integ.discord_presence().is_none());
 }
+
+/// Song position and clock are whole seconds that tick at different moments: the start of the song seems to
+/// move back and forth by a second. Discord takes only a few updates in a while, so that is no update.
+#[test]
+fn the_discord_timer_is_not_sent_again_for_a_second_of_jitter() {
+    let started = |s: &Listen| s.integ.discord_presence().and_then(|p| p.started_at).expect("a timer");
+    for at in 20..25 {
+        let mut s = player();
+        s.config.settings.window.discord_rpc = true;
+        s.playback.playing = true;
+        s.playback.position = Duration::from_secs(at);
+        let _ = s.update(Message::Noop);
+        let first = started(&s);
+        for jitter in [at + 1, at, at + 1] {
+            s.playback.position = Duration::from_secs(jitter);
+            let _ = s.update(Message::Noop);
+            assert_eq!(started(&s), first, "from {at} s to {jitter} s");
+        }
+        // A seek moves the timer.
+        s.playback.position = Duration::from_secs(at + 10);
+        let _ = s.update(Message::Noop);
+        assert!((8..=11).contains(&(first - started(&s))), "{first} {}", started(&s));
+    }
+}
