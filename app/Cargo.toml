@@ -78,6 +78,7 @@ btleplug = "0.13"
 [target.'cfg(target_os = "linux")'.dependencies]
 khronos-egl = { version = "6", features = ["dynamic"] }
 glow = "0.16"
+libc = "0.2"
 keyring = { version = "3", default-features = false, features = ["async-secret-service", "tokio", "crypto-rust"] }
 mpris-server = "0.10"
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }

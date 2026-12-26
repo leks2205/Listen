@@ -101,6 +101,8 @@ pub struct ServersState {
     /// Whether a Secret Service answered (None = still asking).
     pub keyring_ok: Option<bool>,
     pub failure: Option<Failure>,
+    /// Folders scanned again because the user asked: their end is told.
+    pub(super) rescans: std::collections::HashSet<ServerId>,
     /// Options of the server being signed in, kept once the sign-in works.
     pending_options: Option<(ServerId, ServerOptions)>,
 }

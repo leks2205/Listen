@@ -11,6 +11,7 @@ authors = ["leks2205 <281423329+leks2205@users.noreply.github.com>"]
 
 [workspace.dependencies]
 listen-core = { path = "crates/listen-core" }
+listen-lyrics = { path = "crates/listen-lyrics", default-features = false }
 listen-source = { path = "crates/listen-source" }
 listen-mix = { path = "crates/listen-mix" }
 listen-lastfm = { path = "crates/listen-lastfm" }

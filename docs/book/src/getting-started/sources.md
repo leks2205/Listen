@@ -51,7 +51,7 @@ Jellyfin has two extra switches:
 
 Listen reads the tags and cover art of the files in the folder and its subfolders (MP3, FLAC, Ogg, Opus, M4A, WAV and more). Large folders take a moment to scan. You can add more than one folder; each becomes its own entry in the server list.
 
-After you add files, press **Rescan** next to the folder in **Settings → General → Servers**.
+After you add files, press **Rescan** next to the folder in **Settings → General → Servers**. A message says when it is done, or why it failed.
 
 ## Several servers side by side
 

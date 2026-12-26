@@ -620,3 +620,18 @@ fn cached_sort_keys_keep_the_unicode_search_order() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_song_brings_the_lyrics_beside_it() {
+    let (dir, path) = crate::tags::fixtures::temp_file("lyrics.flac", &crate::tags::fixtures::flac());
+    let src = connect(ServerId("t".into()), &dir).await.unwrap();
+    let song = src.songs(&SongQuery::default()).await.unwrap().items.remove(0);
+    assert_eq!(src.lyrics(&song).await.unwrap(), None);
+    // Read when it is asked for: the folder needs no new scan.
+    std::fs::write(path.with_extension("lrc"), "[00:01.00]one").unwrap();
+    let lyrics = src.lyrics(&song).await.unwrap().expect("lyrics");
+    assert!(lyrics.synced && lyrics.lines[0].text == "one", "{lyrics:?}");
+    let gone = Song { id: "gone".into(), ..song };
+    assert!(src.lyrics(&gone).await.is_err());
+    crate::tags::fixtures::cleanup(&dir);
+}

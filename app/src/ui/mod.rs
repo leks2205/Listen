@@ -358,17 +358,22 @@ fn ellipsize_drawn(s: &str, max_px: f32, size: f32, weights: &[Weight]) -> Strin
 
 /// The width of `s` as it is drawn on one line.
 pub(crate) fn drawn_px(s: &str, size: f32, weight: Weight) -> f32 {
+    wrapped_px(s, f32::INFINITY, size, weight)
+}
+
+/// The width of `s` drawn in lines of `width` px: more than that when a word is longer than a line.
+fn wrapped_px(s: &str, width: f32, size: f32, weight: Weight) -> f32 {
     use iced::advanced::text::{self, Paragraph};
     let text = text::Text {
         content: s,
-        bounds: iced::Size::INFINITE,
+        bounds: iced::Size::new(width, f32::INFINITY),
         size: size.into(),
         line_height: text::LineHeight::default(),
         font: font(weight),
         align_x: text::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
-        wrapping: Wrapping::None,
+        wrapping: if width.is_finite() { Wrapping::Word } else { Wrapping::None },
     };
     iced::advanced::graphics::text::Paragraph::with_text(text).min_width()
 }
@@ -645,15 +650,40 @@ pub fn fit_title_size(title: &str, width: f32, max: f32, min: f32) -> f32 {
     if em <= 0.0 { max } else { (width / em).clamp(min, max) }
 }
 
-/// [`header_title`] sized to fit `width`; `title` is user data, shown untranslated.
-pub fn header_title_fit<'a>(title: &str, color: Color, width: f32) -> Element<'a, Message> {
+/// `title` and its size in a column of `width` px. A very long word that does not end before `edge`, and any
+/// that does not end before `window`, makes it smaller, and is cut when that is not enough.
+fn title_before(title: &str, width: f32, edge: f32, window: f32) -> (String, f32) {
+    const SMALLEST: f32 = 18.0;
     let size = fit_title_size(title, width, 44.0, 24.0);
-    verbatim(title.to_string(), font(Weight::Black))
-        .size(size)
-        .color(color)
-        .line_height(1.2)
-        .width(Length::Fill)
-        .into()
+    let drawn = |word: &str, size: f32| wrapped_px(word, edge, size, Weight::Black);
+    let widest = title
+        .split(' ')
+        .map(|word| (word, if word.chars().count() > 20 { edge } else { window }))
+        .filter(|(word, end)| text_px(word, size) * 1.3 > *end)
+        .map(|(word, end)| (drawn(word, size), end))
+        .filter(|(px, end)| px > end)
+        .fold(0.0, |widest, (px, _)| px.max(widest));
+    if widest == 0.0 {
+        return (title.to_string(), size);
+    }
+    let size = (size * 0.99 * edge / widest).max(SMALLEST);
+    let word = |word: &str| match drawn(word, size) > edge {
+        true => ellipsize_drawn(word, edge, size, &[Weight::Black]),
+        false => word.to_string(),
+    };
+    (title.split(' ').map(word).collect::<Vec<_>>().join(" "), size)
+}
+
+/// [`header_title`] sized to fit `width` ([`title_before`]); `title` is user data, shown untranslated.
+pub fn header_title_fit<'a>(
+    title: &str,
+    color: Color,
+    width: f32,
+    edge: f32,
+    window: f32,
+) -> Element<'a, Message> {
+    let (title, size) = title_before(title, width, edge, window);
+    verbatim(title, font(Weight::Black)).size(size).color(color).line_height(1.2).width(Length::Fill).into()
 }
 
 /// Feishin's library-header background: the blurred artwork (opacity .7)
@@ -816,7 +846,37 @@ mod cover_height_tests {
 
 #[cfg(test)]
 mod title_tests {
-    use super::fit_title_size;
+    use super::{Weight, fit_title_size, title_before, wrapped_px};
+
+    /// The column of the large album on Home in windows of 480, 780, 1200 and 1700 px, where a very long word has
+    /// to end (before the arrow) and where the window does.
+    #[test]
+    fn a_very_long_word_of_a_title_ends_before_the_arrow() {
+        let wide = "W".repeat(60);
+        for (width, edge, window) in
+            [(190.0, 194.0, 224.0), (143.0, 147.0, 177.0), (443.0, 407.0, 477.0), (943.0, 907.0, 977.0)]
+        {
+            for title in [
+                "Night Drive",
+                "Supernova",
+                "É",
+                "봄날의 기억",
+                "夜に駆ける青い列車の長い長い旅の記録と夢の続き",
+                "An Album Title That Is Much Longer Than Any Column Will Ever Be Able To Show",
+            ] {
+                let as_ever = (title.to_string(), fit_title_size(title, width, 44.0, 24.0));
+                assert_eq!(title_before(title, width, edge, window), as_ever, "{width}");
+            }
+            for word in ["Donaudampfschifffahrtsgesellschaft", &wide] {
+                for title in [word.to_string(), format!("The {word} Tour")] {
+                    let (shown, size) = title_before(&title, width, edge, window);
+                    assert!(wrapped_px(&shown, edge, size, Weight::Black) <= edge, "{width}: {shown} {size}");
+                    assert_eq!(shown.split(' ').count(), title.split(' ').count());
+                    assert_eq!(shown == title, word != wide && width > 400.0, "{width}: {shown} {size}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn long_titles_shrink_to_the_width() {

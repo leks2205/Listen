@@ -80,7 +80,7 @@ The strip is cached per playlist for ten minutes, so scrolling up and down or co
 
 Right-click the playlist (in the sidebar, the Playlists page or its own page) and choose **Edit playlist...**. Change the **Name**, **Description** or **Public**, and press **Save**. This is also how you rename a playlist. On YouTube Music the window reminds you that the current description and visibility are not shown; only the changes you make are sent.
 
-If your Navidrome server can store playlist covers, small **+** and bin buttons appear over the cover of your own playlists. The **+** asks for an image file (PNG, JPEG, WebP or GIF, up to 10 MB). The bin removes the uploaded cover.
+If your Navidrome server can store playlist covers, a small **+** button appears over the cover of your own playlists. The **+** asks for an image file (PNG, JPEG, WebP or GIF, up to 10 MB). Next to it, a bin removes a cover that was uploaded; it is not there while the playlist shows a cover the server made from its songs.
 
 ### Changing the order
 
@@ -92,7 +92,7 @@ In edit mode, **Order for smooth mixing** puts the songs into an order that mixe
 
 To just listen in that order without changing the playlist, right-click it and choose **Play in smooth order**.
 
-While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server. If the playlist was changed elsewhere in the meantime, nothing is written: Listen says so and shows the playlist as it is now. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
+While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server. If the playlist was changed elsewhere in the meantime, nothing is written: Listen says so and shows the playlist as it is now. Songs whose files are missing on the server right now (a drive that is not connected) are hidden but stay in the playlist. Only when Navidrome can't tell Listen which songs these are, because something in front of it blocks its own API (`/api`), the new order is refused with a message, so that they are not lost. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
 
 ### Removing songs
 

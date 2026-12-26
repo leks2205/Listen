@@ -14,10 +14,10 @@ Lyrics that follow the song ("synchronized") scroll along and light up the curre
 When a song starts, Listen looks for lyrics in this order:
 
 1. A lyrics version you picked by hand for this song earlier (see [Search](#searching-for-other-lyrics)).
-2. The song's own server: Navidrome and other OpenSubsonic servers, and YouTube Music, can provide lyrics themselves.
+2. The song's own source: Navidrome and other OpenSubsonic servers, Jellyfin and YouTube Music can provide lyrics themselves. For a song of a local folder it is the file (see [Lyrics of local files](#lyrics-of-local-files)).
 3. The online providers you enabled.
 
-With **Prefer local lyrics** on (the default), the server's or YouTube Music's synchronized lyrics are used without asking any provider. Plain server lyrics give way to synchronized lyrics from a provider. With it off, a provider result wins whenever one is found.
+With **Prefer local lyrics** on (the default), synchronized lyrics of the server, YouTube Music or the local file are used without asking any provider. Plain ones give way to synchronized lyrics from a provider. With it off, a provider result wins whenever one is found.
 
 The providers are asked one after the other in your order. The first that has synchronized lyrics for the song wins. If none has, the best plain-text match of the earliest provider is used. A result is only trusted if title and artist are close enough to the playing song.
 
@@ -32,11 +32,20 @@ Each lookup sends the song's title, artist, album and length to the providers yo
 
 To change this, open **Settings → Playback → Lyrics**:
 
-- **Fetch lyrics** turns the lookup on or off. It covers the server's lyrics as well as the providers. With it off, Listen finds no lyrics, apart from versions you picked by hand.
+- **Fetch lyrics** turns the lookup on or off. It covers the lyrics of the server or the file as well as the providers. With it off, Listen finds no lyrics, apart from versions you picked by hand.
 - **Lyric providers** lists the four providers. Use the switch to enable one and the arrows to change the order.
 - **Prefer local lyrics**, as described above.
 
 The **Show the provider** and **Show the match** switches in the display settings add a line naming where the lyrics came from (and which song the provider matched).
+
+### Lyrics of local files
+
+For the songs of a [local folder](../getting-started/sources.md#local-folders) Listen reads
+
+- a `.lrc` file beside the song with the same name (`Song.flac` and `Song.lrc`),
+- the lyrics in the tags of the file, in every format the folder can hold: the usual lyrics tag, `UNSYNCEDLYRICS` and `SYNCEDLYRICS`, and the synchronized lyrics (`SYLT`) of an MP3. A lyrics tag may hold LRC text with times, too.
+
+Synchronized lyrics are preferred; of two that are equal in that, the `.lrc` file wins. They are read when the song needs them, so a new or changed `.lrc` file needs no **Rescan**: play the song again or press **REFRESH**. The provider line shows "file".
 
 ## Using the lyrics view
 

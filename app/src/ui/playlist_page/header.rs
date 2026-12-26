@@ -206,7 +206,8 @@ fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Me
     col.into()
 }
 
-/// Upload and delete buttons over the cover (servers that store covers, own playlists).
+/// Upload and delete buttons over the cover (servers that store covers, own playlists). One the server made
+/// from the songs can't be deleted.
 fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Message> {
     let t = state.tokens;
     let art = cover_art(state, detail, COVER);
@@ -225,8 +226,10 @@ fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Ele
             })
             .on_press(m)
     };
+    let uploaded = state.library.uploaded_covers.contains(&detail.playlist.id);
     let controls = container(
-        row![small(Icon::LuPlus, msg(P::CoverPick)), small(Icon::LuTrash2, msg(P::CoverDelete))]
+        row![small(Icon::LuPlus, msg(P::CoverPick))]
+            .push(uploaded.then(|| small(Icon::LuTrash2, msg(P::CoverDelete))))
             .spacing(metrics::space_xs()),
     )
     .width(COVER)

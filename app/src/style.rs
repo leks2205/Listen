@@ -559,3 +559,86 @@ pub fn scrollbar(_t: Tokens) -> impl Fn(&Theme, scrollable::Status) -> scrollabl
 pub fn icon_color(color: Color) -> impl Fn(&Theme, svg::Status) -> svg::Style {
     move |_, _| svg::Style { color: Some(color) }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG contrast of two opaque colours.
+    fn contrast(a: Color, b: Color) -> f32 {
+        let (a, b) = (a.relative_luminance() + 0.05, b.relative_luminance() + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    /// Themes whose muted text is not Feishin's: it was below 4.5 on the page.
+    const OWN_MUTED: [&str; 11] = [
+        "ayuLight",
+        "catppuccinLatte",
+        "everforestLight",
+        "gruvboxLight",
+        "materialLight",
+        "monokai",
+        "rosePine",
+        "rosePineDawn",
+        "rosePineMoon",
+        "solarizedDark",
+        "solarizedLight",
+    ];
+
+    #[test]
+    fn muted_text_stays_behind_normal_text() {
+        for id in OWN_MUTED {
+            let t = Tokens::from_palette(&listen_core::theme::palette(id).unwrap());
+            let (normal, muted) = (contrast(t.foreground, t.background), contrast(t.muted, t.background));
+            assert!(muted >= 4.5 && normal >= 1.3 * muted, "{id}: normal {normal:.2}, muted {muted:.2}");
+        }
+    }
+
+    #[test]
+    fn muted_text_can_be_read_in_every_theme() {
+        // Enough on the page, less on the cards or under the mouse: as in Feishin, or because it would come too
+        // near to the normal text.
+        const PAGE_ONLY: [&str; 14] = [
+            "catppuccinLatte",
+            "everforestLight",
+            "rosePineDawn",
+            "solarizedDark",
+            "solarizedLight",
+            "dracula",
+            "githubDark",
+            "githubLight",
+            "oneDark",
+            "vscodeLightPlus",
+            "zenburn",
+            "riceGruvboxDark",
+            "riceNord",
+            "riceRosePine",
+        ];
+        let mut bad = Vec::new();
+        for (id, _) in listen_core::theme::theme_names() {
+            let t = Tokens::from_palette(&listen_core::theme::palette(id).unwrap());
+            // Every second row of a list.
+            let striped = |c: Color| {
+                let mix = |a: f32, b: f32| a + (b - a) * 0.04;
+                Color::from_rgb(mix(c.r, t.foreground.r), mix(c.g, t.foreground.g), mix(c.b, t.foreground.b))
+            };
+            let backgrounds = [
+                ("page", t.background),
+                ("sidebar", t.background_alt),
+                ("card", t.surface),
+                ("player bar", t.player_bar),
+                ("sidebar row", t.nav_hover),
+                ("striped page", striped(t.background)),
+                ("striped sidebar", striped(t.background_alt)),
+            ];
+            let below = |(name, on): &(&str, Color)| {
+                let c = contrast(t.muted, *on);
+                (c < 4.5).then(|| format!("{id}, {name}: {c:.2}"))
+            };
+            let page_only = PAGE_ONLY.contains(&id);
+            bad.extend(backgrounds[..if page_only { 1 } else { backgrounds.len() }].iter().filter_map(below));
+            assert!(!page_only || backgrounds.iter().any(|b| below(b).is_some()), "{id} is fine everywhere");
+        }
+        assert!(bad.is_empty(), "muted text below 4.5:\n{}", bad.join("\n"));
+    }
+}

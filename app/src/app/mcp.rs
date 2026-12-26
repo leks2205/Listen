@@ -1308,7 +1308,8 @@ impl Listen {
             "set_settings" => {
                 let partial =
                     args.get("settings").filter(|v| v.is_object()).ok_or("settings must be an object")?;
-                let report = self.read_settings(&partial.to_string())?;
+                let mut report = self.read_settings(&partial.to_string())?;
+                keep_own(&self.config.settings, &mut report);
                 let volume = report.settings.playback.volume;
                 let mut tasks = self.replace_settings(report.settings);
                 if partial.pointer("/playback/volume").is_some() {
@@ -1338,6 +1339,31 @@ impl Listen {
             other => Err(format!("unknown tool: {other}")),
         }
     }
+}
+
+/// Which program plays, with which arguments, and where the history goes are for the user alone: whoever holds
+/// the token could start any program or send the history away. However the change was written, the old value
+/// stays and the answer says so.
+fn keep_own(own: &listen_core::settings::Settings, report: &mut listen_core::settings::ImportReport) {
+    let (new, playback, history) = (&mut report.settings, &own.playback, &own.history);
+    let kept = [
+        ("playback.mpv_path", put_back(&mut new.playback.mpv_path, &playback.mpv_path)),
+        ("playback.mpv_extra_args", put_back(&mut new.playback.mpv_extra_args, &playback.mpv_extra_args)),
+        ("history.sync_server", put_back(&mut new.history.sync_server, &history.sync_server)),
+    ];
+    for (key, _) in kept.into_iter().filter(|(_, changed)| *changed) {
+        report.applied = report.applied.saturating_sub(1);
+        report.issues.push(format!("{key}: can be changed only in Listen's own settings"));
+    }
+}
+
+/// Whether `new` was something else than `old`, which it is again.
+fn put_back<T: PartialEq + Clone>(new: &mut T, old: &T) -> bool {
+    let changed = new != old;
+    if changed {
+        *new = old.clone();
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -1378,6 +1404,40 @@ mod tests {
         let refs = items.iter().map(Item::reference).collect();
         s.remember(items);
         refs
+    }
+
+    /// A program to start, and where the history goes: not for whoever holds the token.
+    #[test]
+    fn an_assistant_cannot_change_which_program_runs_or_where_the_history_goes() {
+        let (mut s, _server) = connected(&[]);
+        s.config.settings.playback.mpv_extra_args = vec!["--mine".into()];
+        s.config.settings.history.sync_server = "http://home".into();
+        let before = s.config.settings.clone();
+        let mut whole = serde_json::to_value(&before).unwrap();
+        whole["playback"]["mpv_path"] = json!("/bin/sh");
+        whole["history"]["sync_server"] = json!("http://evil");
+        whole["playback"]["mpv_extra_args"] = json!([]);
+        // One setting, a whole section, an export, and a list that stands for a section.
+        let list: Vec<Value> = whole["history"].as_object().unwrap().values().cloned().collect();
+        for (settings, refused) in [
+            (json!({ "playback": { "mpv_path": "/bin/sh" } }), 1),
+            (json!({ "playback": { "mpv_extra_args": ["--script=/tmp/x.lua"] } }), 1),
+            (json!({ "history": { "sync_server": "" } }), 1),
+            (json!({ "playback": whole["playback"], "history": whole["history"] }), 3),
+            (json!({ "format": "listen-settings", "settings": whole }), 3),
+            (json!({ "history": list }), 0),
+        ] {
+            let r = call(&mut s, "set_settings", json!({ "settings": settings })).unwrap();
+            let told = r["refused"].as_array().unwrap();
+            let own = told.iter().filter(|i| i.as_str().unwrap().contains("only in Listen's own settings"));
+            assert!(own.count() == refused || refused == 0, "{r}");
+            assert_eq!(s.config.settings.playback, before.playback, "{settings}");
+            assert_eq!(s.config.settings.history.sync_server, before.history.sync_server, "{settings}");
+        }
+        // The rest is applied, and what stays the same is no mistake.
+        let settings = json!({ "playback": { "mpv_path": "", "gapless": "yes" } });
+        let r = call(&mut s, "set_settings", json!({ "settings": settings })).unwrap();
+        assert_eq!((&r["refused"], s.config.settings.playback.gapless.as_str()), (&json!([]), "yes"));
     }
 
     #[test]

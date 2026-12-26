@@ -11,7 +11,7 @@ use super::*;
 use listen_source::nsp::GroupKind;
 use listen_source::nsp::fields::OpDef;
 use listen_source::nsp::query::{FieldOpt, LimitMode, Query, field_options, sort_options};
-use listen_source::{Capabilities, SmartPlaylistDef};
+use listen_source::{Capabilities, PlaylistMarks, SmartPlaylistDef};
 use std::collections::HashSet;
 
 /// Key of the editor modal (`ui::overlay` draws it through `ui::smart_playlist::panel`).
@@ -156,7 +156,7 @@ pub enum SmartMsg {
     Save,
     /// The id of the saved playlist.
     Saved(Result<String, String>),
-    Ids(Result<Vec<String>, String>),
+    Marks(Result<PlaylistMarks, String>),
 }
 
 impl Listen {
@@ -169,14 +169,14 @@ impl Listen {
         self.smart.ids.contains(playlist_id)
     }
 
-    /// Looks up which playlists are smart (after the playlists loaded).
-    pub(super) fn smart_ids_task(&self) -> Task<Message> {
+    /// Looks up which playlists are smart and which have an uploaded cover (after the playlists loaded).
+    pub(super) fn playlist_marks_task(&self) -> Task<Message> {
         let Some(source) = self.source.clone().filter(|_| self.smart_supported()) else {
             return Task::none();
         };
         Task::perform(
-            async move { source.smart_playlist_ids().await.map_err(err) },
-            self.scoped(|r| Message::Smart(SmartMsg::Ids(r))),
+            async move { source.playlist_marks().await.map_err(err) },
+            self.scoped(|r| Message::Smart(SmartMsg::Marks(r))),
         )
     }
 
@@ -299,8 +299,11 @@ impl Listen {
                     ed.error = Some(format!("Could not save: {e}"));
                 });
             }
-            SmartMsg::Ids(Ok(ids)) => self.smart.ids = ids.into_iter().collect(),
-            SmartMsg::Ids(Err(e)) => tracing::warn!("smart playlist ids: {e}"),
+            SmartMsg::Marks(Ok(marks)) => {
+                self.smart.ids = marks.smart.into_iter().collect();
+                self.library.uploaded_covers = marks.uploaded_covers.into_iter().collect();
+            }
+            SmartMsg::Marks(Err(e)) => tracing::warn!("smart playlists and uploaded covers: {e}"),
         }
         Task::none()
     }

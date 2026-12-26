@@ -14,6 +14,17 @@ fn read<T: serde::de::DeserializeOwned>(path: &Path) -> T {
     serde_json::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
+/// The reason a server gave no answer, which the notices of the player show.
+#[test]
+fn a_request_that_timed_out_says_so_in_every_language() {
+    for (code, _) in listen::i18n::LANGUAGES.iter().filter(|(code, _)| *code != "en") {
+        for dir in [i18n_dir(), i18n_dir().join("listen")] {
+            let table: BTreeMap<String, String> = read(&dir.join(format!("{code}.json")));
+            assert!(table.contains_key("request timed out"), "{code}");
+        }
+    }
+}
+
 /// A language without a string shows it in English; translations are written by people, never by
 /// machine. The strings that today exist in German only are listed in
 /// `app/i18n/untranslated/german-only.json`, and that list only shrinks:
