@@ -13,7 +13,7 @@ use listen_core::model::{ServerId, Song, SourceKind};
 use listen_core::queue::{Queue, Repeat};
 use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 /// Songs fetched for the shuffle-all button.
 const SHUFFLE_ALL_COUNT: usize = 100;
@@ -35,22 +35,43 @@ pub(super) struct ServerWait {
 /// itself any more.
 const SERVER_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// When a wait began.
-pub(super) struct Since {
-    began: Instant,
-    /// It runs on while the computer sleeps, but can be set.
-    pub(super) clock: SystemTime,
-}
+/// When a wait began, by [`awake_and_asleep`].
+pub(super) struct Since(Duration);
 
 impl Since {
     pub(super) fn now() -> Self {
-        Self { began: Instant::now(), clock: SystemTime::now() }
+        Self(awake_and_asleep())
     }
 
     /// Longer ago than [`SERVER_WAIT`].
     fn too_long(&self) -> bool {
-        self.began.elapsed().max(self.clock.elapsed().unwrap_or_default()) >= SERVER_WAIT
+        awake_and_asleep().saturating_sub(self.0) >= SERVER_WAIT
     }
+
+    #[cfg(test)]
+    pub(super) fn ago(hours: f32) -> Self {
+        Self(awake_and_asleep() - Duration::from_secs_f32(hours * 3600.0))
+    }
+}
+
+/// A clock that runs on while the computer sleeps and that nobody can set. It starts at a day, not at 0.
+fn awake_and_asleep() -> Duration {
+    // `Instant` stands still during sleep on Linux.
+    #[cfg(target_os = "linux")]
+    let time = {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `time` is a valid timespec to write to. Every Linux has this clock.
+        unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut time) };
+        Duration::from_secs(time.tv_sec.unsigned_abs())
+    };
+    // On Windows it doesn't.
+    #[cfg(not(target_os = "linux"))]
+    let time = {
+        static START: std::sync::LazyLock<std::time::Instant> =
+            std::sync::LazyLock::new(std::time::Instant::now);
+        START.elapsed()
+    };
+    Duration::from_secs(24 * 60 * 60) + time
 }
 
 impl ServerWait {
@@ -735,7 +756,7 @@ mod tests {
         let songs = demo::album_songs(0);
         s.queue.set(songs.clone(), songs.len() - 1);
         // They failed to come yesterday, and the music was paused since.
-        (s.autodj_fails, s.autodj_failing.clock) = (1, SystemTime::now() - Duration::from_secs(20 * 3600));
+        (s.autodj_fails, s.autodj_failing) = (1, Since::ago(20.0));
         fail_ladder(&mut s);
         assert!(s.playback.idle && !s.waited_enough_for_dj(), "{:?}", messages(&s));
     }
@@ -1293,7 +1314,6 @@ mod tests {
 
     #[test]
     fn after_two_hours_without_the_server_only_play_starts_the_music() {
-        let hours = |h: f32| std::time::SystemTime::now() - Duration::from_secs_f32(h * 3600.0);
         let other = || ServerId("other".into());
         type Act = fn(&mut Listen) -> Option<Task<Message>>;
         let acts: [(&str, Act); 4] = [
@@ -1318,8 +1338,7 @@ mod tests {
                 s.sources.insert(other(), source);
                 of_server(&mut s, "other", &[4]);
                 let (song, length) = (title(&s), s.queue.len());
-                // The computer may have slept: only its clock tells.
-                s.waiting.as_mut().unwrap().since.clock = hours(waited);
+                s.waiting.as_mut().unwrap().since = Since::ago(waited);
                 let went_on = act(&mut s).is_some() || s.playback.playing;
                 if waited < 2.0 {
                     assert!(went_on && !messages(&s).iter().any(|m| m.contains("two hours")), "{what}");

@@ -4020,6 +4020,7 @@ dependencies = [
  "keyring",
  "khronos-egl",
  "ksni",
+ "libc",
  "libloading 0.8.9",
  "listen-analysis",
  "listen-core",

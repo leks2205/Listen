@@ -6018,7 +6018,6 @@ mod autodj_generation_tests {
 
     #[test]
     fn after_two_hours_without_the_djs_songs_only_play_starts_the_music() {
-        let hours = |h: f32| std::time::SystemTime::now() - Duration::from_secs_f32(h * 3600.0);
         let gave_up = |s: &Listen| test_server::notices(s).iter().filter(|n| n.contains("two hours")).count();
         for (ai_dj, answer) in [(false, false), (false, true), (true, true)] {
             for waited in [1.9, 2.1] {
@@ -6037,8 +6036,8 @@ mod autodj_generation_tests {
                     let _ = s.update(Message::AutoDjFilled(s.autodj_gen, fill));
                 };
                 fill(&mut s, Err("503"));
-                // The computer may have slept: only its clock tells. A request may have been on its way.
-                s.autodj_failing.clock = hours(waited);
+                // A request may have been on its way.
+                s.autodj_failing = transport::Since::ago(waited);
                 if !answer {
                     s.autodj_again = Some(std::time::Instant::now());
                     let _ = s.update(Message::DjCheck);
