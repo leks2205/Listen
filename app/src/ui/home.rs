@@ -309,6 +309,10 @@ fn feature_single<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Messag
     let room = state.page_width() - 2.0 * ARROW_ROOM - metrics::space_md() * 2.0 - 2.0 * FEATURE_PAD;
     let cover = (room - FEATURE_TEXT_MIN).clamp(80.0, FEATURE_COVER);
     let text_w = (room - cover).max(120.0);
+    // Where a very long word has to end: before the arrow, or with the backdrop where the title is above the
+    // arrow (a smaller cover), and where the window ends. The page's own padding is not counted in `room`.
+    let edge = room - cover + if cover < FEATURE_COVER { 4.0 } else { -36.0 };
+    let window = room - cover + metrics::PAGE_PADDING_X + 2.0;
     let content = row![
         super::with_menu(
             button(album_cover(state, album, cover, metrics::radius_md()))
@@ -318,7 +322,7 @@ fn feature_single<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Messag
             MenuTarget::album(album),
         ),
         column![
-            crate::ui::header_title_fit(&album.name, white, text_w),
+            crate::ui::header_title_fit(&album.name, white, text_w, edge, window),
             data_label_w(ellipsize_bold_px(&album.artist_line(), text_w, 16.0), 16.0, white, Weight::Bold),
             data_label_w(metadata(album, 2), metrics::font_sm(), white, Weight::Semibold),
             play,

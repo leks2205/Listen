@@ -420,6 +420,24 @@ mod tests {
     }
 
     #[test]
+    fn an_uploaded_cover_is_told_from_one_the_server_made() {
+        use crate::app::test_server::{connected, run};
+        let (mut s, server) = connected(&["1"]);
+        let uploaded = |s: &Listen| s.library.uploaded_covers.contains("p");
+        let load = s.load_playlists();
+        run(&mut s, load);
+        assert!(!uploaded(&s));
+        let image = PendingImage { name: "a.png".into(), bytes: Arc::new(vec![1]), mime: "image/png".into() };
+        for (cover, then) in
+            [(PlaylistPageMsg::CoverPicked(Some(image)), true), (PlaylistPageMsg::CoverDelete, false)]
+        {
+            let task = s.update(Message::PlaylistPage(cover));
+            run(&mut s, task);
+            assert_eq!(uploaded(&s), then, "{:?}", server.done.lock().unwrap());
+        }
+    }
+
+    #[test]
     fn the_dialog_stays_open_when_a_playlist_behind_it_has_loaded() {
         use crate::app::test_server::{connected, run};
         let (mut s, server) = connected(&["1"]);

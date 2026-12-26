@@ -16,9 +16,9 @@ use listen_core::model::{
 use listen_core::settings::StreamQuality;
 use listen_source::{
     AlbumQuery, AlbumSort, ArtistQuery, ArtistSort, Capabilities, FolderNode, ItemKind, ListQuery,
-    MusicSource, PlaylistView, QueryFilters, Result, ScanStatus, ScrobbleEvent, SmartPlaylistDef, SongQuery,
-    SongSort, SortOption, SortOrder, SourceError, StreamSource, clientside, locate_entries, locate_move,
-    locate_order, playlist_changed, sorting,
+    MusicSource, PlaylistMarks, PlaylistView, QueryFilters, Result, ScanStatus, ScrobbleEvent,
+    SmartPlaylistDef, SongQuery, SongSort, SortOption, SortOrder, SourceError, StreamSource, clientside,
+    locate_entries, locate_move, locate_order, playlist_changed, sorting,
 };
 use md5::{Digest, Md5};
 use serde::de::DeserializeOwned;
@@ -1315,12 +1315,16 @@ impl MusicSource for Subsonic {
     }
 
     async fn smart_playlist_ids(&self) -> Result<Vec<String>> {
+        Ok(self.playlist_marks().await?.smart)
+    }
+
+    async fn playlist_marks(&self) -> Result<PlaylistMarks> {
         if !self.navidrome().await {
-            return Ok(vec![]);
+            return Ok(PlaylistMarks::default());
         }
         let params: native::Params = vec![("_start", "0".into()), ("_end", "5000".into())];
         let (rows, _) = self.native_get("playlist", &params).await?;
-        Ok(native::smart_ids(&rows))
+        Ok(PlaylistMarks { smart: native::smart_ids(&rows), uploaded_covers: native::uploaded_covers(&rows) })
     }
 
     async fn create_smart_playlist(&self, def: &SmartPlaylistDef) -> Result<Playlist> {

@@ -2,7 +2,7 @@
 //! (`POST /api/playlist/{id}/image`, Navidrome 0.61+).
 
 use super::{ServerKind, Subsonic, Value, net};
-use listen_source::{PlaylistUpdate, Result, SourceError};
+use listen_source::{MusicSource, PlaylistUpdate, Result, SourceError};
 
 /// Parameters of `updatePlaylist` for a metadata change: only the set fields (an empty comment clears it).
 pub fn update_params(id: &str, update: &PlaylistUpdate) -> Vec<(&'static str, String)> {
@@ -131,7 +131,7 @@ impl Subsonic {
     }
 
     /// `createPlaylist` with all songs of the playlist `id` in a new order; the caller holds `edit_playlist`.
-    /// Nothing is written while it isn't known which songs are missing.
+    /// Nothing is written while songs are missing and it isn't known which.
     pub(super) async fn replace_songs(&self, id: &str, songs: &[String]) -> Result<()> {
         let mut songs = songs.to_vec();
         for (at, song) in self.missing_songs(id, &songs).await? {
@@ -155,7 +155,12 @@ impl Subsonic {
             Ok((rows, _)) => rows,
             Err(e) if blocked(&e) => {
                 tracing::warn!("no answer from Navidrome's own API about missing songs: {e}");
-                return Ok(Vec::new());
+                // Nothing names them now, but the list of the playlists counts them too.
+                let all = self.playlists().await?.into_iter().find(|p| p.id == id).and_then(|p| p.song_count);
+                return match all.is_some_and(|n| n as usize > songs.len()) {
+                    true => Err(listen_source::playlist_songs_missing()),
+                    false => Ok(Vec::new()),
+                };
             }
             Err(e) => return Err(e),
         };

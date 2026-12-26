@@ -321,7 +321,9 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "set_settings",
             "Change settings: a partial settings object, merged key by key, e.g. {\"playback\":{\"gapless\":\
-             \"yes\"}}. Invalid values are refused and reported; the rest is applied.",
+             \"yes\"}}. Invalid values are refused and reported, and so are the program that plays \
+             (playback.mpv_path, playback.mpv_extra_args) and the server the history goes to \
+             (history.sync_server): those are changed in Listen itself. The rest is applied.",
             json!({ "settings": { "type": "object", "description": "Partial settings object" } }),
             &["settings"],
         ),

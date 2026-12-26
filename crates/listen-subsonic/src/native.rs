@@ -511,6 +511,12 @@ pub fn smart_ids(rows: &[Value]) -> Vec<String> {
         .collect()
 }
 
+/// Ids of the playlists in `rows` with an uploaded cover.
+pub fn uploaded_covers(rows: &[Value]) -> Vec<String> {
+    let uploaded = |r: &&Value| r["uploadedImage"].as_str().is_some_and(|file| !file.is_empty());
+    rows.iter().filter(uploaded).filter_map(|r| s(r, "id")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
