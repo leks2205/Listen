@@ -296,9 +296,9 @@ pub enum MenuAction {
     /// queued and the rest of the playlist stays the DJ's source (`listen_core::playlist_source`); with no
     /// DJ on it is [`MenuAction::Play`] / [`MenuAction::Shuffle`] (or, from a row, the row click).
     PlayPlaylist(PlaylistStart),
-    /// (playlist id, name, position): the songs dropped on the open playlist page land at this position of
-    /// the playlist (the end when the server cannot reorder).
-    AddToPlaylistAt(String, String, usize),
+    /// (playlist id, name, row): the songs dropped on the open playlist page land before this row (at the end
+    /// when the server cannot reorder).
+    AddToPlaylistAt(String, String, super::playlists::Chosen),
 }
 
 /// How a playlist was started ([`MenuAction::PlayPlaylist`]).

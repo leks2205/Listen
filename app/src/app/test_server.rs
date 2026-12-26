@@ -1,0 +1,184 @@
+//! A music server for tests: what it holds can change behind the app's back, and it can refuse changes.
+
+use super::*;
+use iced::futures::{StreamExt, stream};
+use listen_core::model::{Artist, Page, SearchResults};
+use listen_source::{AlbumQuery, Capabilities, ItemKind, ListQuery, SourceError, StreamSource};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) struct Server {
+    pub playlists: Mutex<Vec<(Playlist, Vec<Song>)>>,
+    /// It refuses every change.
+    pub refuses: AtomicBool,
+    /// The changes asked for, in the order they arrived.
+    pub told: Mutex<Vec<String>>,
+}
+
+pub(crate) const ID: &str = "nd";
+
+/// A song of the server; its title is its id.
+pub(crate) fn song(id: &str) -> Song {
+    let mut song = demo::album_songs(0).remove(0);
+    song.id = id.into();
+    song.title = id.into();
+    song.server_id = ServerId(ID.into());
+    song
+}
+
+pub(crate) fn playlist(id: &str) -> Playlist {
+    let mut playlist = demo::navidrome_playlist().playlist;
+    playlist.id = id.into();
+    playlist.name = id.into();
+    playlist.server_id = ServerId(ID.into());
+    playlist.editable = true;
+    playlist
+}
+
+impl Server {
+    /// The ids of a playlist's songs, as they are now.
+    pub fn ids(&self, playlist: &str) -> Vec<String> {
+        let all = self.playlists.lock().unwrap();
+        let songs = all.iter().find(|(p, _)| p.id == playlist).map(|(_, songs)| songs.clone());
+        songs.unwrap_or_default().into_iter().map(|s| s.id).collect()
+    }
+
+    /// Changes the songs of a playlist, as another client would.
+    pub fn change(&self, playlist: &str, change: impl FnOnce(&mut Vec<Song>)) {
+        let mut all = self.playlists.lock().unwrap();
+        change(&mut all.iter_mut().find(|(p, _)| p.id == playlist).expect("the playlist exists").1);
+    }
+
+    /// A change arrives. Others can come in between, as over a network.
+    async fn told(&self, what: String) -> listen_source::Result<()> {
+        self.told.lock().unwrap().push(what);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        if self.refuses.load(Ordering::SeqCst) {
+            return Err(SourceError::Network("down".into()));
+        }
+        Ok(())
+    }
+}
+
+/// The app connected to a [`Server`] with the playlist "p" of these songs, which is open.
+pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
+    let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+    let server = Arc::new(Server {
+        playlists: Mutex::new(vec![(playlist("p"), songs.iter().map(|id| song(id)).collect())]),
+        refuses: false.into(),
+        told: Mutex::default(),
+    });
+    let id = ServerId(ID.into());
+    s.sources.insert(id.clone(), server.clone());
+    s.source = Some(server.clone());
+    s.config.active_server = Some(id);
+    s.library.playlists = vec![playlist("p")];
+    let open = s.open_playlist("p".into());
+    run(&mut s, open);
+    (s, server)
+}
+
+/// Runs `task` and what follows from its answers, until nothing is left to do.
+pub(crate) fn run(s: &mut Listen, task: Task<Message>) {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    rt.block_on(async {
+        let mut running = stream::SelectAll::new();
+        running.extend(iced_runtime::task::into_stream(task));
+        // Timers of notices go on longer than the test.
+        while let Ok(Some(action)) = tokio::time::timeout(Duration::from_millis(200), running.next()).await {
+            if let iced_runtime::Action::Output(message) = action {
+                running.extend(iced_runtime::task::into_stream(s.update(message)));
+            }
+        }
+    });
+}
+
+/// The texts of the notices on screen.
+pub(crate) fn notices(s: &Listen) -> Vec<String> {
+    s.overlay.toasts.iter().map(|t| t.message.clone()).collect()
+}
+
+#[async_trait::async_trait]
+impl MusicSource for Server {
+    fn kind(&self) -> SourceKind {
+        SourceKind::Subsonic
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities::all() - Capabilities::PLAYLIST_RECOMMENDATIONS
+    }
+    async fn ping(&self) -> listen_source::Result<()> {
+        Ok(())
+    }
+    async fn albums(&self, _: &AlbumQuery) -> listen_source::Result<Page<Album>> {
+        Err(SourceError::Unsupported)
+    }
+    async fn album(&self, _: &str) -> listen_source::Result<Album> {
+        Err(SourceError::NotFound)
+    }
+    async fn artists(&self, _: &ListQuery) -> listen_source::Result<Page<Artist>> {
+        Err(SourceError::Unsupported)
+    }
+    async fn artist(&self, _: &str) -> listen_source::Result<Artist> {
+        Err(SourceError::NotFound)
+    }
+    async fn artist_albums(&self, _: &str) -> listen_source::Result<Vec<Album>> {
+        Ok(vec![])
+    }
+    async fn top_songs(&self, _: &Artist, _: usize) -> listen_source::Result<Vec<Song>> {
+        Ok(vec![])
+    }
+    async fn songs(&self, _: &SongQuery) -> listen_source::Result<Page<Song>> {
+        Err(SourceError::Unsupported)
+    }
+    async fn random_songs(&self, _: usize, _: Option<&str>) -> listen_source::Result<Vec<Song>> {
+        Ok(vec![])
+    }
+    async fn search(&self, _: &str, _: usize) -> listen_source::Result<SearchResults> {
+        Ok(SearchResults::default())
+    }
+    async fn playlists(&self) -> listen_source::Result<Vec<Playlist>> {
+        Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| p.clone()).collect())
+    }
+    async fn playlist_songs(&self, id: &str) -> listen_source::Result<Vec<Song>> {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let all = self.playlists.lock().unwrap();
+        all.iter().find(|(p, _)| p.id == id).map(|(_, songs)| songs.clone()).ok_or(SourceError::NotFound)
+    }
+    async fn add_to_playlist(&self, id: &str, songs: &[String]) -> listen_source::Result<()> {
+        self.told(format!("add {songs:?}")).await?;
+        self.change(id, |list| list.extend(songs.iter().map(|id| song(id))));
+        Ok(())
+    }
+    async fn remove_from_playlist(&self, id: &str, indices: &[usize]) -> listen_source::Result<()> {
+        self.told(format!("remove {indices:?}")).await?;
+        let mut at = indices.to_vec();
+        at.sort_unstable();
+        self.change(id, |list| at.iter().rev().for_each(|&i| drop(list.remove(i))));
+        Ok(())
+    }
+    async fn set_playlist_order(&self, id: &str, order: &[usize]) -> listen_source::Result<()> {
+        self.told(format!("order {order:?}")).await?;
+        self.change(id, |list| *list = order.iter().map(|&i| list[i].clone()).collect());
+        Ok(())
+    }
+    async fn set_favorite(&self, ids: &[String], favorite: bool) -> listen_source::Result<()> {
+        self.told(format!("song {ids:?} {favorite}")).await
+    }
+    async fn set_favorite_items(
+        &self,
+        kind: ItemKind,
+        ids: &[String],
+        favorite: bool,
+    ) -> listen_source::Result<()> {
+        self.told(format!("{kind:?} {ids:?} {favorite}")).await
+    }
+    async fn set_item_rating(&self, kind: ItemKind, id: &str, stars: u8) -> listen_source::Result<()> {
+        self.told(format!("{kind:?} {id} {stars}")).await
+    }
+    async fn stream(&self, _: &Song) -> listen_source::Result<StreamSource> {
+        Err(SourceError::Unsupported)
+    }
+    fn image_url(&self, _: &ImageRef, _: u32) -> Option<String> {
+        None
+    }
+}

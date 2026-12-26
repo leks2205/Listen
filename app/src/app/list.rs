@@ -1479,7 +1479,8 @@ impl Listen {
                     return Task::none();
                 };
                 let (id, name) = (d.playlist.id.clone(), d.playlist.name.clone());
-                let action = match self.playlist_drop_position(row) {
+                let before = self.playlist_drop_position(row).filter(|at| *at < d.songs.len());
+                let action = match before.and_then(|at| self.playlist_entries(vec![at])) {
                     Some(at) => MenuAction::AddToPlaylistAt(id, name, at),
                     None => MenuAction::AddToPlaylist(id, name),
                 };

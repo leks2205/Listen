@@ -87,6 +87,8 @@ pub mod settings_shell;
 pub mod sleep_timer;
 pub mod smart_playlist;
 pub mod substitute;
+#[cfg(test)]
+mod test_server;
 mod transport;
 pub mod updater;
 mod video;
@@ -455,6 +457,8 @@ pub struct Library {
     pub playlist_gen: u64,
     /// More pages of the open playlist are on their way.
     pub playlist_loading_more: bool,
+    /// The cursor of the first page of the open playlist that isn't loaded (still on its way, or it failed).
+    pub playlist_more: Option<String>,
     pub favorites: Vec<Song>,
     pub favorites_loaded: bool,
     pub genres: Vec<listen_core::model::Genre>,
@@ -2405,6 +2409,7 @@ impl Listen {
         let id = detail.playlist.id.clone();
         let generation = self.library.playlist_gen;
         self.library.playlist_loading_more = true;
+        self.library.playlist_more = Some(cursor.clone());
         Task::perform(
             async move { source.playlist_page(&id, Some(&cursor)).await.map_err(err) },
             self.scoped(move |r| Message::PlaylistMore(generation, r)),
@@ -4662,6 +4667,7 @@ impl Listen {
             Message::PlaylistFirstPage(generation, _) | Message::PlaylistMore(generation, _)
                 if generation != self.library.playlist_gen => {}
             Message::PlaylistFirstPage(_, Ok((detail, next))) => {
+                self.library.playlist_more = None;
                 let task = self.update(Message::PlaylistLoaded(Ok(detail)));
                 return match next {
                     Some(cursor) => Task::batch([task, self.more_playlist(cursor)]),
@@ -4671,6 +4677,7 @@ impl Listen {
             Message::PlaylistFirstPage(_, Err(e)) => return self.update(Message::PlaylistLoaded(Err(e))),
             Message::PlaylistMore(_, Ok((songs, next))) => {
                 self.library.playlist_loading_more = false;
+                self.library.playlist_more = None;
                 if let Some(detail) = &mut self.library.playlist {
                     detail.songs.extend(songs);
                 }

@@ -17,7 +17,7 @@ mod forms;
 pub mod picker;
 pub mod rows;
 
-pub use edit::Edit;
+pub use edit::{Chosen, Edit, Removal};
 pub use forms::{Form, FormKind, PendingImage};
 
 use super::album_page::{PagePlay, TrackSort};
@@ -153,8 +153,9 @@ pub enum PlaylistPageMsg {
     EditSaved(String, Result<(), String>),
     /// Ask before removing the entries at these positions of the playlist.
     Remove(String, Vec<usize>),
-    RemoveConfirmed(String, Vec<usize>),
-    Removed(String, Vec<usize>, Result<(), String>),
+    RemoveConfirmed(String, Chosen),
+    /// The answer: where the server had the entries.
+    Removed(String, Removal, Result<Vec<usize>, String>),
     // ---- the Playlists page
     ListSearch(String),
     ListSort(PlaylistSort),
@@ -214,6 +215,8 @@ pub struct PlaylistPage {
     /// The albums of the songs (the Albums view).
     pub albums: Vec<Album>,
     pub edit: Option<Edit>,
+    /// By playlist: held by the change that is under way, so that the next one waits for it.
+    turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     // ---- the Playlists page
     pub list_search: String,
     pub list_sort: PlaylistSort,
@@ -453,9 +456,19 @@ impl Listen {
             rows::visible(&detail.songs, &page.search, &page.filters, page.sort, page.desc, page.seed);
         let albums = rows::albums_of(&rows);
         let id = detail.playlist.id.clone();
+        let list = ListId::Playlist(id.clone());
+        let selected = |s: &Self| -> Vec<Option<String>> {
+            let rows = s.playlist_rows(&id);
+            s.lists.get(&list).selection.indices().iter().map(|&i| Some(rows.get(i)?.id.clone())).collect()
+        };
+        let before = selected(self);
         self.playlist_page.rows = rows;
         self.playlist_page.pos = pos;
         self.playlist_page.albums = albums;
+        if selected(self) != before {
+            // Other songs are at the selected rows now.
+            self.lists.entry(&list).selection.clear();
+        }
         let total = self.playlist_list_data(&self.playlist_list_id(&id)).map_or(0, |d| d.len());
         self.lists.entry(&self.playlist_list_id(&id)).selection.retain_below(total);
     }
@@ -490,6 +503,7 @@ impl Listen {
             self.playlist_page = PlaylistPage {
                 id: Some(id.clone()),
                 recent: page.recent,
+                turns: page.turns,
                 list: page.list,
                 list_search: page.list_search,
                 list_sort: page.list_sort,

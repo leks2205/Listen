@@ -2301,6 +2301,7 @@
 "the outgoing deck has no position": "المشغّل الخارج بلا موضع",
 "the pair isn't tried again": "لا تتم إعادة تجربة الزوج",
 "the playlist": "قائمة التشغيل",
+"the playlist changed on the server; open it again": "تغيّرت قائمة التشغيل على الخادم؛ افتحها من جديد",
 "the preset failed to load": "فشل تحميل الإعداد المسبق",
 "the queue changed": "تغيّرت قائمة التشغيل",
 "the queue was cleared": "تم مسح قائمة التشغيل",

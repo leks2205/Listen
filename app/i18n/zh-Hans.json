@@ -2467,6 +2467,7 @@
 "the outgoing deck has no position": "正在退出的唱盘没有位置",
 "the pair isn't tried again": "该组合不会再次尝试",
 "the playlist": "播放列表",
+"the playlist changed on the server; open it again": "服务器上的播放列表已更改；请重新打开",
 "the preset failed to load": "预设加载失败",
 "the queue changed": "播放队列已更改",
 "the queue was cleared": "播放队列已清空",

@@ -5,6 +5,7 @@
 
 use super::*;
 use listen_core::model::SourceKind;
+use listen_source::PlaylistView;
 
 /// How well `query` matches `text` as a fuzzy (in-order) match; `None` if it does not.
 /// Higher is better: consecutive letters, word starts and an early start score more.
@@ -114,14 +115,14 @@ impl Listen {
         self.add_songs_to_playlist_at(id, name, songs, None)
     }
 
-    /// [`Self::add_songs_to_playlist`]; `at`: the position in the playlist the songs land at (a drop on the
-    /// playlist page), on servers that can reorder playlists (elsewhere, and for `None`, at the end).
+    /// [`Self::add_songs_to_playlist`]; `at`: the row of the playlist page the songs were dropped on. They land
+    /// before it on servers that can reorder playlists (elsewhere, and for `None`, at the end).
     pub(in crate::app) fn add_songs_to_playlist_at(
         &mut self,
         id: String,
         name: String,
         songs: Vec<Song>,
-        at: Option<usize>,
+        at: Option<Chosen>,
     ) -> Task<Message> {
         let Some(first) = songs.first() else { return Task::none() };
         let (server, ytm) = (first.server_id.clone(), first.source == SourceKind::YouTubeMusic);
@@ -153,6 +154,7 @@ impl Listen {
         let at = at.filter(|_| {
             !id.is_empty() && source.capabilities().contains(listen_source::Capabilities::PLAYLIST_REORDER)
         });
+        let turn = self.playlist_turn(&id);
         let add = Task::perform(
             async move {
                 if id.is_empty() {
@@ -163,26 +165,15 @@ impl Listen {
                         .map(|p| (Some(p.id), format!("Created “{name}” with {}.", what(&songs, n))))
                         .map_err(|e| format!("Could not add to the playlist: {e}"));
                 }
+                let _turn = turn.lock().await;
                 let mut ids = ids;
-                // A drop at a position: the length before the add, so the new songs can be moved there.
-                let before = match at {
-                    Some(_) => Some(
-                        source
-                            .playlist_songs(&id)
-                            .await
-                            .map_err(|e| format!("Could not read “{name}”: {e}"))?
-                            .len(),
-                    ),
-                    None => None,
-                };
+                let mut have: Vec<String> = Vec::new();
+                if skip || at.is_some() {
+                    let songs = source.playlist_songs(&id).await;
+                    let songs = songs.map_err(|e| format!("Could not read “{name}”: {e}"))?;
+                    have = songs.into_iter().map(|s| s.id).collect();
+                }
                 if skip {
-                    let have: Vec<String> = source
-                        .playlist_songs(&id)
-                        .await
-                        .map_err(|e| format!("Could not read “{name}”: {e}"))?
-                        .into_iter()
-                        .map(|s| s.id)
-                        .collect();
                     ids = new_songs(&ids, &have);
                     if ids.is_empty() {
                         return Ok((None, format!("Nothing to add: “{name}” has these songs already.")));
@@ -194,10 +185,14 @@ impl Listen {
                     .add_to_playlist(&id, &ids)
                     .await
                     .map_err(|e| format!("Could not add to the playlist: {e}"))?;
-                if let (Some(at), Some(before)) = (at, before) {
-                    let order = insert_order(before, at, n);
-                    if let Err(e) = source.set_playlist_order(&id, &order).await {
-                        tracing::warn!("adding to “{name}”: could not move the songs to position {at}: {e}");
+                // The row can be somewhere else by now; when it is gone the songs stay at the end.
+                let row = at.and_then(|at| at.find_in(&have)?.first().copied());
+                if let Some(row) = row {
+                    let order = insert_order(have.len(), row, n);
+                    have.extend(ids);
+                    let all = PlaylistView::whole(&have);
+                    if let Err(e) = source.set_playlist_entries_order(&id, all, &order).await {
+                        tracing::warn!("adding to “{name}”: could not move the songs to position {row}: {e}");
                     }
                 }
                 Ok((None, format!("Added {} to “{name}”.", what(&shown, n))))

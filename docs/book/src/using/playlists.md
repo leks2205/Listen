@@ -92,11 +92,11 @@ In edit mode, **Order for smooth mixing** puts the songs into an order that mixe
 
 To just listen in that order without changing the playlist, right-click it and choose **Play in smooth order**.
 
-While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server, so avoid editing the same playlist elsewhere at the same time. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
+While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server. If the playlist was changed elsewhere in the meantime, nothing is written: Listen says so and shows the playlist as it is now. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
 
 ### Removing songs
 
-Select one or more songs in the open playlist, right-click and choose **Remove from playlist**. After you confirm ("Are you sure you want to remove this song from ...?") the songs are removed from the playlist on the server. The songs themselves stay in your library.
+Select one or more songs in the open playlist, right-click and choose **Remove from playlist**. After you confirm ("Are you sure you want to remove this song from ...?") the songs are removed from the playlist on the server. Always the songs you chose are removed, also when the playlist was changed elsewhere meanwhile; if they are gone already, Listen says so and loads the playlist again. If the server refuses, the songs come back to the page. The songs themselves stay in your library.
 
 ### Deleting a playlist
 
