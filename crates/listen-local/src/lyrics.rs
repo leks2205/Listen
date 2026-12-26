@@ -47,13 +47,23 @@ fn lrc_file(path: &Path) -> Option<Lyrics> {
     (bytes.len() as u64 <= MAX_BYTES).then(|| parsed(&text_of(&bytes)))?
 }
 
-/// The text of a file that does not say how it is written: UTF-8, UTF-16 with its mark, else Latin-1.
+/// The text of a file that does not say how it is written: UTF-8, UTF-16 with its mark, else Windows-1252.
 fn text_of(bytes: &[u8]) -> String {
     match bytes {
         [0xFF, 0xFE, text @ ..] => utf16(text, u16::from_le_bytes),
         [0xFE, 0xFF, text @ ..] => utf16(text, u16::from_be_bytes),
         [0xEF, 0xBB, 0xBF, text @ ..] => String::from_utf8_lossy(text).into_owned(),
-        _ => String::from_utf8(bytes.to_vec()).unwrap_or_else(|_| bytes.iter().map(|b| *b as char).collect()),
+        _ => String::from_utf8(bytes.to_vec())
+            .unwrap_or_else(|_| bytes.iter().map(|b| windows_1252(*b)).collect()),
+    }
+}
+
+/// Latin-1 but for the quotes, dashes and others at 0x80 to 0x9F.
+fn windows_1252(byte: u8) -> char {
+    const OTHERS: &str = "€\u{81}‚ƒ„…†‡ˆ‰Š‹Œ\u{8d}Ž\u{8f}\u{90}‘’“”•–—˜™š›œ\u{9d}žŸ";
+    match byte {
+        0x80..=0x9F => OTHERS.chars().nth(usize::from(byte - 0x80)).unwrap_or(char::REPLACEMENT_CHARACTER),
+        _ => char::from(byte),
     }
 }
 
@@ -242,7 +252,7 @@ mod tests {
         assert_eq!(text_of(&wide([0xFF, 0xFE], u16::to_le_bytes)), "é가");
         assert_eq!(text_of(&wide([0xFE, 0xFF], u16::to_be_bytes)), "é가");
         assert_eq!(text_of("é가".as_bytes()), "é가");
-        assert_eq!(text_of(b"caf\xe9"), "café");
+        assert_eq!(text_of(b"caf\xe9, don\x92t \x96 \x93so\x94\x85 \x80 \x9f"), "café, don’t – “so”… € Ÿ");
         assert_eq!(parsed("[ar:Someone]\n[00:01.00]\n"), None);
     }
 
