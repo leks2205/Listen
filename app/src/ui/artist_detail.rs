@@ -4,7 +4,7 @@
 //! top-songs and favourite-songs sub-pages.
 
 use super::list::ListView;
-use super::{album_cover, cover, ellipsize, icon, label, label_w, plural};
+use super::{album_cover, cover, ellipsize, icon, label, label_w, page_header, plural};
 use crate::app::artist_page::{
     self, ArtistMsg, ArtistView, FavMode, Grouping, Section, TopMode, bio_text, parse_bio, site_links,
     total_time,
@@ -189,10 +189,11 @@ fn header<'a>(state: &'a Listen, artist: &'a Artist) -> Element<'a, Message> {
     }
     actions = actions.push(icon_btn(state, Icon::LuEllipsis, page.more_open, msg(ArtistMsg::More)));
 
+    let room = page_header::Room::of(state);
     let mut info = Column::new()
         .spacing(metrics::space_sm())
         .push(label_w("ARTIST", metrics::font_md(), t.foreground, Weight::Semibold))
-        .push(super::header_title(&artist.name, t.foreground))
+        .push(page_header::title(&artist.name, t.foreground, room.text, f32::INFINITY))
         // Each fact is translated where it is built; the joined line is no catalog key.
         .push(crate::ui::data_label(facts(artist, albums).join(" · "), metrics::font_md(), t.muted))
         // Wraps instead of running past the window: in German the text buttons alone fill 1280 px.
@@ -207,20 +208,26 @@ fn header<'a>(state: &'a Listen, artist: &'a Artist) -> Element<'a, Message> {
         );
     }
 
-    let header =
-        row![cover(state, artist.image.as_ref(), 250.0, 125.0, Icon::LuUser), info.width(Length::Fill)]
-            .spacing(metrics::space_md())
-            .align_y(Alignment::End);
-
-    iced::widget::stack![
-        super::header_background(
-            state,
-            artist.image.as_ref(),
-            362.0,
-            crate::app::appearance::BlurKind::Artist
-        ),
-        container(header).padding(Padding { top: 80.0, right: SIDE, bottom: 32.0, left: SIDE }),
+    let header = row![
+        cover(state, artist.image.as_ref(), room.cover, room.cover / 2.0, Icon::LuUser),
+        info.width(Length::Fill)
     ]
+    .spacing(metrics::space_md())
+    .align_y(Alignment::End);
+
+    // As high as the text needs: in a narrow window that is more than the background.
+    iced::widget::stack![container(header).padding(Padding {
+        top: 80.0,
+        right: SIDE,
+        bottom: 32.0,
+        left: SIDE
+    })]
+    .push_under(super::header_background(
+        state,
+        artist.image.as_ref(),
+        362.0,
+        crate::app::appearance::BlurKind::Artist,
+    ))
     .into()
 }
 

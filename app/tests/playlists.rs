@@ -204,3 +204,34 @@ fn picker_searches_and_pins_the_recent_playlist() {
     let _ = s.update(Message::PlaylistPage(P::SkipDuplicates(true)));
     assert!(s.config.settings.lists.skip_duplicates);
 }
+
+/// Every button of the header can be clicked, however long the name and narrow the page.
+#[test]
+fn the_header_keeps_its_buttons_in_a_narrow_window() {
+    let long = "A rather long name of a playlist for the evening ".repeat(4);
+    for (width, queue) in [(1700.0, false), (1400.0, true), (1200.0, false), (900.0, false), (780.0, false)] {
+        for name in ["Night Drive", &long] {
+            let mut detail = demo::navidrome_playlist();
+            (detail.playlist.name, detail.playlist.description) = (name.into(), None);
+            let mut s = page(detail);
+            let _ = s.update(Message::WindowResized(iced::Size::new(width, 900.0)));
+            s.show_queue = queue;
+            let left = s.config.settings.sidebar.width + 5.0;
+            let clicked = common::clicks(&s, left..left + s.page_width(), 30.0..560.0);
+            let has = |what: &str, f: &dyn Fn(&P) -> bool| {
+                let there = clicked.iter().any(|m| matches!(m, Message::PlaylistPage(p) if f(p)));
+                assert!(there, "{what} is not there at {width} px, queue {queue}: {name}");
+            };
+            use listen::app::album_page::PagePlay;
+            has("Play", &|p| matches!(p, P::Play(PagePlay::Now)));
+            has("Add next", &|p| matches!(p, P::Play(PagePlay::Next)));
+            has("Add last", &|p| matches!(p, P::Play(PagePlay::Last)));
+            has("More play options", &|p| matches!(p, P::TogglePlayMenu));
+            has("More options", &|p| matches!(p, P::More(_)));
+            has("Tracks", &|p| matches!(p, P::Target(_)));
+            has("Refresh", &|p| matches!(p, P::Refresh));
+            has("Edit", &|p| matches!(p, P::EditStart));
+            has("Collapse", &|p| matches!(p, P::ToggleCollapsed));
+        }
+    }
+}

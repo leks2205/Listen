@@ -31,6 +31,7 @@ pub mod milkdrop;
 pub mod onboarding;
 pub mod overlay;
 pub mod page;
+pub mod page_header;
 pub mod palette;
 pub mod player_bar;
 pub mod player_config;
@@ -363,19 +364,24 @@ pub(crate) fn drawn_px(s: &str, size: f32, weight: Weight) -> f32 {
 
 /// The width of `s` drawn in lines of `width` px: more than that when a word is longer than a line.
 fn wrapped_px(s: &str, width: f32, size: f32, weight: Weight) -> f32 {
+    wrapped_size(s, width, size, 1.3, weight).width
+}
+
+/// The width and height of `s` drawn in lines of `width` px, each `line_height` times its size high.
+fn wrapped_size(s: &str, width: f32, size: f32, line_height: f32, weight: Weight) -> iced::Size {
     use iced::advanced::text::{self, Paragraph};
     let text = text::Text {
         content: s,
         bounds: iced::Size::new(width, f32::INFINITY),
         size: size.into(),
-        line_height: text::LineHeight::default(),
-        font: font(weight),
+        line_height: text::LineHeight::Relative(line_height),
+        font: font_for(s, font(weight)),
         align_x: text::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
         wrapping: if width.is_finite() { Wrapping::Word } else { Wrapping::None },
     };
-    iced::advanced::graphics::text::Paragraph::with_text(text).min_width()
+    iced::advanced::graphics::text::Paragraph::with_text(text).min_bounds()
 }
 
 /// The glyph of a play mode: the letters "AI" for the AI DJ,

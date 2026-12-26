@@ -8,20 +8,20 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::album_detail::format;
 use crate::ui::list::anchor::anchored;
+use crate::ui::page_header::{self, COVER};
 use crate::ui::{button_label, cover, data_label, data_label_w, icon, label, label_w, song_cover};
 use iced::font::Weight;
-use iced::widget::{Column, Row, button, column, container, pick_list, row, space, stack, text_input};
+use iced::widget::{Column, Row, button, column, container, pick_list, row, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
 use listen_core::model::Song;
 use listen_core::settings::PlaylistTarget;
 use listen_source::Capabilities;
 
-pub const COVER: f32 = 250.0;
 /// Height of the header block with its background.
 pub const HEADER_H: f32 = 362.0;
 /// Height of the collapsed header (title bar with Play).
 pub const COLLAPSED_H: f32 = 76.0;
-/// Height of the search / sort row.
+/// Height of the search / sort row (see [`toolbar_height`]).
 pub const TOOLBAR_H: f32 = 64.0;
 
 fn msg(m: P) -> Message {
@@ -41,7 +41,7 @@ fn description(detail: &PlaylistDetail) -> Option<String> {
 pub fn lead_height(state: &Listen, detail: &PlaylistDetail) -> f32 {
     let page = &state.playlist_page;
     if page.collapsed {
-        return COLLAPSED_H + TOOLBAR_H;
+        return COLLAPSED_H + toolbar_height(state, detail);
     }
     let comment = match description(detail) {
         Some(text) => {
@@ -51,7 +51,7 @@ pub fn lead_height(state: &Listen, detail: &PlaylistDetail) -> f32 {
         }
         None => 0.0,
     };
-    HEADER_H + TOOLBAR_H + comment
+    HEADER_H + toolbar_height(state, detail) + comment
 }
 
 pub fn lead<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Message> {
@@ -108,14 +108,6 @@ fn mosaic<'a>(state: &Listen, songs: &[Song], size: f32, radius: f32) -> Element
         .into()
 }
 
-fn pill_button<'a>(state: &Listen, content: Element<'a, Message>, m: Message) -> Element<'a, Message> {
-    button(content)
-        .padding(Padding::from([8.0, 14.0]))
-        .style(style::default_button(state.tokens))
-        .on_press(m)
-        .into()
-}
-
 fn badge<'a>(state: &Listen, text: impl Into<String>) -> Element<'a, Message> {
     let t = state.tokens;
     container(label_w(text.into(), metrics::font_xs(), t.foreground, Weight::Semibold))
@@ -128,7 +120,8 @@ fn badge<'a>(state: &Listen, text: impl Into<String>) -> Element<'a, Message> {
         .into()
 }
 
-fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Message> {
+/// The buttons under the title, in `room` px, and their height.
+fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail, room: f32) -> (Element<'a, Message>, f32) {
     let t = state.tokens;
     let has_songs = !detail.songs.is_empty();
     let behavior = state.play_behavior();
@@ -144,18 +137,20 @@ fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Me
     .style(style::wide_play_button(t))
     .on_press_maybe(has_songs.then(|| msg(P::Play(PagePlay::of_behavior(behavior)))));
     let play = crate::ui::long_press::long_press(play, msg(P::Play(PagePlay::long_press_of(behavior))));
+    let named = if has_songs { &["Add next", "Add last"][..] } else { &[] };
+    let widths = page_header::ButtonWidths {
+        play: page_header::play_px(behavior),
+        named: named.iter().map(|name| page_header::label_px(name, Weight::Medium)).collect(),
+        icons: has_songs.then(|| page_header::icon_px(metrics::font_lg(), 8.0)).into_iter().collect(),
+        right: vec![page_header::icon_px(metrics::font_xl(), 8.0)],
+    };
+    let (layout, mut rows) = widths.layout(room);
     let text_button = |glyph: Icon, name: &'static str, kind: PagePlay| {
-        pill_button(
-            state,
-            row![
-                icon(glyph, metrics::font_lg(), t.foreground),
-                label_w(name, metrics::font_md(), t.foreground, Weight::Medium)
-            ]
-            .spacing(metrics::space_sm())
-            .align_y(Alignment::Center)
-            .into(),
-            msg(P::Play(kind)),
-        )
+        page_header::named_button(state, glyph, name, true, msg(P::Play(kind)))
+    };
+    let queue_button = |glyph: Icon, name: &'static str, kind: PagePlay| {
+        let names = layout != page_header::Buttons::Icons;
+        page_header::named_button(state, glyph, name, names, msg(P::Play(kind)))
     };
     let open = state.playlist_page.play_menu;
     let chevron = button(icon(
@@ -169,13 +164,11 @@ fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Me
     let chevron =
         crate::ui::tip::tip(state, chevron, "More play options", None, crate::ui::tip::Position::Bottom);
 
-    let mut left = Row::new().spacing(metrics::space_sm()).align_y(Alignment::Center);
-    left = left.push(play);
+    let mut left = vec![play];
     if has_songs {
-        left = left
-            .push(text_button(Icon::LuSkipForward, "Add next", PagePlay::Next))
-            .push(text_button(Icon::RiPlayListAddLine, "Add last", PagePlay::Last))
-            .push(chevron);
+        left.push(queue_button(Icon::LuSkipForward, "Add next", PagePlay::Next));
+        left.push(queue_button(Icon::RiPlayListAddLine, "Add last", PagePlay::Last));
+        left.push(chevron);
     }
     let more = anchored(
         crate::ui::tip::tip(
@@ -191,26 +184,20 @@ fn play_row<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Me
         |b| msg(P::More(iced::Point::new(b.x, b.y + b.height + 4.0))),
     );
     let mut col = Column::new().spacing(metrics::space_sm());
-    col = col
-        .push(row![left, space::horizontal(), more].align_y(Alignment::Center).spacing(metrics::space_md()));
+    col = col.push(page_header::buttons(layout, left, vec![more]));
     if open && has_songs {
-        col = col.push(
-            row![
-                text_button(Icon::LuShuffle, "Shuffle", PagePlay::Shuffle),
-                text_button(Icon::LuShuffle, "Add next shuffled", PagePlay::NextShuffled),
-                text_button(Icon::LuShuffle, "Add last shuffled", PagePlay::LastShuffled),
-            ]
-            .spacing(metrics::space_sm()),
-        );
+        let (shuffled, more) = page_header::shuffled(room, text_button);
+        col = col.push(shuffled);
+        rows += more;
     }
-    col.into()
+    (col.into(), page_header::buttons_height(rows))
 }
 
 /// Upload and delete buttons over the cover (servers that store covers, own playlists). One the server made
 /// from the songs can't be deleted.
-fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Message> {
+fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail, size: f32) -> Element<'a, Message> {
     let t = state.tokens;
-    let art = cover_art(state, detail, COVER);
+    let art = cover_art(state, detail, size);
     let caps = state.playlist_caps(&detail.playlist);
     if !(state.playlist_is_mine(&detail.playlist) && caps.contains(Capabilities::PLAYLIST_IMAGE)) {
         return art;
@@ -232,11 +219,11 @@ fn cover_with_controls<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Ele
             .push(uploaded.then(|| small(Icon::LuTrash2, msg(P::CoverDelete))))
             .spacing(metrics::space_xs()),
     )
-    .width(COVER)
-    .height(COVER)
+    .width(size)
+    .height(size)
     .padding(8)
-    .align_right(COVER)
-    .align_bottom(COVER);
+    .align_right(size)
+    .align_bottom(size);
     stack![art, controls].into()
 }
 
@@ -266,6 +253,14 @@ fn header<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mess
     if !duration.is_zero() {
         items.push(format::duration_words(duration));
     }
+    let room = page_header::Room::of(state);
+    let (buttons, buttons_height) = play_row(state, detail, room.text);
+    let md = metrics::font_md();
+    let facts = items.iter().flat_map(|f| ["•", f.as_str()]);
+    let facts = page_header::text_rows(facts, md, metrics::space_sm(), room.text);
+    let facts_height = page_header::rows_height(facts, page_header::line(md));
+    let title_height =
+        COVER - page_header::line(md) - facts_height - buttons_height - 3.0 * metrics::space_sm();
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
             meta = meta.push(label("•", metrics::font_md(), t.muted));
@@ -274,13 +269,20 @@ fn header<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mess
         meta = meta.push(data_label(item, metrics::font_md(), t.foreground));
     }
 
-    let info = column![kind, crate::ui::header_title(&p.name, t.foreground), meta, play_row(state, detail)]
-        .spacing(metrics::space_sm())
-        .width(Length::Fill);
-    let body =
-        row![cover_with_controls(state, detail), container(info).align_bottom(COVER).width(Length::Fill)]
-            .spacing(metrics::space_md())
-            .align_y(Alignment::End);
+    let info = column![
+        kind,
+        page_header::title(&p.name, t.foreground, room.text, title_height),
+        meta.wrap().vertical_spacing(metrics::space_sm()),
+        buttons
+    ]
+    .spacing(metrics::space_sm())
+    .width(Length::Fill);
+    let body = row![
+        cover_with_controls(state, detail, room.cover),
+        container(info).align_bottom(COVER + page_header::SPARE).width(Length::Fill)
+    ]
+    .spacing(metrics::space_md())
+    .align_y(Alignment::End);
     stack![
         crate::ui::header_background(
             state,
@@ -290,7 +292,7 @@ fn header<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mess
         ),
         container(body)
             .padding(Padding {
-                top: 80.0,
+                top: 80.0 - page_header::SPARE,
                 right: metrics::PAGE_PADDING_X,
                 bottom: 32.0,
                 left: metrics::PAGE_PADDING_X
@@ -313,11 +315,22 @@ fn collapsed<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, M
             (!detail.songs.is_empty()).then(|| msg(P::Play(PagePlay::of_behavior(state.play_behavior())))),
         );
     let count = p.song_count.map_or(detail.songs.len(), |n| n as usize).max(detail.songs.len());
+    // The badges keep their place next to a long name.
+    let badges =
+        [crate::i18n::tr(if p.public { "Public" } else { "Private" }).to_string(), count.to_string()];
+    let duration = (!p.duration.is_zero()).then(|| format::duration_words(p.duration));
+    let badges = badges
+        .iter()
+        .chain(&duration)
+        .map(|s| crate::ui::drawn_px(s, metrics::font_xs(), Weight::Semibold) + 16.0 + metrics::space_md());
+    let play_px = page_header::icon_px(metrics::font_lg(), 12.0) + metrics::space_md();
+    let room = (text_width(state) - play_px - badges.sum::<f32>()).max(60.0);
+    let name = crate::ui::ellipsize_bold_px(&crate::ui::ellipsize(&p.name, 60), room, 28.0);
     let mut bar = Row::new()
         .spacing(metrics::space_md())
         .align_y(Alignment::Center)
         .push(play)
-        .push(data_label_w(crate::ui::ellipsize(&p.name, 60), 28.0, t.foreground, Weight::Bold))
+        .push(data_label_w(name, 28.0, t.foreground, Weight::Bold))
         .push(badge(state, if p.public { "Public" } else { "Private" }));
     if !p.duration.is_zero() {
         bar = bar.push(badge(state, format::duration_words(p.duration)));
@@ -331,6 +344,8 @@ fn collapsed<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, M
 }
 
 /// Search, sort, order, filters, the Tracks / Albums switch, refresh, Edit and the collapse arrow.
+/// When they do not fit next to a search box, the ones between the search and the collapse arrow go into rows
+/// of their own ([`toolbar_rows`]).
 fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Message> {
     let t = state.tokens;
     let page = &state.playlist_page;
@@ -362,6 +377,7 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
         .on_input_maybe((!editing).then_some(|s| msg(P::Search(s))))
         .width(Length::Fill);
     let mut r = Row::new().spacing(metrics::space_sm()).align_y(Alignment::Center).push(search);
+    let mut tools = Vec::new();
     if !page.search.is_empty() && !editing {
         r = r.push(tool(Icon::LuX, false, Some(msg(P::Search(String::new())))));
     }
@@ -370,74 +386,84 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
         PlaylistTarget::Tracks => (PlaylistTarget::Albums, "Tracks"),
         PlaylistTarget::Albums => (PlaylistTarget::Tracks, "Albums"),
     };
-    r = r.push(
+    tools.push(
         button(button_label(name, metrics::font_md(), Weight::Medium))
             .padding(Padding::from([8.0, 12.0]))
             .style(style::default_button(t))
-            .on_press_maybe(on(msg(P::Target(to)))),
+            .on_press_maybe(on(msg(P::Target(to))))
+            .into(),
     );
     let sort = pick_list(TrackSort::ALL, Some(page.sort), |s| msg(P::Sort(s))).width(150);
     if editing {
-        r = r.push(container(label(page.sort.label(), metrics::font_md(), t.muted)).width(150).padding(8));
+        let sort = label(page.sort.label(), metrics::font_md(), t.muted);
+        tools.push(container(sort).width(150).padding(8).into());
     } else {
-        r = r.push(sort);
+        tools.push(sort.into());
     }
-    r = r
-        .push(tool(
-            if page.desc { Icon::LuArrowDown } else { Icon::LuArrowUp },
-            false,
-            on(msg(P::ToggleOrder)),
-        ))
-        .push(tool(Icon::LuFilter, page.filters.active(), on(msg(P::OpenFilters))))
-        .push(tool(Icon::LuRefreshCw, false, on(msg(P::Refresh))));
+    tools.push(tool(
+        if page.desc { Icon::LuArrowDown } else { Icon::LuArrowUp },
+        false,
+        on(msg(P::ToggleOrder)),
+    ));
+    tools.push(tool(Icon::LuFilter, page.filters.active(), on(msg(P::OpenFilters))));
+    tools.push(tool(Icon::LuRefreshCw, false, on(msg(P::Refresh))));
 
-    if state.is_smart(&detail.playlist.id)
-        && state.smart_supported()
-        && state.playlist_is_mine(&detail.playlist)
-    {
-        r = r.push(
+    if edits_rules(state, detail) {
+        tools.push(
             button(button_label("Edit rules", metrics::font_md(), Weight::Medium))
                 .padding(Padding::from([8.0, 12.0]))
                 .style(style::default_button(t))
                 .on_press_maybe(on(Message::Smart(crate::app::smart_playlist::SmartMsg::Edit(
                     detail.playlist.id.clone(),
-                )))),
+                ))))
+                .into(),
         );
     }
     // Edit / Save and replace / Cancel.
     if state.playlist_can_edit() && target == PlaylistTarget::Tracks {
         match &page.edit {
             Some(edit) => {
-                r = r
-                    .push(
-                        button(button_label("Save and replace", metrics::font_md(), Weight::Semibold))
-                            .padding(Padding::from([8.0, 12.0]))
-                            .style(style::primary_button(t))
-                            .on_press_maybe((!edit.saving).then(|| msg(P::EditSave))),
-                    )
-                    .push(
-                        button(button_label("Order for smooth mixing", metrics::font_md(), Weight::Medium))
-                            .padding(Padding::from([8.0, 12.0]))
-                            .style(style::default_button(t))
-                            .on_press_maybe((!edit.saving).then(|| msg(P::EditSmooth))),
-                    )
-                    .push(
-                        button(label_w("Cancel", metrics::font_md(), t.foreground, Weight::Medium))
-                            .padding(Padding::from([8.0, 12.0]))
-                            .style(style::default_button(t))
-                            .on_press(msg(P::EditCancel)),
-                    );
+                tools.push(
+                    button(button_label("Save and replace", metrics::font_md(), Weight::Semibold))
+                        .padding(Padding::from([8.0, 12.0]))
+                        .style(style::primary_button(t))
+                        .on_press_maybe((!edit.saving).then(|| msg(P::EditSave)))
+                        .into(),
+                );
+                tools.push(
+                    button(button_label("Order for smooth mixing", metrics::font_md(), Weight::Medium))
+                        .padding(Padding::from([8.0, 12.0]))
+                        .style(style::default_button(t))
+                        .on_press_maybe((!edit.saving).then(|| msg(P::EditSmooth)))
+                        .into(),
+                );
+                tools.push(
+                    button(label_w("Cancel", metrics::font_md(), t.foreground, Weight::Medium))
+                        .padding(Padding::from([8.0, 12.0]))
+                        .style(style::default_button(t))
+                        .on_press(msg(P::EditCancel))
+                        .into(),
+                );
             }
             None => {
-                r = r.push(
+                tools.push(
                     button(label_w("Edit", metrics::font_md(), t.foreground, Weight::Medium))
                         .padding(Padding::from([8.0, 12.0]))
                         .style(style::default_button(t))
-                        .on_press(msg(P::EditStart)),
+                        .on_press(msg(P::EditStart))
+                        .into(),
                 );
             }
         }
     }
+    let rows = toolbar_rows(state, detail);
+    let below = if rows == 0 {
+        r = tools.into_iter().fold(r, Row::push);
+        None
+    } else {
+        let tools = Row::with_children(tools).spacing(metrics::space_sm()).align_y(Alignment::Center);
+        Some(tools.wrap().vertical_spacing(metrics::space_sm()))
+    };
     r = r.push(tool(
         if page.collapsed { Icon::LuChevronDown } else { Icon::LuChevronUp },
         false,
@@ -446,11 +472,53 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
     let id = state.playlist_list_id(&detail.playlist.id);
     let config = state.config.settings.lists.config(id.kind());
     r = r.push(crate::ui::list::header::toolbar(state, &id, &config));
-    container(r)
+    let height = toolbar_height(state, detail);
+    container(column![r].push(below).spacing(metrics::space_sm()))
         .padding(Padding::from([0.0, metrics::PAGE_PADDING_X]))
-        .height(TOOLBAR_H)
-        .center_y(TOOLBAR_H)
+        .height(height)
+        .center_y(height)
         .into()
+}
+
+/// Whether the toolbar offers "Edit rules".
+fn edits_rules(state: &Listen, detail: &PlaylistDetail) -> bool {
+    state.is_smart(&detail.playlist.id) && state.smart_supported() && state.playlist_is_mine(&detail.playlist)
+}
+
+/// The rows the tools fill below the search box; 0 when they fit next to it.
+fn toolbar_rows(state: &Listen, detail: &PlaylistDetail) -> usize {
+    /// What the search box needs to be of use.
+    const SEARCH: f32 = 60.0;
+    let page = &state.playlist_page;
+    let target = state.playlist_target_shown();
+    let named = |name: &'static str, weight| 24.0 + page_header::label_px(name, weight);
+    let tool = page_header::icon_px(metrics::font_lg(), 8.0);
+    let mut widths =
+        vec![named(if target == PlaylistTarget::Tracks { "Tracks" } else { "Albums" }, Weight::Medium)];
+    widths.extend([150.0, tool, tool, tool]);
+    if edits_rules(state, detail) {
+        widths.push(named("Edit rules", Weight::Medium));
+    }
+    if state.playlist_can_edit() && target == PlaylistTarget::Tracks {
+        if page.edit.is_some() {
+            widths.push(named("Save and replace", Weight::Semibold));
+            widths.push(named("Order for smooth mixing", Weight::Medium));
+            widths.push(named("Cancel", Weight::Medium));
+        } else {
+            widths.push(named("Edit", Weight::Medium));
+        }
+    }
+    let gap = metrics::space_sm();
+    let clear = if page.search.is_empty() || page.edit.is_some() { 0.0 } else { tool + gap };
+    let beside = SEARCH + clear + 2.0 * (tool + gap) + widths.iter().map(|w| w + gap).sum::<f32>();
+    let room = text_width(state);
+    if beside <= room { 0 } else { page_header::rows(widths, gap, room) }
+}
+
+/// The height of [`toolbar`].
+fn toolbar_height(state: &Listen, detail: &PlaylistDetail) -> f32 {
+    let button = page_header::line(metrics::font_md()) + 16.0;
+    TOOLBAR_H + toolbar_rows(state, detail) as f32 * (button + metrics::space_sm())
 }
 
 /// The description, collapsed to 75 px with a show more / less line.
