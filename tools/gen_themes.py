@@ -13,20 +13,28 @@ ids = re.findall(r"(\w+) = '(\w+)',", enum_src)
 KEYS = ["background", "background-alternate", "foreground", "foreground-muted", "primary",
         "state-error", "state-info", "state-success", "state-warning", "surface", "surface-foreground"]
 
-# Muted text that Feishin's own colour leaves below a contrast of 4.5 on the page: the same hue, only as much
-# lighter or darker as 4.5 needs on every background it stands on (a test in app/src/style.rs checks it).
+# Muted text that Feishin's own colour leaves below a contrast of 4.5 on the page: the same hue, only lighter or
+# darker, so that it can be read there and, where the normal text leaves room for that, on the other backgrounds
+# (tests in app/src/style.rs check it).
 MUTED = {
     "ayuLight": (102, 102, 102),
-    "catppuccinLatte": (92, 94, 113),
-    "everforestLight": (92, 101, 78),
+    "catppuccinLatte": (96, 98, 120),
+    "everforestLight": (91, 104, 73),
     "gruvboxLight": (104, 93, 84),
     "materialLight": (100, 100, 100),
     "monokai": (171, 167, 150),
-    "rosePine": (151, 148, 170),
-    "rosePineDawn": (100, 94, 113),
-    "rosePineMoon": (163, 160, 180),
-    "solarizedDark": (149, 169, 175),
-    "solarizedLight": (87, 100, 100),
+    "rosePine": (151, 147, 176),
+    "rosePineDawn": (107, 102, 119),
+    "rosePineMoon": (163, 159, 189),
+    "solarizedDark": (122, 145, 152),
+    "solarizedLight": (91, 104, 104),
+}
+
+# Normal text that has to stay clearly stronger than that: the same hue, too.
+NORMAL = {
+    "everforestLight": (75, 85, 59),
+    "solarizedDark": (154, 172, 174),
+    "solarizedLight": (65, 86, 94),
 }
 
 def parse(text):
@@ -58,6 +66,7 @@ for enum_name, theme_id in ids:
     merged = {**base, **colors}
     values = {k: rgb(merged[k]) for k in KEYS}
     values["foreground-muted"] = MUTED.get(theme_id, values["foreground-muted"])
+    values["foreground"] = NORMAL.get(theme_id, values["foreground"])
     fields = ",\n".join(f"            {k.replace('-', '_')}: Rgb{values[k]}" for k in KEYS)
     label = re.sub(r"(?<!^)(?=[A-Z])", " ", theme_id).title()
     out.append(f'    ("{theme_id}", "{label}", Palette {{\n            mode: ThemeMode::{mode.title()},\n{fields},\n        }}),')

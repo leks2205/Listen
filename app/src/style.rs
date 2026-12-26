@@ -570,10 +570,40 @@ mod tests {
         a.max(b) / a.min(b)
     }
 
+    /// Themes whose muted text is not Feishin's: it was below 4.5 on the page.
+    const OWN_MUTED: [&str; 11] = [
+        "ayuLight",
+        "catppuccinLatte",
+        "everforestLight",
+        "gruvboxLight",
+        "materialLight",
+        "monokai",
+        "rosePine",
+        "rosePineDawn",
+        "rosePineMoon",
+        "solarizedDark",
+        "solarizedLight",
+    ];
+
+    #[test]
+    fn muted_text_stays_behind_normal_text() {
+        for id in OWN_MUTED {
+            let t = Tokens::from_palette(&listen_core::theme::palette(id).unwrap());
+            let (normal, muted) = (contrast(t.foreground, t.background), contrast(t.muted, t.background));
+            assert!(muted >= 4.5 && normal >= 1.3 * muted, "{id}: normal {normal:.2}, muted {muted:.2}");
+        }
+    }
+
     #[test]
     fn muted_text_can_be_read_in_every_theme() {
-        // As in Feishin: enough on the page, less on the cards or under the mouse.
-        const PAGE_ONLY: [&str; 9] = [
+        // Enough on the page, less on the cards or under the mouse: as in Feishin, or because it would come too
+        // near to the normal text.
+        const PAGE_ONLY: [&str; 14] = [
+            "catppuccinLatte",
+            "everforestLight",
+            "rosePineDawn",
+            "solarizedDark",
+            "solarizedLight",
             "dracula",
             "githubDark",
             "githubLight",
@@ -601,13 +631,13 @@ mod tests {
                 ("striped page", striped(t.background)),
                 ("striped sidebar", striped(t.background_alt)),
             ];
-            let some = if PAGE_ONLY.contains(&id) { 1 } else { backgrounds.len() };
-            for (name, background) in &backgrounds[..some] {
-                let c = contrast(t.muted, *background);
-                if c < 4.5 {
-                    bad.push(format!("{id}, {name}: {c:.2}"));
-                }
-            }
+            let below = |(name, on): &(&str, Color)| {
+                let c = contrast(t.muted, *on);
+                (c < 4.5).then(|| format!("{id}, {name}: {c:.2}"))
+            };
+            let page_only = PAGE_ONLY.contains(&id);
+            bad.extend(backgrounds[..if page_only { 1 } else { backgrounds.len() }].iter().filter_map(below));
+            assert!(!page_only || backgrounds.iter().any(|b| below(b).is_some()), "{id} is fine everywhere");
         }
         assert!(bad.is_empty(), "muted text below 4.5:\n{}", bad.join("\n"));
     }
