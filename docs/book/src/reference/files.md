@@ -33,6 +33,7 @@ If `config.toml` cannot be read (damaged, a typo in a hand edit, or a value only
 | `logs/` | `listen.log`, `mpv.log`, `video-mpv.log` (and the previous run as `.log.1`) and `rip-*.log` from CD rips. |
 | `history.jsonl` | Your listening history, one line per play. Local only. |
 | `flow-weights.json` | The DJ flow weights learnt from your early skips (Auto-DJ setting **Learn from my skips**); rebuilt from the history (or taken from another device through listen-server), safe to delete. |
+| `marks.json` | The last known hearts and stars of the songs in your history and downloads, shown until the server is asked. |
 | `queue.json` | The play queue, restored at the next start. |
 | `analysis/` | Song analysis results (tempo, key, sections), unless you set another **Analysis folder** in the settings. |
 | `offline/` | Songs you downloaded for offline playback from your own servers, with an index. The folder is private to your user. See [Downloads](../using/downloads.md). |

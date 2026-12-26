@@ -1241,6 +1241,8 @@ impl Listen {
             }
             _ => listen_core::history::History::in_memory(),
         };
+        let marks_file = history.path().map(|p| p.with_file_name(likes::MARKS_FILE));
+        let known_marks = marks_file.map(|p| likes::Likes::load(&p)).unwrap_or_default();
         let flow_learnt = history.path().and_then(std::path::Path::parent).and_then(flow_weights::load);
         let lyrics_ui = lyrics_state::LyricsUi::new(
             paths
@@ -1330,7 +1332,7 @@ impl Listen {
             artist_page: artist_page::ArtistPage::default(),
             queue_scroll: ScrollState::default(),
             search: SearchState::default(),
-            likes: likes::Likes::default(),
+            likes: known_marks,
             smart: Default::default(),
             palette: palette::PaletteState::default(),
             item: item::ItemState::default(),
@@ -2586,7 +2588,7 @@ impl Listen {
     fn load_favorites(&mut self) -> Task<Message> {
         let Some(source) = self.source.clone() else { return Task::none() };
         self.lists.entry(&list::ListId::Favorites(list::FavoritesTab::Songs)).failed = None;
-        let q = SongQuery { favorites_only: true, limit: 5000, ..Default::default() };
+        let q = SongQuery { favorites_only: true, limit: likes::ALL_FAVORITES, ..Default::default() };
         Task::perform(
             async move { source.songs(&q).await.map(|p| p.items).map_err(err) },
             self.scoped(Message::FavoritesLoaded),
@@ -4054,6 +4056,7 @@ impl Listen {
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
+        self.marks_read(&message);
         // These count at once, a Play whose songs are still being fetched is called off.
         match &message {
             Message::Stop | Message::PlayQueueItem(_) => _ = self.asks.player(),
@@ -4670,6 +4673,7 @@ impl Listen {
             Message::ConfirmRemoveServer(id) => self.confirm_remove = id,
             Message::RemoveServer(id) => {
                 self.confirm_remove = None;
+                self.likes.forget(&id);
                 self.offline_cancel(Some(&id));
                 if let Some(store) = self.offline_store() {
                     store.remove_server(&id);

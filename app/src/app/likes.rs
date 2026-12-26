@@ -8,6 +8,7 @@ use super::menu::MenuMsg;
 use super::*;
 use listen_source::{Capabilities, ItemKind};
 use std::collections::HashMap;
+use std::time::Instant;
 
 /// What is marked.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -67,24 +68,101 @@ struct Sent {
     wanted: Mark,
 }
 
+/// The last a server said about an item, or what was clicked since.
+#[derive(Debug, Clone, Copy)]
+struct Known {
+    mark: Mark,
+    clicked: Option<Instant>,
+}
+
+/// An answer that comes this soon after a click can have been on its way before it.
+const CLICK_COUNTS: Duration = Duration::from_secs(30);
+
+/// How many favorites are read at most.
+pub(super) const ALL_FAVORITES: usize = 5000;
+
 #[derive(Debug, Default)]
 pub struct Likes {
     sent: HashMap<Key, Sent>,
-    /// What was set since the start. Songs from the history and the downloads carry older hearts.
-    set: HashMap<Key, Mark>,
+    /// Songs from the history and the downloads carry older hearts or none: they get these.
+    known: HashMap<Key, Known>,
+}
+
+/// A song's heart and stars in the file of the last known ones.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Saved {
+    server: ServerId,
+    id: String,
+    heart: Option<bool>,
+    stars: Option<u8>,
 }
 
 impl Likes {
-    /// Songs read from this computer get the hearts and stars set since.
+    /// The hearts and stars known when Listen ended the last time.
+    pub fn load(file: &std::path::Path) -> Self {
+        let saved: Vec<Saved> = listen_core::files::load_json(file);
+        let mut likes = Self::default();
+        for Saved { server, id, heart, stars } in saved {
+            let item = Item { kind: ItemKind::Song, server, id };
+            for mark in heart.map(Mark::Heart).into_iter().chain(stars.map(Mark::Stars)) {
+                likes.know(item.clone(), mark, None);
+            }
+        }
+        likes
+    }
+
+    /// Writes the known hearts and stars of the songs `keep` accepts.
+    pub fn save(&self, file: &std::path::Path, keep: impl Fn(&Item) -> bool) -> std::io::Result<()> {
+        let mut songs: HashMap<&Item, Saved> = HashMap::new();
+        for ((item, _), known) in &self.known {
+            if item.kind != ItemKind::Song || !keep(item) {
+                continue;
+            }
+            let (server, id) = (item.server.clone(), item.id.clone());
+            let saved = songs.entry(item).or_insert(Saved { server, id, heart: None, stars: None });
+            match known.mark {
+                Mark::Heart(on) => saved.heart = Some(on),
+                Mark::Stars(n) => saved.stars = Some(n),
+            }
+        }
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let songs: Vec<Saved> = songs.into_values().collect();
+        listen_core::files::write_atomic(file, &serde_json::to_vec(&songs)?)
+    }
+
+    /// The server was removed.
+    pub fn forget(&mut self, server: &ServerId) {
+        self.known.retain(|(item, _), _| item.server != *server);
+    }
+
+    fn know(&mut self, item: Item, mark: Mark, clicked: Option<Instant>) {
+        self.known.insert((item, std::mem::discriminant(&mark)), Known { mark, clicked });
+    }
+
+    /// Notes what a server says. Returns whether that is new.
+    fn learn(&mut self, item: &Item, mark: Mark) -> bool {
+        let key = (item.clone(), std::mem::discriminant(&mark));
+        let known = self.known.get(&key);
+        let clicked = known.and_then(|k| k.clicked).is_some_and(|at| at.elapsed() < CLICK_COUNTS);
+        if clicked || self.sent.contains_key(&key) || known.is_some_and(|k| k.mark == mark) {
+            return false;
+        }
+        self.known.insert(key, Known { mark, clicked: None });
+        true
+    }
+
+    /// Songs read from this computer get the last known hearts and stars.
     pub fn refresh(&self, songs: &mut [Song]) {
-        if self.set.is_empty() {
+        if self.known.is_empty() {
             return;
         }
         for s in songs {
             let item = Item::song(s);
             for kind in [Mark::Heart(false), Mark::Stars(0)] {
-                if let Some(mark) = self.set.get(&(item.clone(), std::mem::discriminant(&kind))) {
-                    mark.put(&mut s.favorite, &mut s.rating);
+                if let Some(known) = self.known.get(&(item.clone(), std::mem::discriminant(&kind))) {
+                    known.mark.put(&mut s.favorite, &mut s.rating);
                 }
             }
         }
@@ -289,20 +367,79 @@ impl Listen {
     /// change is undone, the item returns to its row.
     fn show_marks(&mut self, items: &[Item], mark: Mark, back: bool) {
         for item in items {
-            self.likes.set.insert((item.clone(), std::mem::discriminant(&mark)), mark);
+            self.likes.know(item.clone(), mark, Some(Instant::now()));
         }
         if let Mark::Heart(on) = mark {
             self.favorites_follow(items, on, back);
         }
+        let same = vec![mark; items.len()];
+        self.put_marks(items, &same);
+    }
+
+    /// Gives every loaded copy of the items (of one kind) its mark.
+    fn put_marks(&mut self, items: &[Item], marks: &[Mark]) {
         let mut changed = false;
-        self.visit(items, &mut |_, heart, stars| {
-            changed |= mark.of(*heart, *stars) != mark;
-            mark.put(heart, stars);
+        self.visit(items, &mut |i, heart, stars| {
+            changed |= marks[i].of(*heart, *stars) != marks[i];
+            marks[i].put(heart, stars);
         });
         if changed && items[0].kind == ItemKind::Song {
             // Their rows can be filtered and sorted by it.
             self.album_rows_sync();
             self.playlist_rows_sync();
+        }
+    }
+
+    /// Notes the hearts and stars of the songs in an answer of a server. The history, the downloads, the queue
+    /// and lists read earlier show them too.
+    pub(super) fn marks_read(&mut self, message: &Message) {
+        let mut new: Vec<(Item, Mark)> = Vec::new();
+        let likes = &mut self.likes;
+        each_song_read(message, &mut |s| {
+            let item = Item::song(s);
+            // YouTube Music leaves the heart out of many lists, and has no stars.
+            let ytm = s.source == SourceKind::YouTubeMusic;
+            let heart = (s.favorite || !ytm).then_some(Mark::Heart(s.favorite));
+            let stars = (!ytm).then_some(Mark::Stars(s.rating.unwrap_or(0)));
+            for mark in heart.into_iter().chain(stars) {
+                if likes.learn(&item, mark) {
+                    new.push((item.clone(), mark));
+                }
+            }
+        });
+        if let (Message::FavoritesLoaded(Ok(all)), Some(server)) = (message, &self.config.active_server)
+            && all.len() < ALL_FAVORITES
+        {
+            // Every favorite is here: the others are none any more.
+            let here: std::collections::HashSet<&str> = all.iter().map(|s| s.id.as_str()).collect();
+            let hearts = likes.known.iter().filter(|(_, k)| k.mark == Mark::Heart(true));
+            let gone = hearts
+                .map(|((item, _), _)| item)
+                .filter(|i| i.kind == ItemKind::Song && i.server == *server && !here.contains(i.id.as_str()));
+            for item in gone.cloned().collect::<Vec<_>>() {
+                if likes.learn(&item, Mark::Heart(false)) {
+                    new.push((item, Mark::Heart(false)));
+                }
+            }
+        }
+        if !new.is_empty() {
+            let (items, marks): (Vec<Item>, Vec<Mark>) = new.into_iter().unzip();
+            self.put_marks(&items, &marks);
+        }
+    }
+
+    /// Keeps what is known of the songs in the history and the downloads for the next start.
+    pub(super) fn save_marks(&self) {
+        let Some(history) = self.history.path() else { return };
+        let played = self.history.entries.iter().map(|e| (&e.server_id, e.song_id.as_str()));
+        let downloads = self.offline_store().map(|s| s.entries()).unwrap_or_default();
+        let downloads = downloads.iter().map(|e| (&e.song.server_id, e.song.id.as_str()));
+        let shown: std::collections::HashSet<(&ServerId, &str)> = played.chain(downloads).collect();
+        let saved = self
+            .likes
+            .save(&history.with_file_name(MARKS_FILE), |i| shown.contains(&(&i.server, i.id.as_str())));
+        if let Err(e) = saved {
+            tracing::warn!("saving hearts and stars: {e}");
         }
     }
 
@@ -433,6 +570,50 @@ impl Listen {
             self.lists.reset(&ListId::Favorites(tab));
         }
     }
+}
+
+/// The last known hearts and stars, next to the history.
+pub(super) const MARKS_FILE: &str = "marks.json";
+
+/// The songs a server just sent.
+fn each_song_read(message: &Message, f: &mut dyn FnMut(&Song)) {
+    use super::artist_page::ArtistMsg;
+    use super::home::{HomeMsg, Items};
+    use super::learnable::LearnMsg;
+    use super::list::ListMsg;
+    use super::palette::PaletteMsg;
+    use super::playlists::PlaylistPageMsg;
+    use super::radio::RadioMsg;
+    let songs: &[Song] = match message {
+        Message::AlbumLoaded(Ok(album)) | Message::AlbumForPlay(Ok(album)) => &album.songs,
+        Message::List(ListMsg::GroupLoaded(_, Ok(album))) => &album.songs,
+        Message::ArtistLoaded(Ok(detail)) => &detail.top_songs,
+        Message::PlaylistLoaded(Ok(detail)) => &detail.songs,
+        Message::PlaylistMore(_, Ok((songs, _))) => songs,
+        Message::SongsLoaded(_, Ok(page)) => &page.items,
+        Message::SearchLoaded(_, Ok(found)) | Message::Palette(PaletteMsg::Loaded(_, Ok(found))) => {
+            &found.songs
+        }
+        Message::Extra(ExtraMsg::FolderLoaded(_, Ok(folder)) | ExtraMsg::TreeChildren(_, Ok(folder))) => {
+            &folder.songs
+        }
+        Message::Home(HomeMsg::Section { result: Ok(Items::Songs(songs)), .. }) => songs,
+        Message::FavoritesLoaded(Ok(songs))
+        | Message::AutoDjLoaded(Ok(songs))
+        | Message::Artist(
+            ArtistMsg::Videos(_, Ok(songs))
+            | ArtistMsg::Favorites(_, Ok(songs))
+            | ArtistMsg::AllSongs(_, Ok(songs)),
+        )
+        | Message::Extra(ExtraMsg::GenreSongs { result: Ok(songs), .. })
+        | Message::Learn(LearnMsg::Liked(Ok(songs)))
+        | Message::List(ListMsg::DetailLoaded(_, Ok(songs)))
+        | Message::Menu(MenuMsg::Songs(_, Ok(songs)) | MenuMsg::SongsUnconfirmed(_, Ok(songs)))
+        | Message::PlaylistPage(PlaylistPageMsg::Recommended(_, Ok(songs)))
+        | Message::Radio(RadioMsg::RelatedLoaded(_, Ok(songs))) => songs,
+        _ => return,
+    };
+    songs.iter().for_each(f);
 }
 
 /// Finds the items a row stands for.
@@ -923,5 +1104,85 @@ mod tests {
         let task = s.set_songs_favorite(new.iter(), true);
         run(&mut s, task);
         assert_eq!(favorites(&s).len(), 3 + new.len());
+    }
+
+    /// What the history and the downloads show: songs as an older run left them.
+    fn old_copies(s: &mut Listen) {
+        s.history_view.recent = vec![song("1")];
+        s.offline.songs = vec![Song { favorite: true, rating: Some(1), ..song("2") }];
+        s.queue.set(vec![song("1")], 0);
+    }
+
+    fn heart_of(songs: &[Song]) -> (bool, Option<u8>) {
+        (songs[0].favorite, songs[0].rating)
+    }
+
+    #[test]
+    fn songs_of_the_history_get_the_hearts_the_server_sends() {
+        let (mut s, server) = connected(&[]);
+        old_copies(&mut s);
+        let read = vec![Song { favorite: true, rating: Some(4), ..song("1") }, song("2")];
+        let album = Album { songs: read.clone(), ..album() };
+        let _ = s.update(Message::AlbumLoaded(Ok(album)));
+        assert_eq!(heart_of(&s.history_view.recent), (true, Some(4)));
+        assert_eq!(heart_of(&s.offline.songs), (false, None), "taken back elsewhere");
+        assert!(s.queue.current().unwrap().song.favorite);
+        // Rows built later have it too.
+        let mut again = vec![song("1"), Song { favorite: true, ..song("2") }];
+        s.likes.refresh(&mut again);
+        assert_eq!((heart_of(&again), again[1].favorite), ((true, Some(4)), false));
+        assert!(server.told.lock().unwrap().is_empty());
+        // What was clicked just now counts more than an answer that can be older.
+        let task = s.set_song_favorite(&read[0], false);
+        let _ = s.update(Message::FavoritesLoaded(Ok(vec![read[0].clone()])));
+        assert!(!s.history_view.recent[0].favorite);
+        run(&mut s, task);
+        let _ = s.update(Message::FavoritesLoaded(Ok(vec![read[0].clone()])));
+        assert!(!s.history_view.recent[0].favorite);
+    }
+
+    #[test]
+    fn a_song_that_is_no_favorite_any_more_loses_its_heart_when_the_favorites_are_read() {
+        let (mut s, _) = connected(&[]);
+        old_copies(&mut s);
+        let liked = Song { favorite: true, ..song("1") };
+        let _ = s.update(Message::PlaylistMore(s.library.playlist_gen, Ok((vec![liked], None))));
+        assert!(s.history_view.recent[0].favorite);
+        let _ = s.update(Message::FavoritesLoaded(Ok(vec![])));
+        assert!(!s.history_view.recent[0].favorite);
+    }
+
+    #[test]
+    fn a_song_of_the_history_can_be_taken_from_the_favorites() {
+        use crate::app::menu::{MenuAction, MenuTarget};
+        let (mut s, server) = connected(&[]);
+        old_copies(&mut s);
+        let task = s.menu_extra(MenuAction::Favorite(false), MenuTarget::songs(&[song("1")]));
+        run(&mut s, task);
+        assert_eq!(*server.done.lock().unwrap(), [r#"song ["1"] false"#]);
+    }
+
+    #[test]
+    fn hearts_of_the_history_are_known_at_the_next_start_without_the_server() {
+        let dir = std::env::temp_dir().join(format!("listen-marks-{}", std::process::id()));
+        let file = dir.join("marks.json");
+        let (mut s, _) = connected(&[]);
+        let read = ["1", "2", "3"].map(|id| Song { favorite: true, rating: Some(3), ..song(id) });
+        let _ = s.update(Message::FavoritesLoaded(Ok(read.to_vec())));
+        let of_the_history = |i: &super::Item| i.id != "3";
+        s.likes.save(&file, of_the_history).unwrap();
+        let next = super::Likes::load(&file);
+        let mut songs = ["1", "2", "3"].map(song);
+        next.refresh(&mut songs);
+        assert_eq!(songs.map(|s| (s.favorite, s.rating)), [(true, Some(3)), (true, Some(3)), (false, None)]);
+        let mut next = next;
+        next.forget(&ServerId("nd".into()));
+        next.save(&file, of_the_history).unwrap();
+        let mut songs = [song("1")];
+        super::Likes::load(&file).refresh(&mut songs);
+        assert!(!songs[0].favorite);
+        std::fs::write(&file, b"{").unwrap();
+        super::Likes::load(&file).refresh(&mut songs);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
