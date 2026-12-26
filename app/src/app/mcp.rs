@@ -7,7 +7,7 @@ use super::play_mode::PlayMode;
 use super::{Listen, Message};
 use crate::mcp::{self, Call, Reply};
 use iced::{Subscription, Task};
-use listen_core::model::{Album, Artist, Playlist, ServerId, Song};
+use listen_core::model::{Album, Artist, Playlist, ServerId, Song, SourceKind};
 use listen_core::queue::Repeat;
 use listen_source::{Capabilities, ItemKind, MusicSource};
 use serde_json::{Value, json};
@@ -982,7 +982,7 @@ impl Listen {
                     return Err("This server can't add to playlists.".into());
                 }
                 let refs = arg_refs(args, "refs");
-                let targets = self.targets(&refs)?;
+                let targets = refs.iter().map(|r| self.target(r)).collect::<Result<Vec<_>, _>>()?;
                 // A playlist holds songs of its own server only (the menu offers no others).
                 let foreign = |t: &MenuTarget| match t {
                     MenuTarget::Songs { songs, .. } => songs.iter().any(|s| s.server_id != p.server_id),
@@ -991,34 +991,36 @@ impl Listen {
                 if targets.iter().any(foreign) {
                     return Err("items from another server can't go into this playlist".into());
                 }
-                let (mut ids, mut others) = (Vec::new(), Vec::new());
-                for t in targets {
-                    match t {
-                        MenuTarget::Songs { songs, .. } => ids.extend(songs.into_iter().map(|s| s.id)),
-                        t => others.push(t),
-                    }
-                }
-                // Albums and artists: their songs are fetched and added like the menu does.
-                let follow: Vec<_> = others
-                    .into_iter()
-                    .map(|t| self.apply_to_target(MenuAction::AddToPlaylist(p.id.clone(), p.name.clone()), t))
-                    .collect();
+                // Albums and artists: their songs are fetched first, and all are added at once.
                 let id = p.id.clone();
-                let n = ids.len();
+                let action = MenuAction::AddToPlaylist(id.clone(), p.name.clone());
+                let parts = targets.into_iter().map(|t| self.target_songs(&action, t)).collect();
+                let songs = super::menu::TargetSongs::concat(parts);
+                let skip = self.config.settings.lists.skip_duplicates && p.source != SourceKind::YouTubeMusic;
                 let turn = self.playlist_turn(&id);
                 let shown = self.show_playlist_again(&p);
                 let add = Task::perform(
                     async move {
-                        if ids.is_empty() {
-                            return Ok(());
-                        }
+                        let songs = match songs {
+                            super::menu::TargetSongs::Ready(songs) => songs,
+                            super::menu::TargetSongs::Fetch(fetch) => fetch.await?,
+                        };
+                        let mut ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();
                         let _turn = turn.lock().await;
-                        source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())
+                        if skip {
+                            let have = source.playlist_songs(&id).await.map_err(|e| e.to_string())?;
+                            let have: Vec<String> = have.into_iter().map(|s| s.id).collect();
+                            ids = super::playlists::picker::new_songs(&ids, &have);
+                        }
+                        if !ids.is_empty() {
+                            source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())?;
+                        }
+                        Ok(json!({ "added_songs": ids.len() }))
                     },
-                    move |r| answer(reply.clone(), vec![], r.map(|()| json!({ "added_songs": n })), true),
+                    move |r| answer(reply.clone(), vec![], r, true),
                 )
                 .chain(shown);
-                Ok(Some(Task::batch(follow.into_iter().chain([add]))))
+                Ok(Some(add))
             }
             "remove_from_playlist" | "rename_playlist" | "delete_playlist" => {
                 let Item::Playlist(p) = self.item(arg_str(args, "playlist").ok_or("playlist is missing")?)?
@@ -1301,5 +1303,61 @@ mod tests {
         assert!(split_ref("nonsense").is_none());
         assert_eq!(new_token().len(), 32);
         assert_ne!(new_token(), new_token());
+    }
+
+    use crate::app::test_server::{ID, connected, playlist, run, song};
+    use listen_core::model::Album;
+    use std::sync::atomic::Ordering;
+
+    /// Calls a tool and waits for its answer and what follows from it.
+    fn call(s: &mut Listen, tool: &str, args: Value) -> Result<Value, String> {
+        let (reply, mut answer) = Reply::new();
+        let task = s.update(Message::Mcp(McpMsg::Call(Call { tool: tool.into(), args, reply })));
+        run(s, task);
+        answer.try_recv().expect("answered")
+    }
+
+    fn album(songs: &[&str]) -> Album {
+        let mut album = crate::demo::albums().remove(0);
+        album.id = "al".into();
+        album.server_id = ServerId(ID.into());
+        album.songs = songs.iter().map(|id| song(id)).collect();
+        album
+    }
+
+    /// The refs of these items, as if a tool had returned them.
+    fn known(s: &mut Listen, items: Vec<Item>) -> Vec<String> {
+        let refs = items.iter().map(Item::reference).collect();
+        s.remember(items);
+        refs
+    }
+
+    #[test]
+    fn an_album_put_into_a_playlist_is_counted_and_a_failure_is_told() {
+        let (mut s, server) = connected(&["a"]);
+        let into = known(&mut s, vec![Item::Playlist(playlist("p"))]).remove(0);
+        let five = album(&["1", "2", "3", "4", "5"]);
+        let refs = known(&mut s, vec![Item::Song(song("x")), Item::Album(five), Item::Song(song("y"))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
+        assert_eq!(r["added_songs"], 7);
+        assert_eq!(server.ids("p"), ["a", "x", "1", "2", "3", "4", "5", "y"], "in the order of the refs");
+
+        // The songs of the second one can't be read: nothing is added, and the answer says so.
+        let mut unread = album(&[]);
+        unread.id = "gone".into();
+        let refs = known(&mut s, vec![Item::Song(song("z")), Item::Album(unread)]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(server.ids("p").len(), 8);
+
+        // Songs the playlist has already, with "Skip duplicates" on.
+        s.config.settings.lists.skip_duplicates = true;
+        let refs = known(&mut s, vec![Item::Album(album(&["1", "2", "new"]))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
+        assert_eq!(r["added_songs"], 1);
+        server.refuses.store(true, Ordering::SeqCst);
+        let refs = known(&mut s, vec![Item::Album(album(&["8"]))]);
+        let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
+        assert!(r.is_err(), "{r:?}");
     }
 }
