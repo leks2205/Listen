@@ -65,7 +65,10 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
             ))
             .center_x(Length::Fill),
         )
-        .width(Length::Fill)
+        // As wide as its name needs, the rest shared out: four equal tabs cut "YouTube Music".
+        .width(Length::FillPortion(
+            (super::text_px(crate::i18n::tr(title), metrics::font_md()) + 12.0).round() as u16,
+        ))
         .padding(Padding::from([8.0, 6.0]))
         .style(style::nav_item(t, active))
         .on_press(Message::Login(LoginMsg::Kind(kind)))

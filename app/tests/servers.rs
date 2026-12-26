@@ -280,3 +280,24 @@ fn looking_for_servers_does_not_move_the_sign_in_form() {
     let _ = s.update(Message::Servers(ServersMsg::Discovered(Vec::new())));
     assert_eq!(text_box(&s, "Server URL"), Some(before), "nothing found");
 }
+
+#[test]
+fn every_source_name_fits_its_tab() {
+    let s = state();
+    for tab in ["Navidrome", "Jellyfin", "YouTube Music", "Local"] {
+        let own = {
+            let _gpu = common::gpu();
+            let label = listen::ui::label_w(
+                tab,
+                listen::style::metrics::font_md(),
+                iced::Color::WHITE,
+                iced::font::Weight::Semibold,
+            );
+            let label: iced::Element<'_, Message> = label.into();
+            let mut ui = Simulator::with_size(common::iced_settings(), s.window_size, label);
+            iced_test::selector::Bounded::bounds(&ui.find(tab).unwrap()).width
+        };
+        let shown = text_box(&s, tab).unwrap().width;
+        assert!(shown >= own, "{tab:?} needs {own} px and has {shown}");
+    }
+}
