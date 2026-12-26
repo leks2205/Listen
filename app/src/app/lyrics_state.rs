@@ -53,6 +53,8 @@ pub struct SearchState {
     pub loading: bool,
     pub searched: bool,
     pub hits: Vec<SearchHit>,
+    /// The providers that did not answer, when nothing was found.
+    pub unreachable: Vec<Source>,
     pub selected: Option<usize>,
     pub preview: Option<Lyrics>,
     pub preview_loading: bool,
@@ -365,6 +367,8 @@ pub enum LyricsMsg {
     SearchArtist(String),
     SearchRun,
     SearchResults(u64, Vec<SearchHit>),
+    /// Nothing was found, and these providers could not be reached.
+    SearchFailed(u64, Vec<Source>),
     SearchPick(usize),
     Preview(u64, Option<Lyrics>),
     SearchApply,
@@ -952,6 +956,13 @@ impl Listen {
                     s.preview = None;
                 }
             }
+            LyricsMsg::SearchFailed(token, sources) => {
+                if let Some(s) = self.lyrics_ui.search.as_mut().filter(|s| s.token == token) {
+                    s.loading = false;
+                    s.searched = true;
+                    s.unreachable = sources;
+                }
+            }
             LyricsMsg::SearchPick(i) => {
                 let Some(s) = self.lyrics_ui.search.as_mut() else { return Task::none() };
                 let Some(hit) = s.hits.get(i).cloned() else { return Task::none() };
@@ -1081,6 +1092,7 @@ impl Listen {
         let Some(s) = self.lyrics_ui.search.as_mut() else { return Task::none() };
         s.token = token;
         s.hits.clear();
+        s.unreachable.clear();
         s.selected = None;
         s.preview = None;
         s.loading = !self.demo;
@@ -1095,9 +1107,16 @@ impl Listen {
         };
         let sources = Source::parse_list(&self.config.settings.lyrics.sources);
         let http = self.http.clone();
-        Task::perform(async move { fetch::search_all(&http, &q, &sources).await }, move |hits| {
-            Message::Lyrics(LyricsMsg::SearchResults(token, hits))
-        })
+        Task::perform(
+            async move { fetch::search_sources(&http, &q, &sources).await },
+            move |(hits, silent)| {
+                Message::Lyrics(if hits.is_empty() && !silent.is_empty() {
+                    LyricsMsg::SearchFailed(token, silent)
+                } else {
+                    LyricsMsg::SearchResults(token, hits)
+                })
+            },
+        )
     }
 }
 

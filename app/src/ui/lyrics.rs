@@ -574,7 +574,7 @@ pub fn is_modal(key: &str) -> bool {
 }
 
 fn action<'a>(t: Tokens, text: &'static str, m: Option<Message>, primary: bool) -> Element<'a, Message> {
-    let b = button(label_w(text, metrics::font_md(), t.foreground, Weight::Semibold))
+    let b = button(ui::button_label(text, metrics::font_md(), Weight::Semibold))
         .padding(Padding::from([6.0, 16.0]))
         .on_press_maybe(m);
     if primary { b.style(style::primary_button(t)) } else { b.style(style::default_button(t)) }.into()
@@ -652,7 +652,14 @@ fn search_dialog(state: &Listen) -> Option<(Element<'_, Message>, Vec<Element<'_
     if s.loading {
         list = list.push(label("Searching…", metrics::font_md(), t.muted));
     } else if s.hits.is_empty() {
-        let text = if s.searched { "Nothing found." } else { "Press Enter to search." };
+        let text = if !s.unreachable.is_empty() {
+            let names: Vec<_> = s.unreachable.iter().map(|s| s.name()).collect();
+            crate::i18n::trf("Could not reach {}", &[&names.join(", ")])
+        } else if s.searched {
+            "Nothing found.".into()
+        } else {
+            "Press Enter to search.".into()
+        };
         list = list.push(label(text, metrics::font_md(), t.muted));
     }
     for (i, hit) in s.hits.iter().enumerate() {

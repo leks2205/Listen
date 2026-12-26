@@ -162,6 +162,18 @@ fn search_dialog_prefills_the_song_and_closes() {
 }
 
 #[test]
+fn a_search_without_an_answer_says_so() {
+    let mut s = boot();
+    let _ = s.update(Message::Lyrics(LyricsMsg::SearchOpen));
+    let token = s.lyrics_ui.search.as_ref().unwrap().token;
+    let _ = s.update(Message::Lyrics(LyricsMsg::SearchFailed(token, vec![Source::NetEase, Source::Lrclib])));
+    assert!(has_text(&s, "Could not reach NetEase, lrclib.net") && !has_text(&s, "Nothing found."));
+    // The next search starts anew.
+    let _ = s.update(Message::Lyrics(LyricsMsg::SearchRun));
+    assert!(has_text(&s, "Nothing found."));
+}
+
+#[test]
 fn no_provider_means_no_search_or_clear_buttons() {
     let mut s = boot();
     assert!(has_text(&s, "SEARCH") && has_text(&s, "CLEAR"));

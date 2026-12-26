@@ -62,7 +62,7 @@ The number between **−** and **+** is the shift in milliseconds for this song.
 If the automatic lookup picked the wrong song or no lyrics:
 
 1. Press **SEARCH**. The title and artist of the playing song are filled in.
-2. Change them if needed and press `Enter` or **Search**. Every enabled provider is asked at once.
+2. Change them if needed and press `Enter` or **Search**. Every enabled provider is asked at once. If nothing is found because providers cannot be reached, the dialog names them.
 3. Select a result to preview it. Results are sorted with synchronized ones first, and marked synchronized or unsynchronized.
 4. Press **Apply** to use it. Listen remembers your choice for this song, also after a restart.
 

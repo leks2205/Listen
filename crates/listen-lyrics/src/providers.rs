@@ -406,45 +406,50 @@ fn url_with(base: &str, path: &str, params: &[(&str, &str)]) -> Option<url::Url>
 
 /// Searches one provider and returns its candidates ranked for `q`.
 pub async fn search(http: &reqwest::Client, source: Source, q: &Query) -> Vec<SearchHit> {
+    try_search(http, source, q).await.unwrap_or_default()
+}
+
+/// [`search`]; `None` when the provider cannot be reached or refuses.
+pub async fn try_search(http: &reqwest::Client, source: Source, q: &Query) -> Option<Vec<SearchHit>> {
     let both = format!("{} {}", q.artist, q.name).trim().to_string();
     let hits = match source {
         Source::NetEase => {
             if both.is_empty() {
-                return vec![];
+                return Some(vec![]);
             }
             let Some(u) =
                 url_with(NETEASE_SEARCH, "", &[("limit", "5"), ("offset", "0"), ("s", &both), ("type", "1")])
             else {
-                return vec![];
+                return Some(vec![]);
             };
             get_text(http, source, u).await.map(|b| netease::parse_search(&b))
         }
         Source::Lrclib => {
             let query = format!("{} {}", q.name, q.artist).trim().to_string();
             if query.is_empty() {
-                return vec![];
+                return Some(vec![]);
             }
-            let Some(u) = url_with(LRCLIB, "/search", &[("q", &query)]) else { return vec![] };
+            let Some(u) = url_with(LRCLIB, "/search", &[("q", &query)]) else { return Some(vec![]) };
             get_text(http, source, u).await.map(|b| lrclib::parse_search(&b))
         }
         Source::Genius => {
             if both.is_empty() {
-                return vec![];
+                return Some(vec![]);
             }
             let Some(u) = url_with(GENIUS_SEARCH, "", &[("per_page", "5"), ("q", &both)]) else {
-                return vec![];
+                return Some(vec![]);
             };
             get_text(http, source, u).await.map(|b| genius::parse_search(&b))
         }
         Source::SimpMusic => {
             if q.name.is_empty() {
-                return vec![];
+                return Some(vec![]);
             }
-            let Some(u) = url_with(SIMPMUSIC, "/search", &[("q", &q.name)]) else { return vec![] };
+            let Some(u) = url_with(SIMPMUSIC, "/search", &[("q", &q.name)]) else { return Some(vec![]) };
             get_text(http, source, u).await.map(|b| simpmusic::parse_search(&b))
         }
     };
-    rank::order(q, hits.unwrap_or_default())
+    hits.map(|hits| rank::order(q, hits))
 }
 
 /// The lyrics text (LRC or plain) of one candidate.
