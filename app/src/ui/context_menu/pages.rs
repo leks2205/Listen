@@ -8,7 +8,7 @@ use crate::app::playlists::PlaylistPageMsg;
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
-use crate::ui::{icon, label, label_w};
+use crate::ui::{button_label, icon, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, button, column, container, row, scrollable, text_input};
 use iced::{Alignment, Element, Padding};
@@ -52,7 +52,7 @@ pub fn playlists<'a>(state: &'a Listen, p: Picker<'a>) -> (Element<'a, Message>,
             .style(style::input(t))
             .on_input(|s| Message::Menu(MenuMsg::NewName(s)))
             .on_submit(act(MenuAction::CreatePlaylist)),
-        button(label_w("Create", metrics::font_sm(), t.foreground, Weight::Semibold))
+        button(button_label("Create", metrics::font_sm(), Weight::Semibold))
             .padding(Padding::from([6.0, 10.0]))
             .style(style::default_button(t))
             .on_press_maybe((!p.new_name.trim().is_empty()).then(|| act(MenuAction::CreatePlaylist))),
@@ -155,7 +155,7 @@ pub fn rename<'a>(state: &'a Listen, name: &'a str) -> (Element<'a, Message>, f3
             .style(style::input(t))
             .on_input(|s| Message::Menu(MenuMsg::NewName(s)))
             .on_submit(act(MenuAction::Rename)),
-        button(label_w("Save", metrics::font_sm(), t.foreground, Weight::Semibold))
+        button(button_label("Save", metrics::font_sm(), Weight::Semibold))
             .padding(Padding::from([6.0, 10.0]))
             .style(style::default_button(t))
             .on_press_maybe((!name.trim().is_empty()).then(|| act(MenuAction::Rename))),

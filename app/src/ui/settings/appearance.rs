@@ -5,7 +5,7 @@ use super::line;
 use crate::app::appearance::AppearanceMsg as A;
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{data_label, label, label_w};
+use crate::ui::{button_label, data_label, label};
 use iced::font::Weight;
 use iced::widget::{button, pick_list, row, slider, text_input};
 use iced::{Alignment, Border, Color, Element};
@@ -48,7 +48,7 @@ pub fn theme_pick<'a>(state: &Listen, current: &str, on: fn(String) -> Setting) 
 
 fn small_button<'a>(state: &Listen, title: &'a str, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(label_w(title, metrics::font_md(), t.foreground, Weight::Semibold))
+    button(button_label(title, metrics::font_md(), Weight::Semibold))
         .padding(iced::Padding::from([6.0, 14.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg)

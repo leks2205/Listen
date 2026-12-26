@@ -210,7 +210,13 @@ pub(super) fn mode_toggle<'a>(
         let b = button(label_w(
             mode.label(),
             metrics::font_sm(),
-            if selected { Color::WHITE } else { t.foreground },
+            if selected {
+                Color::WHITE
+            } else if locked {
+                style::dimmed(t)
+            } else {
+                t.foreground
+            },
             Weight::Semibold,
         ))
         .padding(Padding::from([6.0, 12.0]))

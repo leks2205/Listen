@@ -2,7 +2,7 @@
 //! edit-server dialog and the action-required page.
 
 use super::overlay::ModalParts;
-use super::{icon, label, label_w};
+use super::{button_label, icon, label, label_w};
 use crate::app::servers::{EditForm, Failure, ServersMsg as S, failure_text};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
@@ -107,7 +107,7 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
         return None;
     }
     let status = if state.servers.discovering { "Looking…" } else { "Scan again" };
-    let scan = button(label_w(status, metrics::font_sm(), t.foreground, Weight::Semibold))
+    let scan = button(button_label(status, metrics::font_sm(), Weight::Semibold))
         .padding(Padding::from([4.0, 10.0]))
         .style(style::default_button(t))
         .on_press_maybe((!state.servers.discovering).then_some(Message::Servers(S::Discover)));
@@ -228,10 +228,9 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
             ));
             if form.ytm_channels.is_empty() {
                 body = body.push(
-                    button(label_w(
+                    button(button_label(
                         if form.busy { "Looking…" } else { "Change channel…" },
                         metrics::font_md(),
-                        t.foreground,
                         Weight::Semibold,
                     ))
                     .padding(Padding::from([8.0, 16.0]))
@@ -272,10 +271,9 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
                     .filter(|(_, p)| Some(*p) != form.ytm_profile.as_ref())
                 {
                     body = body.push(
-                        button(label_w(
+                        button(button_label(
                             crate::i18n::trf("Use {} instead", &[&other.label()]),
                             metrics::font_md(),
-                            t.foreground,
                             Weight::Semibold,
                         ))
                         .padding(Padding::from([8.0, 16.0]))

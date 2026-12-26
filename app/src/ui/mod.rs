@@ -237,6 +237,12 @@ pub fn label_w<'a>(
     text_in(content, font(weight)).size(size).color(color).wrapping(Wrapping::None)
 }
 
+/// Like [`label_w`] for the label of a button: it takes the button's text colour, which is dimmed while the
+/// button has nothing to do. A label with a colour of its own keeps it and looks pressable all the time.
+pub fn button_label<'a>(content: impl text::IntoFragment<'a>, size: f32, weight: Weight) -> Text<'a> {
+    text_in(content, font(weight)).size(size).wrapping(Wrapping::None)
+}
+
 /// Single-line user data (a title, a name) in Inter at `size` px, never translated.
 pub fn data_label<'a>(content: impl text::IntoFragment<'a>, size: f32, color: Color) -> Text<'a> {
     data_label_w(content, size, color, Weight::Normal)

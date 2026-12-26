@@ -2,7 +2,7 @@
 //! countdown and Cancel, End of song / End of album, a grid of minute
 //! presets and a custom hours : minutes : seconds form.
 
-use super::{label, label_w};
+use super::{button_label, label, label_w};
 use crate::app::fullscreen_state::FullscreenMsg;
 use crate::app::sleep_timer::{CustomField, PRESETS, SleepMode, SleepMsg, custom_seconds, format_remaining};
 use crate::app::{Listen, Message};
@@ -43,8 +43,7 @@ pub fn overlay<'a>(state: &'a Listen, root: Element<'a, Message>) -> Element<'a,
 /// A full-width outlined button.
 fn outline<'a>(state: &Listen, text: String, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    let color = if msg.is_some() { t.foreground } else { t.muted };
-    button(container(label_w(text, metrics::font_md(), color, Weight::Medium)).center_x(Length::Fill))
+    button(container(button_label(text, metrics::font_md(), Weight::Medium)).center_x(Length::Fill))
         .width(Length::Fill)
         .padding(Padding::from([8.0, 12.0]))
         .style(style::default_button(t))

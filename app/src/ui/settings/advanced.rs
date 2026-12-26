@@ -4,7 +4,7 @@
 use super::{line, section, stepper, switch};
 use crate::app::{Listen, Message, Setting};
 use crate::style::{self, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{button, column, pick_list, row, text_input};
 use iced::{Alignment, Element, Padding};
@@ -139,10 +139,9 @@ pub(super) fn ripping(state: &Listen) -> Element<'_, Message> {
                     .style(style::input(t))
                     .width(80),
                 small("Save", Message::Setting(Setting::RipSaveOffset), false),
-                button(label_w(
+                button(button_label(
                     if state.rip.verifying_offset { "Checking…" } else { "Verify offset" },
                     metrics::font_md(),
-                    t.foreground,
                     Weight::Semibold
                 ))
                 .padding(Padding::from([8.0, 16.0]))
@@ -409,7 +408,7 @@ fn song_line(title: &str, artist: &str) -> String {
 
 fn small<'a>(state: &Listen, text: &'a str, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(label_w(text, metrics::font_md(), t.foreground, Weight::Semibold))
+    button(button_label(text, metrics::font_md(), Weight::Semibold))
         .padding(Padding::from([8.0, 16.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg)

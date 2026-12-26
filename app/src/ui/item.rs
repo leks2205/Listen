@@ -1,6 +1,6 @@
 //! The modals of `app::item`: "Get info", "Share item" and the tag editor.
 
-use super::{icon, label, label_w};
+use super::{button_label, icon, label, label_w};
 use crate::app::item::ItemMsg;
 use crate::app::item::details::{self, DetailsMsg, DetailsState, Load, RowKind};
 use crate::app::item::share::{self, PRESETS, ShareMsg, ShareState};
@@ -74,7 +74,7 @@ fn close_button<'a>(t: Tokens, text: &'a str) -> Element<'a, Message> {
 }
 
 fn plain<'a>(t: Tokens, text: &'a str, msg: Option<Message>) -> Element<'a, Message> {
-    button(label(text, metrics::font_md(), t.foreground))
+    button(button_label(text, metrics::font_md(), Weight::Normal))
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg)

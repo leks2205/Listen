@@ -20,7 +20,7 @@ fn change(c: MilkdropSetting) -> Message {
 
 fn small<'a>(state: &Listen, text: impl Into<String>, msg: Option<Message>) -> Element<'a, Message> {
     let t = state.tokens;
-    button(crate::ui::label_w(text.into(), metrics::font_sm(), t.foreground, Weight::Semibold))
+    button(crate::ui::button_label(text.into(), metrics::font_sm(), Weight::Semibold))
         .padding(Padding::from([6.0, 10.0]))
         .style(style::default_button(t))
         .on_press_maybe(msg)
@@ -43,7 +43,9 @@ pub(super) fn milkdrop(state: &Listen) -> Element<'_, Message> {
     let available = crate::milkdrop::availability();
     let kind = |k: VisualizerKind, name: &'static str, enabled: bool| {
         let on = m.kind == k;
-        let b = button(crate::ui::label_w(name, metrics::font_sm(), t.foreground, Weight::Semibold))
+        // The chosen one has nothing to do either, but is not dimmed.
+        let color = if on || enabled { t.foreground } else { style::dimmed(t) };
+        let b = button(crate::ui::label_w(name, metrics::font_sm(), color, Weight::Semibold))
             .padding(Padding::from([6.0, 12.0]));
         let b: iced::widget::Button<'_, Message> =
             if on { b.style(style::primary_button(t)) } else { b.style(style::default_button(t)) };

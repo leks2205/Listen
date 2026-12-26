@@ -1,7 +1,7 @@
 //! The first-start wizard (see `app::onboarding`) and the helper-programs
 //! dialog it shares a step with.
 
-use super::{label, label_w};
+use super::{button_label, label, label_w};
 use crate::app::advanced::AdvancedMsg;
 use crate::app::helpers::{HELPERS, HelpersMsg};
 use crate::app::onboarding::{AI_STUDIO_KEYS, OnboardMsg, Step};
@@ -29,14 +29,9 @@ fn btn<'a>(
     msg: Option<Message>,
 ) -> Element<'a, Message> {
     let t = state.tokens;
-    let b = button(label_w(
-        text,
-        metrics::font_md(),
-        if primary { iced::Color::WHITE } else { t.foreground },
-        Weight::Semibold,
-    ))
-    .padding(Padding::from([8.0, 18.0]))
-    .on_press_maybe(msg);
+    let b = button(button_label(text, metrics::font_md(), Weight::Semibold))
+        .padding(Padding::from([8.0, 18.0]))
+        .on_press_maybe(msg);
     if primary { b.style(style::primary_button(t)).into() } else { b.style(style::default_button(t)).into() }
 }
 

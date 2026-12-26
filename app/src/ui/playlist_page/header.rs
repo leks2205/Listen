@@ -8,7 +8,7 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::album_detail::format;
 use crate::ui::list::anchor::anchored;
-use crate::ui::{cover, icon, label, label_w, song_cover};
+use crate::ui::{button_label, cover, icon, label, label_w, song_cover};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, column, container, pick_list, row, space, stack, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -367,15 +367,10 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
         PlaylistTarget::Albums => (PlaylistTarget::Tracks, "Albums"),
     };
     r = r.push(
-        button(label_w(
-            name,
-            metrics::font_md(),
-            if editing { t.muted } else { t.foreground },
-            Weight::Medium,
-        ))
-        .padding(Padding::from([8.0, 12.0]))
-        .style(style::default_button(t))
-        .on_press_maybe(on(msg(P::Target(to)))),
+        button(button_label(name, metrics::font_md(), Weight::Medium))
+            .padding(Padding::from([8.0, 12.0]))
+            .style(style::default_button(t))
+            .on_press_maybe(on(msg(P::Target(to)))),
     );
     let sort = pick_list(TrackSort::ALL, Some(page.sort), |s| msg(P::Sort(s))).width(150);
     if editing {
@@ -394,7 +389,7 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
 
     if state.is_smart(&detail.playlist.id) && state.smart_supported() && detail.playlist.editable {
         r = r.push(
-            button(label_w("Edit rules", metrics::font_md(), t.foreground, Weight::Medium))
+            button(button_label("Edit rules", metrics::font_md(), Weight::Medium))
                 .padding(Padding::from([8.0, 12.0]))
                 .style(style::default_button(t))
                 .on_press_maybe(on(Message::Smart(crate::app::smart_playlist::SmartMsg::Edit(
@@ -419,15 +414,10 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
                         .on_press_maybe((!edit.saving).then(|| msg(P::EditSave))),
                     )
                     .push(
-                        button(label_w(
-                            "Order for smooth mixing",
-                            metrics::font_md(),
-                            t.foreground,
-                            Weight::Medium,
-                        ))
-                        .padding(Padding::from([8.0, 12.0]))
-                        .style(style::default_button(t))
-                        .on_press_maybe((!edit.saving).then(|| msg(P::EditSmooth))),
+                        button(button_label("Order for smooth mixing", metrics::font_md(), Weight::Medium))
+                            .padding(Padding::from([8.0, 12.0]))
+                            .style(style::default_button(t))
+                            .on_press_maybe((!edit.saving).then(|| msg(P::EditSmooth))),
                     )
                     .push(
                         button(label_w("Cancel", metrics::font_md(), t.foreground, Weight::Medium))

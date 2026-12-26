@@ -8,7 +8,7 @@ use crate::app::playlists::rows::{FilterKind, options};
 use crate::app::{Listen, Message};
 use crate::style::{self, metrics};
 use crate::ui::overlay::ModalParts;
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, column, container, row, scrollable, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -133,7 +133,7 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
             .style(style::scrollbar(t)),
     )
     .height(Length::Fixed(380.0));
-    let reset = button(label("Reset", metrics::font_md(), t.foreground))
+    let reset = button(button_label("Reset", metrics::font_md(), Weight::Normal))
         .padding(Padding::from([6.0, 20.0]))
         .style(style::default_button(t))
         .on_press_maybe(f.active().then(|| Message::PlaylistPage(P::ResetFilters)));

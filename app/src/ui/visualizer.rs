@@ -1014,7 +1014,7 @@ mod modal {
     }
 
     fn small_button<'a>(state: &Listen, text: &'a str, msg: Option<Message>) -> Element<'a, Message> {
-        button(label(text, metrics::font_sm(), state.tokens.foreground))
+        button(crate::ui::button_label(text, metrics::font_sm(), Weight::Normal))
             .padding(Padding::from([4.0, 10.0]))
             .style(style::default_button(state.tokens))
             .on_press_maybe(msg)
