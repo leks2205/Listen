@@ -45,6 +45,13 @@ pub enum PlayerEvent {
     /// The stream's ICY title changed (`artist - title` of a radio stream);
     /// `None` when the stream has none.
     StreamTitle(Option<String>),
+    /// A track played to the end of its stream at `at`; comes right before [`PlayerEvent::Advanced`] or
+    /// [`PlayerEvent::Ended`]. `length` is the real length of the file, `None` when mpv only guessed it from
+    /// what had arrived: the size of a song that the server converts while it sends it is not known.
+    Finished {
+        at: Duration,
+        length: Option<Duration>,
+    },
     /// mpv moved on to the prefetched next track by itself.
     Advanced,
     /// The last track played to its end (mpv's `end-file` reason `eof`) and mpv went idle; nothing
@@ -212,6 +219,9 @@ impl Player {
         let mut options = file_options(current);
         if let Some(start) = start {
             options.push(("start".into(), format!("{:.1}", start.as_secs_f64())));
+            // A song the server converts while it sends it cannot be asked for from the middle; mpv then reads
+            // up to there instead of starting at the beginning.
+            options.push(("force-seekable".into(), "yes".into()));
         }
         self.mpv.loadfile(&current.url, false, &options).await?;
         if let Some(next) = next {
@@ -452,6 +462,8 @@ async fn translate(
     // Why the last file ended. mpv queues `end-file` before it goes idle, and its events go out
     // before property changes, so this is set when `idle-active=true` arrives.
     let mut last_end: Option<String> = None;
+    // Of the file that plays, for `Finished`: the app may hear of the next file's before it hears of the move.
+    let (mut at, mut length, mut sized) = (Duration::ZERO, None, false);
     while let Some(event) = raw.recv().await {
         if let MpvEvent::EndFile { reason, error, playlist_entry_id } = &event {
             tracing::debug!("mpv end-file: reason={reason} error={error:?} entry={playlist_entry_id:?}");
@@ -470,9 +482,17 @@ async fn translate(
         let out = match event {
             MpvEvent::Property { name, value } => match name.as_str() {
                 "time-pos" => {
+                    at = secs(&value).unwrap_or(at);
                     secs(&value).filter(|&p| throttle.pass(p, Instant::now())).map(PlayerEvent::Position)
                 }
-                "duration" => secs(&value).map(PlayerEvent::Duration),
+                "duration" => {
+                    length = secs(&value);
+                    length.map(PlayerEvent::Duration)
+                }
+                "file-size" => {
+                    sized = value.is_number();
+                    None
+                }
                 "pause" => value.as_bool().map(PlayerEvent::Paused),
                 "volume" => value.as_f64().map(|v| PlayerEvent::Volume(v as f32)),
                 "mute" => value.as_bool().map(PlayerEvent::Muted),
@@ -510,6 +530,9 @@ async fn translate(
                 } else {
                     Some(PlayerEvent::Error(error.unwrap_or_else(|| "playback error".into())))
                 }
+            }
+            MpvEvent::EndFile { reason, .. } if reason == "eof" => {
+                Some(PlayerEvent::Finished { at: std::mem::take(&mut at), length: length.filter(|_| sized) })
             }
             MpvEvent::PlaybackRestart => Some(PlayerEvent::Restarted),
             MpvEvent::Shutdown => {
@@ -647,15 +670,40 @@ mod tests {
 
     #[test]
     fn natural_end_reports_ended() {
-        assert_eq!(translated(vec![idle(false), end("eof"), idle(true)], false), [PlayerEvent::Ended]);
+        let finished = PlayerEvent::Finished { at: Duration::ZERO, length: None };
+        let out = translated(vec![idle(false), end("eof"), idle(true)], false);
+        assert_eq!(out, [finished.clone(), PlayerEvent::Ended]);
         // A gapless join first (eof, mpv moves on), then the last entry ends: one Ended, at the end.
         let pos = MpvEvent::Property { name: "playlist-pos".into(), value: json!(1) };
         let out = translated(vec![idle(false), end("eof"), pos, end("eof"), idle(true)], false);
-        assert_eq!(out, [PlayerEvent::Advanced, PlayerEvent::Ended]);
+        assert_eq!(out, [finished.clone(), PlayerEvent::Advanced, finished, PlayerEvent::Ended]);
         // Start-up idle and a failed last track are no "queue ended".
         assert!(translated(vec![idle(true)], false).is_empty());
         let out = translated(vec![idle(false), end("error"), idle(true)], false);
         assert_eq!(out, [PlayerEvent::Error("playback error".into())]);
+    }
+
+    #[test]
+    fn a_finished_track_says_where_it_ended_and_how_long_it_really_was() {
+        let prop = |name: &str, value| MpvEvent::Property { name: name.into(), value };
+        let first =
+            [prop("duration", json!(60.0)), prop("file-size", json!(9000)), prop("time-pos", json!(59.6))];
+        // mpv may tell the next file's values before it tells that it moved on.
+        let next =
+            [prop("duration", json!(8.5)), prop("file-size", json!(null)), prop("time-pos", json!(0.0))];
+        let last = [prop("playlist-pos", json!(1)), prop("time-pos", json!(8.4)), end("eof"), idle(true)];
+        let events = [idle(false)].into_iter().chain(first).chain([end("eof")]).chain(next).chain(last);
+        let mut out = translated(events.collect(), true);
+        out.retain(|e| !matches!(e, PlayerEvent::Position(_) | PlayerEvent::Duration(_)));
+        let secs = Duration::from_secs_f64;
+        let expected = [
+            PlayerEvent::Finished { at: secs(59.6), length: Some(secs(60.0)) },
+            PlayerEvent::Advanced,
+            PlayerEvent::Finished { at: secs(8.4), length: None },
+            PlayerEvent::Ended,
+        ];
+        assert_eq!(out, expected);
+        assert!(mpv::OBSERVED.contains(&"file-size"));
     }
 
     #[test]

@@ -295,7 +295,7 @@ fn spawn(url: &str, start: f64, song_id: &str) -> Result<Session, String> {
         "--cache-secs=20",
         "--demuxer-max-bytes=25165824",
         "--network-timeout=10",
-        "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5",
+        "--stream-lavf-o=reconnect=1,reconnect_delay_max=5",
         "--msg-level=all=v",
         // Windows has no /dev/stdout; ffmpeg's `pipe:1` is the process's stdout on both.
         if cfg!(windows) { "--o=pipe:1" } else { "--o=/dev/stdout" },

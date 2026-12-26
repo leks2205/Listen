@@ -205,6 +205,9 @@ pub struct Playback {
     pub position: Duration,
     /// Duration reported by mpv, if any (more precise than the tag).
     pub duration: Option<Duration>,
+    /// Where the current song's stream was over, and the file's real length if known
+    /// ([`PlayerEvent::Finished`]).
+    finished: Option<(Duration, Option<Duration>)>,
     pub volume: u8,
     pub muted: bool,
     /// mpv has run out of entries (`idle-active`) since the last start: songs can still
@@ -1229,6 +1232,7 @@ impl Listen {
                 playing: false,
                 position: Duration::ZERO,
                 duration: None,
+                finished: None,
                 volume,
                 muted: false,
                 idle: false,
@@ -2838,6 +2842,7 @@ impl Listen {
         self.playback.idle = false;
         self.playback.position = Duration::ZERO;
         self.playback.duration = None;
+        self.playback.finished = None;
         self.playback.reset_scrobble();
         self.seek_preview = None;
         self.fader.pos_at = None;
@@ -3134,6 +3139,11 @@ impl Listen {
             | PlayerEvent::Advanced
             | PlayerEvent::Ended
                 if self.is_loading() => {}
+            PlayerEvent::Advanced | PlayerEvent::Ended if self.broke_off() => {
+                // Not the last report: that may be the next song's.
+                self.playback.position = self.playback.finished.take().unwrap_or_default().0;
+                return self.playback_failed("the stream ended early".into());
+            }
             PlayerEvent::Position(_) if self.opening => {}
             PlayerEvent::Position(pos) => {
                 self.playback.position = pos;
@@ -3175,6 +3185,7 @@ impl Listen {
                 }
             }
             PlayerEvent::Duration(d) => self.playback.duration = Some(d),
+            PlayerEvent::Finished { at, length } => self.playback.finished = Some((at, length)),
             PlayerEvent::Paused(paused) => {
                 // A fresh mpv reports "not paused" while idle, and with nothing loaded (`restored`)
                 // nothing plays until the user presses play.
@@ -3203,6 +3214,7 @@ impl Listen {
                 );
                 self.bump_token();
                 self.playback.idle = false;
+                self.playback.finished = None;
                 self.playback.position = Duration::ZERO;
                 // Keep the old duration: mpv only reports a change, so a next song of
                 // the same length would leave it unset and MPRIS stuck on Paused.

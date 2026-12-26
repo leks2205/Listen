@@ -110,6 +110,7 @@ pub struct Mpv {
 pub const OBSERVED: &[&str] = &[
     "time-pos",
     "duration",
+    "file-size",
     "pause",
     "playlist-pos",
     "idle-active",
@@ -150,7 +151,9 @@ impl Mpv {
             // Listen resolves streams itself; mpv's yt-dlp hook would only retry failed URLs slowly.
             "--ytdl=no".into(),
             "--network-timeout=10".into(),
-            "--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5".into(),
+            // Not `reconnect_streamed`: it takes the end of every answer without a length for a broken connection
+            // and asks again from the first byte, hundreds of times a second when little or nothing comes.
+            "--stream-lavf-o=reconnect=1,reconnect_delay_max=5".into(),
             STREAM_BUFFER_ARG.into(),
             format!("--input-ipc-server={}", socket.display()),
         ];

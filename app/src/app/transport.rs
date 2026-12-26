@@ -57,6 +57,9 @@ pub(super) async fn end_old_song_if_slow<T>(
     lookup.await
 }
 
+/// How much of a song may be missing at its end: lengths are rounded, and conversion changes them a little.
+const END_TOLERANCE: Duration = Duration::from_secs(5);
+
 /// What a server says when it is asked for a sign of life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -162,6 +165,21 @@ impl Listen {
         self.playback.idle = false;
         self.queue.advance();
         Some(self.start_current())
+    }
+
+    /// The current song's stream is over clearly before the song is: the connection broke. When it ends a
+    /// second time at the same place, that is where the song ends, whatever its tags say, unless next to
+    /// nothing of it came.
+    pub(super) fn broke_off(&self) -> bool {
+        let Some(item) = self.queue.current().filter(|i| i.bridge.is_none()) else { return false };
+        let Some((at, real)) = self.playback.finished else { return false };
+        let length = real.map_or(item.song.duration, |l| l.min(item.song.duration));
+        if at + END_TOLERANCE >= length || self.dlna_casting() || self.dj_airing() {
+            return false;
+        }
+        let again =
+            self.retried.is_some_and(|(uid, _, from)| uid == item.uid && at <= from + Duration::from_secs(2));
+        !again || at < Duration::from_secs(10)
     }
 
     /// `song`, the current one, failed on every retry. If its server works, the song is what is broken: it
@@ -1322,6 +1340,90 @@ mod tests {
         ] {
             assert_eq!(answer(kind, &ping), Answer::Works, "{kind:?} {ping:?}");
         }
+    }
+
+    /// The current song starts, plays up to `secs`, and its stream is over; mpv goes on if it can.
+    fn heard_until(s: &mut Listen, secs: u64) {
+        resolved(s);
+        stream_event(s, PlayerEvent::Restarted);
+        stream_event(s, PlayerEvent::Position(Duration::from_secs(secs)));
+        stream_event(s, PlayerEvent::Finished { at: Duration::from_secs(secs), length: None });
+        let more = s.queue.peek_next().is_some();
+        stream_event(s, if more { PlayerEvent::Advanced } else { PlayerEvent::Ended });
+    }
+
+    /// [`live`] with a queue of `count` songs of five minutes, the first one started.
+    fn live_on_long_songs(count: usize) -> Listen {
+        let mut s = live();
+        let mut songs = demo::album_songs(0);
+        songs.truncate(count);
+        songs.iter_mut().for_each(|song| song.duration = Duration::from_secs(300));
+        s.queue.set(songs, 0);
+        let _ = s.start_current();
+        s
+    }
+
+    #[test]
+    fn a_song_whose_stream_breaks_off_goes_on_where_it_was() {
+        for count in [3, 1] {
+            let mut s = live_on_long_songs(count);
+            let commands = record(&mut s);
+            let first = title(&s);
+            heard_until(&mut s, 100);
+            assert_eq!((title(&s), s.playback.playing), (first.clone(), true), "{count} songs");
+            assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(100))));
+            assert!(commands().iter().all(|c| c != "loadfile"));
+            // And again further on.
+            heard_until(&mut s, 200);
+            assert_eq!((title(&s), s.resume_at), (first, Some((s.play_token, Duration::from_secs(200)))));
+            assert!(messages(&s).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_song_shorter_than_its_tags_say_is_over_when_it_ends_twice_at_the_same_place() {
+        let mut s = live_on_long_songs(2);
+        s.queue.repeat = Repeat::All;
+        let titles: Vec<_> = s.queue.iter().map(|i| i.song.title.clone()).collect();
+        heard_until(&mut s, 100);
+        assert_eq!(title(&s), titles[0], "tried again there once");
+        heard_until(&mut s, 100);
+        assert_eq!((title(&s), s.playback.position), (titles[1].clone(), Duration::ZERO));
+        assert!(s.playback.playing && messages(&s).is_empty());
+    }
+
+    #[test]
+    fn a_whole_file_ends_where_it_ends_whatever_its_tags_say() {
+        let mut s = live_on_long_songs(2);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        let (at, length) = (Duration::from_secs(100), Some(Duration::from_millis(100_400)));
+        stream_event(&mut s, PlayerEvent::Finished { at, length });
+        // The next song's first report can come before the move to it.
+        stream_event(&mut s, PlayerEvent::Position(Duration::ZERO));
+        stream_event(&mut s, PlayerEvent::Advanced);
+        assert_eq!(title(&s), next);
+        // The connection breaks: the file is longer than what came.
+        let (at, length) = (Duration::from_secs(50), Some(Duration::from_secs(310)));
+        stream_event(&mut s, PlayerEvent::Finished { at, length });
+        stream_event(&mut s, PlayerEvent::Ended);
+        assert_eq!((title(&s), s.playback.playing), (next, true));
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(50))));
+    }
+
+    #[test]
+    fn songs_that_break_off_at_once_do_not_use_up_the_queue() {
+        let mut s = live_on_long_songs(3);
+        let titles: Vec<_> = s.queue.iter().map(|i| i.song.title.clone()).collect();
+        for title_now in &titles {
+            assert_eq!(&title(&s), title_now);
+            for _ in 0..4 {
+                heard_until(&mut s, 0);
+            }
+        }
+        assert_eq!((title(&s), s.playback.playing), (titles[2].clone(), false), "stops on the third");
+        assert_eq!(messages(&s).len(), 1);
     }
 
     #[test]

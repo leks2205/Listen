@@ -27,9 +27,6 @@ const HEARD: Duration = Duration::from_secs(10);
 const REOPENS: u8 = 3;
 /// The pause before each of them.
 const REOPEN_PAUSE: Duration = Duration::from_secs(3);
-/// Without mpv's `reconnect_streamed` (right for songs): it takes the end of every answer for a broken
-/// connection and asks an address that sends no audio again hundreds of times a second.
-const STREAM_OPTIONS: (&str, &str) = ("stream-lavf-o", "reconnect=1,reconnect_delay_max=5");
 /// How often the jukebox is asked where it is.
 const JUKEBOX_POLL: Duration = Duration::from_secs(2);
 
@@ -581,8 +578,7 @@ impl Listen {
         // Ended or not before: the queue rests while the station is on.
         self.playback.idle = false;
         self.playback.playing = self.decks.has_active() || self.mock_playback();
-        let mut track = Track::url(station.stream_url.clone());
-        track.options.push((STREAM_OPTIONS.0.into(), STREAM_OPTIONS.1.into()));
+        let track = Track::url(station.stream_url.clone());
         self.radio.reopens = None;
         self.radio.opened = Some(Instant::now());
         self.radio.active = Some(ActiveStation { station, title: None });
@@ -626,7 +622,7 @@ impl Listen {
                 self.playback.position = *pos;
                 Some(Task::none())
             }
-            E::Duration(_) | E::Advanced | E::Restarted => Some(Task::none()),
+            E::Duration(_) | E::Finished { .. } | E::Advanced | E::Restarted => Some(Task::none()),
             E::Error(e) if self.radio.reopens.is_some() => {
                 tracing::info!("the station did not open again: {e}");
                 Some(self.radio_dropped())
