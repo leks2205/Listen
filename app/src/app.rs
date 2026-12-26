@@ -105,6 +105,8 @@ const PING_TIMEOUT: Duration = Duration::from_secs(20);
 const STARTUP_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(5)];
 const ALBUM_PAGE: usize = 200;
 const SONG_PAGE: usize = 200;
+/// The most a Subsonic server gives at once.
+const ARTIST_PAGE: usize = 500;
 
 /// Pages, matching Feishin's routes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2294,7 +2296,7 @@ impl Listen {
             return Task::none();
         }
         self.library.artists_loading = true;
-        let q = ListQuery { start: self.library.artists.len(), limit: 500, ..Default::default() };
+        let q = ListQuery { start: self.library.artists.len(), limit: ARTIST_PAGE, ..Default::default() };
         Task::perform(
             async move { source.artists(&q).await.map_err(err) },
             self.scoped(Message::ArtistsLoaded),
@@ -4554,15 +4556,21 @@ impl Listen {
             Message::PlayerDone(Err(e)) => tracing::warn!("player/server command failed: {e}"),
             Message::ArtistsLoaded(result) => {
                 self.library.artists_loading = false;
-                self.library.artists_done = true;
                 match result {
                     Ok(page) => {
-                        let refs: Vec<ImageRef> =
-                            page.items.iter().take(60).filter_map(|a| a.image.clone()).collect();
+                        self.library.artists_done = !page.has_more();
                         self.library.artists.extend(page.items);
-                        return self.request_images(refs.iter().map(Some));
+                        let id = if self.route == Route::Artists {
+                            list::ListId::Artists
+                        } else {
+                            list::ListId::AlbumArtists
+                        };
+                        return self.artists_visible(&id);
                     }
-                    Err(e) => self.toast_error(format!("Loading artists failed: {e}")),
+                    Err(e) => {
+                        self.library.artists_done = true;
+                        self.toast_error(format!("Loading artists failed: {e}"));
+                    }
                 }
             }
             Message::Artist(msg) => return self.on_artist(msg),

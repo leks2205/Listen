@@ -1057,7 +1057,7 @@ impl Listen {
         )
     }
 
-    /// Covers for the visible cards / rows of the artist list pages.
+    /// Covers for the visible cards / rows of the artist list pages, and more artists near the end.
     pub(super) fn artists_visible(&mut self, id: &list::ListId) -> Task<Message> {
         let total = self.library.artists.len();
         let (first, last) = self.list_range(id, total);
@@ -1065,7 +1065,8 @@ impl Listen {
             .iter()
             .filter_map(|a| a.image.clone())
             .collect();
-        self.request_images(refs.iter().map(Some))
+        let images = self.request_images(refs.iter().map(Some));
+        if last + 24 >= total { Task::batch([images, self.load_artists()]) } else { images }
     }
 
     /// Covers for the visible rows of an artist sub-page.
