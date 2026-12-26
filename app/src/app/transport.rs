@@ -28,17 +28,34 @@ pub(super) struct ServerWait {
     refused: bool,
     /// The server's stored password once it was looked up (`Some(None)`: there is none).
     secret: Option<Option<String>>,
-    /// When it began: the clock runs on while the computer sleeps, but can be set.
-    began: Instant,
-    clock: SystemTime,
+    since: Since,
 }
 
-/// A song waits this long for its server; after that nothing starts by itself any more.
+/// A song waits this long for its server, and an empty queue for the songs of a DJ; after that nothing starts by
+/// itself any more.
 const SERVER_WAIT: Duration = Duration::from_secs(2 * 60 * 60);
+
+/// When a wait began.
+pub(super) struct Since {
+    began: Instant,
+    /// It runs on while the computer sleeps, but can be set.
+    pub(super) clock: SystemTime,
+}
+
+impl Since {
+    pub(super) fn now() -> Self {
+        Self { began: Instant::now(), clock: SystemTime::now() }
+    }
+
+    /// Longer ago than [`SERVER_WAIT`].
+    fn too_long(&self) -> bool {
+        self.began.elapsed().max(self.clock.elapsed().unwrap_or_default()) >= SERVER_WAIT
+    }
+}
 
 impl ServerWait {
     fn new(uid: u64, refused: bool) -> Self {
-        Self { uid, asking: false, refused, secret: None, began: Instant::now(), clock: SystemTime::now() }
+        Self { uid, asking: false, refused, secret: None, since: Since::now() }
     }
 }
 
@@ -366,22 +383,32 @@ impl Listen {
     /// Ends the wait for a server after [`SERVER_WAIT`]: music that starts by itself in the middle of the night
     /// is worse than none. The song stays where it was, for Play.
     fn waited_enough(&mut self) -> bool {
-        let Some(wait) = self
-            .waiting
-            .take_if(|w| w.began.elapsed().max(w.clock.elapsed().unwrap_or_default()) >= SERVER_WAIT)
-        else {
-            return false;
-        };
-        tracing::info!("the server was away for too long; nothing starts by itself any more");
+        let Some(wait) = self.waiting.take_if(|w| w.since.too_long()) else { return false };
         // A refused sign-in was told already.
-        if let Some(item) = self.queue.current().filter(|_| !wait.refused) {
+        self.gave_up_waiting(!wait.refused);
+        true
+    }
+
+    /// [`Self::waited_enough`] for a queue that ended, whose next songs a DJ asks a server for in vain.
+    pub(super) fn waited_enough_for_dj(&mut self) -> bool {
+        if !self.playback.idle || self.autodj_fails == 0 || !self.autodj_failing.too_long() {
+            return false;
+        }
+        self.stay_quiet();
+        self.autodj_again = None;
+        self.gave_up_waiting(true);
+        true
+    }
+
+    fn gave_up_waiting(&mut self, tell: bool) {
+        tracing::info!("the server was away for too long; nothing starts by itself any more");
+        if let Some(item) = self.queue.current().filter(|_| tell) {
             let name = self.server_name(&item.song.server_id);
             self.toast_error(crate::i18n::trf(
                 "Could not reach {} for two hours. Press Play to try again.",
                 &[&name],
             ));
         }
-        true
     }
 
     /// The current song waits for its server, which is neither connected nor being connected.
@@ -1281,7 +1308,7 @@ mod tests {
                 of_server(&mut s, "other", &[4]);
                 let (song, length) = (title(&s), s.queue.len());
                 // The computer may have slept: only its clock tells.
-                s.waiting.as_mut().unwrap().clock = hours(waited);
+                s.waiting.as_mut().unwrap().since.clock = hours(waited);
                 let went_on = act(&mut s).is_some() || s.playback.playing;
                 if waited < 2.0 {
                     assert!(went_on && !messages(&s).iter().any(|m| m.contains("two hours")), "{what}");

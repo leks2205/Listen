@@ -756,6 +756,7 @@ impl Listen {
     /// arrived since.
     fn dj_resume(&mut self) -> Option<Task<Message>> {
         if self.playback.playing
+            || self.waited_enough_for_dj()
             || self.queue.peek_next().is_none()
             || !(self.dj.stalled || self.playback.idle)
         {

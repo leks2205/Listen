@@ -731,6 +731,8 @@ pub struct Listen {
     autodj_again: Option<std::time::Instant>,
     /// How many fills failed in a row.
     autodj_fails: u32,
+    /// When the first of those failed.
+    autodj_failing: transport::Since,
     /// The running Auto-DJ fetch was started as the AI DJ's fallback.
     autodj_for_ai: bool,
     /// Stale guard of `AutoDjFilled`: bumped by every fetch and by the timeout, so an answer that comes
@@ -1382,6 +1384,7 @@ impl Listen {
             autodj_since: None,
             autodj_again: None,
             autodj_fails: 0,
+            autodj_failing: transport::Since::now(),
             autodj_for_ai: false,
             autodj_gen: 0,
             modifiers: iced::keyboard::Modifiers::default(),
@@ -2740,6 +2743,7 @@ impl Listen {
         }
         self.autodj_busy = false;
         self.autodj_since = None;
+        self.waited_enough_for_dj(); // the computer slept while they were asked for
         if result.is_ok() {
             self.autodj_fails = 0;
         }
@@ -2854,6 +2858,9 @@ impl Listen {
             Err(e) => {
                 // Often a server that is away for a moment. It gets a break before it is asked again.
                 self.autodj_fails += 1;
+                if self.autodj_fails == 1 {
+                    self.autodj_failing = transport::Since::now();
+                }
                 let wait = 20 * self.autodj_fails.min(3);
                 self.autodj_again = Some(std::time::Instant::now() + Duration::from_secs(wait.into()));
                 tracing::warn!("Auto-DJ: {e}; asking again in {wait} s");
@@ -5278,6 +5285,7 @@ impl Listen {
             Message::DjPlanned(generation, result) => return self.dj_planned(generation, result),
             Message::DjCheck => {
                 self.autodj_timeout();
+                self.waited_enough_for_dj();
                 let keep = self.keep_going();
                 let mut dj = self.dj_watch();
                 // The songs that did not come. While paused the queue does not run out.
@@ -6005,6 +6013,50 @@ mod autodj_generation_tests {
         s.autodj_again = Some(std::time::Instant::now());
         let _ = s.update(Message::DjCheck);
         assert!(!s.autodj_busy);
+    }
+
+    #[test]
+    fn after_two_hours_without_the_djs_songs_only_play_starts_the_music() {
+        let hours = |h: f32| std::time::SystemTime::now() - Duration::from_secs_f32(h * 3600.0);
+        let gave_up = |s: &Listen| test_server::notices(s).iter().filter(|n| n.contains("two hours")).count();
+        for (ai_dj, answer) in [(false, false), (false, true), (true, true)] {
+            for waited in [1.9, 2.1] {
+                let mut s = without_a_fill(true);
+                s.config.settings.ai_dj.enabled = ai_dj;
+                let _ = s.update(Message::Deck(0, crate::playback::PlayerMsg::Event(PlayerEvent::Ended)));
+                let fill = |s: &mut Listen, songs: Result<&str, &str>| {
+                    s.autodj_gen += 1;
+                    (s.autodj_busy, s.autodj_for_ai) = (true, ai_dj);
+                    let songs = songs.map(|id| vec![test_server::song(id)]).map_err(String::from);
+                    let fill = songs.map(|songs| AutoDjFill {
+                        songs,
+                        similar: Default::default(),
+                        seed: "last".into(),
+                    });
+                    let _ = s.update(Message::AutoDjFilled(s.autodj_gen, fill));
+                };
+                fill(&mut s, Err("503"));
+                // The computer may have slept: only its clock tells. A request may have been on its way.
+                s.autodj_failing.clock = hours(waited);
+                if !answer {
+                    s.autodj_again = Some(std::time::Instant::now());
+                    let _ = s.update(Message::DjCheck);
+                    assert_eq!(s.autodj_busy, waited < 2.0, "asked on");
+                }
+                fill(&mut s, Ok("more"));
+                let what = format!("AI DJ {ai_dj}, answer {answer}, {waited} h");
+                assert_eq!(gave_up(&s), usize::from(waited > 2.0), "{what}");
+                let current = |s: &Listen| s.queue.current().map(|i| i.song.id.clone());
+                assert_eq!(
+                    current(&s).as_deref(),
+                    Some(if waited < 2.0 { "more" } else { "last" }),
+                    "{what}"
+                );
+                assert_eq!(s.playback.playing || s.is_loading(), waited < 2.0, "{what}");
+                let _ = s.update(Message::Hotkeys(hotkeys::HotkeysMsg::Play));
+                assert!(s.playback.playing || s.is_loading(), "{what}: Play goes on");
+            }
+        }
     }
 
     #[test]
