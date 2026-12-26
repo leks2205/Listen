@@ -152,6 +152,7 @@ impl Listen {
     pub(super) fn offline_refresh(&mut self) {
         if let Some(store) = self.offline_store() {
             (self.offline.songs, self.offline.sizes) = sorted_entries(store);
+            self.likes.refresh(&mut self.offline.songs);
         }
     }
 

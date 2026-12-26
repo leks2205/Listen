@@ -13,6 +13,10 @@ pub(crate) struct Server {
     pub refuses: AtomicBool,
     /// The changes asked for, in the order they arrived.
     pub told: Mutex<Vec<String>>,
+    /// The changes made, in the order they were done.
+    pub done: Mutex<Vec<String>>,
+    /// How long the next changes take, in milliseconds (then 5).
+    pub takes: Mutex<Vec<u64>>,
 }
 
 pub(crate) const ID: &str = "nd";
@@ -23,6 +27,7 @@ pub(crate) fn song(id: &str) -> Song {
     song.id = id.into();
     song.title = id.into();
     song.server_id = ServerId(ID.into());
+    (song.favorite, song.rating) = (false, None);
     song
 }
 
@@ -51,11 +56,13 @@ impl Server {
 
     /// A change arrives. Others can come in between, as over a network.
     async fn told(&self, what: String) -> listen_source::Result<()> {
-        self.told.lock().unwrap().push(what);
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        self.told.lock().unwrap().push(what.clone());
+        let takes = self.takes.lock().unwrap().pop().unwrap_or(5);
+        tokio::time::sleep(Duration::from_millis(takes)).await;
         if self.refuses.load(Ordering::SeqCst) {
             return Err(SourceError::Network("down".into()));
         }
+        self.done.lock().unwrap().push(what);
         Ok(())
     }
 }
@@ -67,6 +74,8 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
         playlists: Mutex::new(vec![(playlist("p"), songs.iter().map(|id| song(id)).collect())]),
         refuses: false.into(),
         told: Mutex::default(),
+        done: Mutex::default(),
+        takes: Mutex::default(),
     });
     let id = ServerId(ID.into());
     s.sources.insert(id.clone(), server.clone());

@@ -571,26 +571,7 @@ impl Listen {
             return Task::none();
         }
         let favorite = !album.favorite;
-        self.set_album_state(&album.id, |a| a.favorite = favorite);
-        let Some(source) = self.sources.get(&album.server_id).cloned() else { return Task::none() };
-        let id = album.id;
-        let ytm = album.source == SourceKind::YouTubeMusic;
-        Task::perform(
-            async move {
-                source
-                    .set_favorite_items(ItemKind::Album, &[id], favorite)
-                    .await
-                    .map(|_| match (favorite, ytm) {
-                        (true, true) => "Saved to your library.",
-                        (false, true) => "Removed from your library.",
-                        (true, false) => "Added to favorites.",
-                        (false, false) => "Removed from favorites.",
-                    })
-                    .map(str::to_string)
-                    .map_err(|e| format!("Could not change the favorite: {e}"))
-            },
-            |r| Message::Menu(MenuMsg::Done(r)),
-        )
+        self.set_item_favorite(ItemKind::Album, &album.server_id, &album.id, favorite)
     }
 
     fn page_rate(&mut self, stars: u8) -> Task<Message> {
@@ -602,36 +583,7 @@ impl Listen {
         }
         // The same stars again clear the rating.
         let stars = if album.rating == Some(stars) { 0 } else { stars.min(5) };
-        self.set_album_state(&album.id, |a| a.rating = (stars > 0).then_some(stars));
-        let Some(source) = self.sources.get(&album.server_id).cloned() else { return Task::none() };
-        let id = album.id;
-        Task::perform(
-            async move {
-                source
-                    .set_item_rating(ItemKind::Album, &id, stars)
-                    .await
-                    .map(|_| {
-                        if stars == 0 { "Rating cleared.".to_string() } else { format!("Rated {stars} / 5.") }
-                    })
-                    .map_err(|e| format!("Could not rate the album: {e}"))
-            },
-            |r| Message::Menu(MenuMsg::Done(r)),
-        )
-    }
-
-    /// Changes an album everywhere it is held (the page, the albums list, the carousels).
-    fn set_album_state(&mut self, id: &str, change: impl Fn(&mut Album)) {
-        if let Some(a) = self.library.album.as_mut().filter(|a| a.id == id) {
-            change(a);
-        }
-        for a in self.library.albums.iter_mut().filter(|a| a.id == id) {
-            change(a);
-        }
-        for a in self.album_page.carousels.iter_mut().flatten().flat_map(|c| c.albums.iter_mut()) {
-            if a.id == id {
-                change(a);
-            }
-        }
+        self.set_item_rating(ItemKind::Album, &album.server_id, &album.id, stars)
     }
 }
 

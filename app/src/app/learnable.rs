@@ -45,7 +45,7 @@ pub struct LearnState {
     pub vocab_at: Option<Instant>,
     vocab_loading: bool,
     /// The liked songs (loaded when the page opens).
-    liked: Vec<Song>,
+    pub(super) liked: Vec<Song>,
     /// The mix: songs and their coverage, easiest first.
     pub songs: Vec<Song>,
     pub cov: Vec<Coverage>,

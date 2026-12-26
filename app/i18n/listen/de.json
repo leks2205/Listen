@@ -455,7 +455,6 @@
 "Could not rate the album: {}": "Konnte das Album nicht bewerten: {}",
 "Could not rate the artist: {}": "Konnte den Interpreten nicht bewerten: {}",
 "Could not rate the song: {}": "Konnte den Titel nicht bewerten: {}",
-"Could not rate: {}": "Konnte nicht bewerten: {}",
 "Could not reach {}": "{} nicht erreichbar",
 "Could not read the font file: {}": "Konnte die Schriftdatei nicht lesen: {}",
 "Could not read the image: {}": "Konnte das Bild nicht lesen: {}",

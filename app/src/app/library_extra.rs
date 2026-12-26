@@ -1,10 +1,10 @@
 //! Genres, the folder browser, the favourites page and favouriting / rating of albums and artists:
 //! state ([`Extra`]), messages ([`ExtraMsg`]) and loading for `ui/browse.rs` and `ui/favorites.rs`.
 //!
-//! * `Listen::set_item_favorite` / `set_item_rating`: change an album or artist on its server and in
-//!   every loaded copy; a failure reverts and shows a toast. `ExtraMsg::Favorite` / `Rate` wrap them.
+//! * `ExtraMsg::Favorite` / `Rate`: hearts and stars of albums and artists (`app/likes.rs`).
 //! * `ui::item_controls::{heart, stars}`: the controls, honouring the Show favourites / ratings settings.
 
+use super::likes::{Item, Mark};
 use super::list::{FavoritesTab, ListData, ListId};
 use super::menu::{MenuAction, MenuMsg};
 use super::*;
@@ -20,12 +20,12 @@ const FOLDER_SONG_CAP: usize = 3000;
 const FOLDER_VISIT_CAP: usize = 400;
 /// Songs a "play genre" fetches.
 const GENRE_PLAY_CAP: usize = 1000;
-/// Un-favourited albums / artists kept for a revert (the most recent ones).
+/// Un-favourited items of a kind kept for a revert (the most recent ones).
 const REMOVED_KEEP: usize = 20;
 
 /// Remembers an item that left a favourites list, keeping the newest `REMOVED_KEEP`: the one
 /// just removed is the one a refused change may need to put back.
-fn remember_removed<T>(removed: &mut Vec<T>, item: T) {
+pub(super) fn remember_removed<T>(removed: &mut Vec<T>, item: T) {
     removed.push(item);
     if removed.len() > REMOVED_KEEP {
         removed.drain(..removed.len() - REMOVED_KEEP);
@@ -126,9 +126,11 @@ pub struct Extra {
     pub fav_albums_load: Load,
     pub fav_artists: Vec<Artist>,
     pub fav_artists_load: Load,
-    /// Items that left the favourites lists when un-favourited, kept in case the server refuses.
-    removed_albums: Vec<Album>,
-    removed_artists: Vec<Artist>,
+    /// Items that left the favourites lists when un-favourited, with the row they had: kept in case the
+    /// server refuses.
+    pub(super) removed_songs: Vec<(usize, Song)>,
+    pub(super) removed_albums: Vec<(usize, Album)>,
+    pub(super) removed_artists: Vec<(usize, Artist)>,
     pub folder: Option<Folder>,
     pub folder_loading: bool,
     pub tree: FolderTree,
@@ -147,6 +149,7 @@ impl Default for Extra {
             fav_albums_load: Load::Idle,
             fav_artists: Vec::new(),
             fav_artists_load: Load::Idle,
+            removed_songs: Vec::new(),
             removed_albums: Vec::new(),
             removed_artists: Vec::new(),
             folder: None,
@@ -238,6 +241,8 @@ pub enum ExtraMsg {
     // items
     Favorite(ItemKind, ServerId, String, bool),
     Rate(ItemKind, ServerId, String, u8),
+    /// The server took a change.
+    Marked(Item, Mark),
     /// A change was refused: put the old value back.
     Revert {
         kind: ItemKind,
@@ -680,15 +685,13 @@ impl Listen {
             ExtraMsg::Rate(kind, server, id, stars) => {
                 return self.set_item_rating(kind, &server, &id, stars);
             }
+            ExtraMsg::Marked(item, mark) => return self.mark_done(item, mark),
             ExtraMsg::Revert { kind, server, id, favorite, rating, error } => {
-                if let Some(f) = favorite {
-                    self.visit_items(kind, &server, &id, &mut |fav, _| *fav = f);
-                    self.sync_favorite_lists(kind, &server, &id, f);
-                }
-                if let Some(r) = rating {
-                    self.visit_items(kind, &server, &id, &mut |_, rt| *rt = (r > 0).then_some(r));
-                }
-                self.toast_error(error);
+                let item = Item { kind, server, id };
+                let marks = [favorite.map(Mark::Heart), rating.map(Mark::Stars)];
+                let tasks: Vec<_> =
+                    marks.into_iter().flatten().map(|m| self.mark_refused(&item, m, &error)).collect();
+                return Task::batch(tasks);
             }
             ExtraMsg::ShowFavorites(v) => {
                 self.config.settings.lists.show_favorites = v;
@@ -765,237 +768,6 @@ impl Listen {
     /// Whether star ratings are shown (settings: Show ratings).
     pub fn show_ratings(&self) -> bool {
         self.config.settings.lists.show_ratings
-    }
-
-    /// Runs `f` on the favourite flag and rating of every loaded copy of the item.
-    fn visit_items(
-        &mut self,
-        kind: ItemKind,
-        server: &ServerId,
-        id: &str,
-        f: &mut dyn FnMut(&mut bool, &mut Option<u8>),
-    ) {
-        match kind {
-            ItemKind::Album => {
-                let mut each = |a: &mut Album| {
-                    if &a.server_id == server && a.id == id {
-                        f(&mut a.favorite, &mut a.rating);
-                    }
-                };
-                let lib = &mut self.library;
-                lib.albums.iter_mut().for_each(&mut each);
-                self.lists.albums.values_mut().for_each(&mut each);
-                lib.album.iter_mut().for_each(&mut each);
-                if let Some(d) = &mut lib.artist {
-                    d.albums.iter_mut().for_each(&mut each);
-                }
-                for shelf in &mut lib.home {
-                    shelf.albums.iter_mut().for_each(&mut each);
-                }
-                self.search.results.albums.iter_mut().for_each(&mut each);
-                self.extra.fav_albums.iter_mut().for_each(&mut each);
-                if let Some(g) = &mut self.extra.genre {
-                    g.albums.iter_mut().for_each(&mut each);
-                }
-            }
-            ItemKind::Artist => {
-                let mut each = |a: &mut Artist| {
-                    if &a.server_id == server && a.id == id {
-                        f(&mut a.favorite, &mut a.rating);
-                    }
-                };
-                let lib = &mut self.library;
-                lib.artists.iter_mut().for_each(&mut each);
-                if let Some(d) = &mut lib.artist {
-                    each(&mut d.artist);
-                }
-                self.search.results.artists.iter_mut().for_each(&mut each);
-                self.extra.fav_artists.iter_mut().for_each(&mut each);
-            }
-            ItemKind::Song => {}
-        }
-    }
-
-    /// Updates the favourites lists in place: an un-favourited item leaves, a favourited one goes on top.
-    fn sync_favorite_lists(&mut self, kind: ItemKind, server: &ServerId, id: &str, favorite: bool) {
-        match kind {
-            ItemKind::Album => {
-                let same = |a: &Album| &a.server_id == server && a.id == id;
-                if favorite {
-                    if self.extra.fav_albums.iter().any(same) {
-                        return;
-                    }
-                    let known = self
-                        .extra
-                        .removed_albums
-                        .iter()
-                        .position(same)
-                        .map(|i| self.extra.removed_albums.remove(i));
-                    let known = known.or_else(|| self.known_album(server, id));
-                    if let Some(a) = known {
-                        self.extra.fav_albums.insert(0, Album { favorite: true, ..a });
-                    }
-                } else if let Some(i) = self.extra.fav_albums.iter().position(same) {
-                    let gone = self.extra.fav_albums.remove(i);
-                    remember_removed(&mut self.extra.removed_albums, gone);
-                    self.lists.reset(&ListId::Favorites(FavoritesTab::Albums));
-                }
-            }
-            ItemKind::Artist => {
-                let same = |a: &Artist| &a.server_id == server && a.id == id;
-                if favorite {
-                    if self.extra.fav_artists.iter().any(same) {
-                        return;
-                    }
-                    let known = self
-                        .extra
-                        .removed_artists
-                        .iter()
-                        .position(same)
-                        .map(|i| self.extra.removed_artists.remove(i));
-                    let known = known.or_else(|| self.known_artist(server, id));
-                    if let Some(a) = known {
-                        self.extra.fav_artists.insert(0, Artist { favorite: true, ..a });
-                    }
-                } else if let Some(i) = self.extra.fav_artists.iter().position(same) {
-                    let gone = self.extra.fav_artists.remove(i);
-                    remember_removed(&mut self.extra.removed_artists, gone);
-                    self.lists.reset(&ListId::Favorites(FavoritesTab::Artists));
-                }
-            }
-            ItemKind::Song => {}
-        }
-    }
-
-    /// A loaded copy of an album.
-    fn known_album(&self, server: &ServerId, id: &str) -> Option<Album> {
-        let lib = &self.library;
-        let same = |a: &&Album| &a.server_id == server && a.id == id;
-        lib.albums
-            .iter()
-            .find(same)
-            .or_else(|| lib.album.iter().find(same))
-            .or_else(|| lib.artist.as_ref().and_then(|d| d.albums.iter().find(same)))
-            .or_else(|| lib.home.iter().find_map(|s| s.albums.iter().find(same)))
-            .or_else(|| self.search.results.albums.iter().find(same))
-            .or_else(|| self.extra.genre.as_ref().and_then(|g| g.albums.iter().find(same)))
-            .cloned()
-    }
-
-    /// A loaded copy of an artist.
-    fn known_artist(&self, server: &ServerId, id: &str) -> Option<Artist> {
-        let lib = &self.library;
-        let same = |a: &&Artist| &a.server_id == server && a.id == id;
-        lib.artists
-            .iter()
-            .find(same)
-            .or_else(|| lib.artist.as_ref().map(|d| &d.artist).filter(same))
-            .or_else(|| self.search.results.artists.iter().find(same))
-            .cloned()
-    }
-
-    fn item_state(&mut self, kind: ItemKind, server: &ServerId, id: &str) -> Option<(bool, u8)> {
-        let mut found = None;
-        self.visit_items(kind, server, id, &mut |fav, rating| {
-            found.get_or_insert((*fav, rating.unwrap_or(0)));
-        });
-        found
-    }
-
-    /// Favourites or un-favourites an album or artist on its server.
-    pub fn set_item_favorite(
-        &mut self,
-        kind: ItemKind,
-        server: &ServerId,
-        id: &str,
-        favorite: bool,
-    ) -> Task<Message> {
-        if kind == ItemKind::Song || !self.can_favorite_items(server) {
-            return Task::none();
-        }
-        let Some(source) = self.sources.get(server).cloned() else { return Task::none() };
-        let previous = self.item_state(kind, server, id).map(|s| s.0).unwrap_or(!favorite);
-        self.visit_items(kind, server, id, &mut |fav, _| *fav = favorite);
-        self.sync_favorite_lists(kind, server, id, favorite);
-        let notice = match (source.kind(), kind, favorite) {
-            (SourceKind::YouTubeMusic, ItemKind::Album, true) => "Saved to your library.",
-            (SourceKind::YouTubeMusic, ItemKind::Album, false) => "Removed from your library.",
-            (SourceKind::YouTubeMusic, _, true) => "Subscribed.",
-            (SourceKind::YouTubeMusic, _, false) => "Unsubscribed.",
-            (_, _, true) => "Added to favorites.",
-            (_, _, false) => "Removed from favorites.",
-        };
-        let (server, id) = (server.clone(), id.to_string());
-        Task::perform(
-            {
-                let id = id.clone();
-                async move {
-                    source
-                        .set_favorite_items(kind, &[id], favorite)
-                        .await
-                        .map(|_| notice.to_string())
-                        .map_err(err)
-                }
-            },
-            move |r| match r {
-                Ok(text) => Message::Menu(MenuMsg::Done(Ok(text))),
-                Err(e) => Message::Extra(ExtraMsg::Revert {
-                    kind,
-                    server: server.clone(),
-                    id: id.clone(),
-                    favorite: Some(previous),
-                    rating: None,
-                    error: format!("Could not change the favorite: {e}"),
-                }),
-            },
-        )
-    }
-
-    /// Rates an album or artist (0 clears).
-    pub fn set_item_rating(
-        &mut self,
-        kind: ItemKind,
-        server: &ServerId,
-        id: &str,
-        stars: u8,
-    ) -> Task<Message> {
-        let Some(source) = self.sources.get(server).cloned() else { return Task::none() };
-        if kind == ItemKind::Song || !source.capabilities().contains(Capabilities::RATINGS) {
-            return Task::none();
-        }
-        let stars = stars.min(5);
-        let previous = self.item_state(kind, server, id).map(|s| s.1).unwrap_or(0);
-        self.visit_items(kind, server, id, &mut |_, rating| *rating = (stars > 0).then_some(stars));
-        let (server, id) = (server.clone(), id.to_string());
-        Task::perform(
-            {
-                let id = id.clone();
-                async move {
-                    source
-                        .set_item_rating(kind, &id, stars)
-                        .await
-                        .map(|_| {
-                            if stars == 0 {
-                                "Rating cleared.".to_string()
-                            } else {
-                                format!("Rated {stars} / 5.")
-                            }
-                        })
-                        .map_err(err)
-                }
-            },
-            move |r| match r {
-                Ok(text) => Message::Menu(MenuMsg::Done(Ok(text))),
-                Err(e) => Message::Extra(ExtraMsg::Revert {
-                    kind,
-                    server: server.clone(),
-                    id: id.clone(),
-                    favorite: None,
-                    rating: Some(previous),
-                    error: format!("Could not rate: {e}"),
-                }),
-            },
-        )
     }
 
     // ---- demo data -----------------------------------------------------------------------

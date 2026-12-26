@@ -58,6 +58,7 @@ pub mod learnable;
 mod leave;
 mod levelling;
 pub mod library_extra;
+pub mod likes;
 pub mod list;
 pub mod list_query;
 pub mod lyrics_state;
@@ -589,6 +590,7 @@ pub struct Listen {
     /// Scroll position of the queue list (panel or fullscreen, never both).
     pub queue_scroll: ScrollState,
     pub search: SearchState,
+    pub likes: likes::Likes,
     pub smart: smart_playlist::SmartState,
     pub palette: palette::PaletteState,
     /// Item details, share, tag editor and file saving.
@@ -1278,6 +1280,7 @@ impl Listen {
             artist_page: artist_page::ArtistPage::default(),
             queue_scroll: ScrollState::default(),
             search: SearchState::default(),
+            likes: likes::Likes::default(),
             smart: Default::default(),
             palette: palette::PaletteState::default(),
             item: item::ItemState::default(),

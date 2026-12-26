@@ -422,7 +422,6 @@
 "Could not rate the album: {}": "Не вдалося оцінити альбом: {}",
 "Could not rate the artist: {}": "Не вдалося оцінити виконавця: {}",
 "Could not rate the song: {}": "Не вдалося оцінити пісню: {}",
-"Could not rate: {}": "Не вдалося оцінити: {}",
 "Could not reach {}": "Не вдалося зв'язатися з {}",
 "Could not read the font file: {}": "Не вдалося прочитати файл шрифту: {}",
 "Could not read the image: {}": "Не вдалося прочитати зображення: {}",
