@@ -121,6 +121,43 @@ pub(crate) fn run(s: &mut Listen, task: Task<Message>) {
     });
 }
 
+/// Whether `task` puts the cursor into the first field of the dialog on screen, which has to be there.
+pub(crate) fn focuses_first_field(s: &Listen, task: Task<Message>) -> bool {
+    use iced::advanced::widget::operation::Focusable;
+    struct Field(bool);
+    impl Focusable for Field {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let id = crate::ui::first_field();
+    let mut ui = iced_test::simulator::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1200.0, 800.0),
+        s.view(),
+    );
+    if ui.find(iced_test::selector::id(id.clone())).is_err() {
+        return false;
+    }
+    let mut field = Field(false);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    rt.block_on(async {
+        let mut actions = iced_runtime::task::into_stream(task).expect("something to do");
+        while let Ok(Some(action)) = tokio::time::timeout(Duration::from_millis(200), actions.next()).await {
+            if let iced_runtime::Action::Widget(mut operation) = action {
+                operation.focusable(Some(&id), iced::Rectangle::default(), &mut field);
+            }
+        }
+    });
+    field.0
+}
+
 /// The texts of the notices on screen.
 pub(crate) fn notices(s: &Listen) -> Vec<String> {
     s.overlay.toasts.iter().map(|t| t.message.clone()).collect()

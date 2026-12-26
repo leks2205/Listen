@@ -195,9 +195,11 @@ impl Listen {
                 let editor = Editor::new(None, &self.config.settings.query_builder.tags);
                 self.open_editor(editor);
                 // The playlist picker of "Is in" rules wants the list.
+                let focus = crate::ui::focus_first_field();
                 if self.library.playlists.is_empty() {
-                    return self.load_playlists();
+                    return Task::batch([focus, self.load_playlists()]);
                 }
+                return focus;
             }
             SmartMsg::Edit(id) => {
                 let Some(source) = self.source.clone().filter(|_| self.smart_supported()) else {

@@ -141,7 +141,7 @@ impl Listen {
     }
 
     /// Opens the create dialog (Feishin "Create playlist").
-    fn open_create_form(&mut self, songs: Vec<Song>) {
+    fn open_create_form(&mut self, songs: Vec<Song>) -> Task<Message> {
         let server = songs
             .first()
             .map(|s| s.server_id.clone())
@@ -150,7 +150,7 @@ impl Listen {
         let (caps, source) = self.server_caps(&server);
         if !caps.contains(Capabilities::PLAYLIST_CREATE) {
             self.toast_info("This server cannot create playlists.".into());
-            return;
+            return Task::none();
         }
         self.playlist_page.form = Some(Form {
             kind: FormKind::Create { server, songs },
@@ -164,6 +164,7 @@ impl Listen {
             caps,
         });
         self.open_modal(FORM_MODAL);
+        crate::ui::focus_first_field()
     }
 
     /// Opens the edit dialog for `p`.
@@ -198,7 +199,7 @@ impl Listen {
     pub(super) fn on_playlist_form(&mut self, msg: PlaylistPageMsg) -> Task<Message> {
         use PlaylistPageMsg as P;
         match msg {
-            P::Create(songs) => self.open_create_form(songs),
+            P::Create(songs) => return self.open_create_form(songs),
             P::EditPlaylist(p) => self.open_edit_form(p),
             P::FormName(v) => self.with_form(|f| f.name = v),
             P::FormComment(v) => self.with_form(|f| f.comment = v),
@@ -483,6 +484,22 @@ mod tests {
     fn say(s: &mut Listen, msg: PlaylistPageMsg) {
         let task = s.update(Message::PlaylistPage(msg));
         crate::app::test_server::run(s, task);
+    }
+
+    /// The dialogs that make something new are ready for its name.
+    #[test]
+    fn a_dialog_for_something_new_has_the_cursor_in_the_name() {
+        use crate::app::test_server::{connected, focuses_first_field};
+        for open in [
+            Message::PlaylistPage(PlaylistPageMsg::Create(Vec::new())),
+            Message::Smart(crate::app::smart_playlist::SmartMsg::Create),
+            Message::Radio(crate::app::radio::RadioMsg::OpenCreate),
+        ] {
+            let what = format!("{open:?}");
+            let (mut s, _server) = connected(&["1"]);
+            let task = s.update(open);
+            assert!(focuses_first_field(&s, task), "{what}");
+        }
     }
 
     #[test]

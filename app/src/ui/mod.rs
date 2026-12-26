@@ -209,6 +209,18 @@ pub(crate) fn compose<'a>(s: Cow<'a, str>) -> Cow<'a, str> {
 // iced widgets that draw their own text (checkbox labels, `text_input` placeholders, `pick_list` options)
 // skip both: give them `i18n::tr(..)` text, or wrap pick_list options in [`Tr`].
 
+/// The first field of a dialog ([`first_field`]); one dialog is open at a time.
+const FIRST_FIELD: &str = "dialog-first-field";
+
+pub fn first_field() -> iced::widget::Id {
+    iced::widget::Id::new(FIRST_FIELD)
+}
+
+/// Puts the cursor into the [`first_field`] of the dialog that opens.
+pub fn focus_first_field() -> iced::Task<Message> {
+    iced::widget::operation::focus(first_field())
+}
+
 /// Translated plain text (no font change); for the few widgets that skip [`text_in`].
 /// UI text only: never pass user data (see the note above).
 pub fn t_text<'a>(content: impl text::IntoFragment<'a>) -> Text<'a> {

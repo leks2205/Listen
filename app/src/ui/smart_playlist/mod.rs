@@ -42,13 +42,13 @@ fn text_field<'a>(
     value: &'a str,
     on_input: fn(String) -> SmartMsg,
 ) -> Element<'a, Message> {
-    text_input(crate::i18n::tr(placeholder), value)
+    let input = text_input(crate::i18n::tr(placeholder), value)
         .on_input(move |v| Message::Smart(on_input(v)))
         .size(metrics::font_md())
         .padding(Padding::from([6.0, 10.0]))
         .style(style::input(state.tokens))
-        .width(Length::Fill)
-        .into()
+        .width(Length::Fill);
+    if placeholder == "Playlist name" { input.id(crate::ui::first_field()).into() } else { input.into() }
 }
 
 fn body<'a>(state: &'a Listen, e: &'a Editor) -> Element<'a, Message> {

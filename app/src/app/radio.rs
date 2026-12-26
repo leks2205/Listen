@@ -343,6 +343,7 @@ impl Listen {
             RadioMsg::OpenCreate => {
                 self.radio.form = Some(StationForm::default());
                 self.open_modal(FORM_MODAL);
+                return crate::ui::focus_first_field();
             }
             RadioMsg::OpenEdit(id) => {
                 if let Some(s) = self.radio.stations.iter().find(|s| s.id == id) {

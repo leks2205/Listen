@@ -65,6 +65,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `files::load_json`, `load`, `write_atomic`, `write_atomic_private`, `remove` | `crates/listen-core/src/files.rs` | every read and save of a file of Listen's own: a damaged one is set aside instead of replaced, a save is never left half-written (`_private` for secrets: 0600) |
 | `files::fit_name` | `crates/listen-core/src/files.rs` | the name of a file or folder made from a title: not too long, no Windows device name (each caller replaces the characters it does not want) |
 | `images::fetch_in_turn`, `fetch` | `app/src/images.rs` | every cover over the network: a few at a time from each server, those on the screen first, a busy server left alone for a while |
+| `ui::{first_field(), focus_first_field()}` | `app/src/ui/mod.rs` | a dialog with a name to type: the cursor is in the field when it opens |
 | `ui::aligned::fitted` | `app/src/ui/aligned.rs` | a paragraph of UI text: in Arabic with Latin words its rows can come out wider than their room and are cut |
 | `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
 | `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
