@@ -116,3 +116,75 @@ fn switching_back_keeps_the_library() {
     assert_eq!(state.library.home[0].title, "Quick picks");
     assert_eq!(state.library.albums.len(), demo::albums().len());
 }
+
+fn local(id: &str) -> ServerConfig {
+    ServerConfig {
+        kind: SourceKind::Local,
+        url: "/music".into(),
+        username: String::new(),
+        ..server(id, "Music")
+    }
+}
+
+/// Looking a server up again (a rescan, a reconnect) that fails leaves the connection that works alone.
+#[test]
+fn a_failed_rescan_or_reconnect_keeps_the_connection() {
+    use listen::app::servers::ServersMsg;
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a"), local("b")];
+    for id in ["a", "b"] {
+        let _ = state.update(Message::Connected(ServerId(id.into()), Ok(SourceHandle(source(id)))));
+    }
+    // "a" is browsed, "b" only plays.
+    for id in ["a", "b"].map(|id| ServerId(id.into())) {
+        for ask in
+            [Message::RescanServer(id.clone(), false), Message::Servers(ServersMsg::Reconnect(id.clone()))]
+        {
+            let what = format!("{ask:?}");
+            let _ = state.update(ask);
+            assert!(state.sources.contains_key(&id), "{what}: its songs play while it looks");
+            let _ = state.update(Message::Connected(id.clone(), Err("not a folder".into())));
+            assert!(state.sources.contains_key(&id), "{what}: and after it failed");
+        }
+    }
+}
+
+fn browser(name: &str, page_id: Option<&str>) -> listen_ytmusic::browser::Profile {
+    listen_ytmusic::browser::Profile {
+        browser: name.into(),
+        profile: "Default".into(),
+        engine: listen_ytmusic::browser::Engine::Firefox,
+        cookies: format!("/home/{name}/cookies.sqlite").into(),
+        keyring_apps: vec![],
+        page_id: page_id.map(Into::into),
+        channel: page_id.map(|p| format!("Channel {p}")),
+    }
+}
+
+/// Another YouTube Music channel is taken over when its sign-in works, not before.
+#[test]
+fn a_channel_that_cannot_be_used_changes_nothing() {
+    use listen::app::servers::ServersMsg;
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    let mut yt = server("yt", "YouTube Music (One)");
+    yt.kind = SourceKind::YouTubeMusic;
+    state.config.servers = vec![yt];
+    let id = ServerId("yt".into());
+    let _ = state.update(Message::Connected(id.clone(), Ok(SourceHandle(source("yt")))));
+    let _ = state.update(Message::Servers(ServersMsg::Edit(id.clone())));
+    let profile = browser("Firefox", None);
+    let channel = listen_ytmusic::channels::Channel {
+        name: "Two".into(),
+        handle: "@two".into(),
+        page_id: Some("2".into()),
+        songs: 1,
+        more: false,
+    };
+    let edit = state.servers.edit.as_mut().unwrap();
+    (edit.ytm_profile, edit.ytm_channels) = (Some(profile), vec![channel]);
+    let _ = state.update(Message::Servers(ServersMsg::EditYtmPick(0)));
+    let _ = state.update(Message::Servers(ServersMsg::EditSaved(Err("no answer".into()))));
+    assert_eq!(state.config.servers[0].name, "YouTube Music (One)");
+    assert!(state.sources.contains_key(&id));
+    assert_eq!(state.servers.edit.as_ref().unwrap().error.as_deref(), Some("no answer"));
+}

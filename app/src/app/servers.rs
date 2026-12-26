@@ -10,6 +10,7 @@ use listen_core::config::{Config, SecretStore, ServerConfig, ServerOptions};
 use listen_core::model::{ServerId, SourceKind};
 use listen_jellyfin::discovery::Found;
 use listen_jellyfin::quick_connect::{self, Initiated, Session};
+use listen_ytmusic::browser::Profile;
 use std::time::Duration;
 
 /// Key of the edit-server dialog.
@@ -342,8 +343,11 @@ impl Listen {
                 self.save_config();
                 self.servers.edit = None;
                 self.close_modal_if(EDIT_MODAL);
-                self.toast_success("Server saved.".into());
-                self.sources.remove(&id);
+                let channel = secret.as_deref().and_then(Profile::from_secret).and_then(|p| p.channel);
+                self.toast_success(match channel {
+                    Some(channel) => format!("Now using the channel {channel}."),
+                    None => "Server saved.".into(),
+                });
                 self.library_cache.remove(&id);
                 return self.update(Message::Connected(id, Ok(handle)));
             }
@@ -418,7 +422,7 @@ impl Listen {
                 });
             }
             M::EditYtmPick(i) => {
-                let Some(form) = self.servers.edit.clone() else { return Task::none() };
+                let Some(form) = self.servers.edit.clone().filter(|f| !f.busy) else { return Task::none() };
                 let (Some(mut profile), Some(channel)) =
                     (form.ytm_profile.clone(), form.ytm_channels.get(i).cloned())
                 else {
@@ -430,18 +434,12 @@ impl Listen {
                     return Task::none();
                 };
                 server.name = format!("YouTube Music ({})", channel.name);
-                apply_edit(
-                    &mut self.config,
-                    self.secrets.as_ref().filter(|_| !self.ephemeral),
+                return self.edit_connect(
                     server,
-                    Some(&profile.to_secret()),
+                    profile.to_secret(),
+                    Some(profile.to_secret()),
                     form.options,
                 );
-                self.save_config();
-                self.servers.edit = None;
-                self.close_modal();
-                self.toast_success(format!("Now using the channel {}.", channel.name));
-                return self.reconnect(form.id);
             }
             M::Retry(id) => {
                 self.servers.failure = None;
@@ -471,9 +469,8 @@ impl Listen {
         }
     }
 
-    /// Drops the connection of a server and connects it again.
+    /// Connects a server again. Its old connection plays on until the new one works.
     pub(super) fn reconnect(&mut self, id: ServerId) -> Task<Message> {
-        self.sources.remove(&id);
         if self.config.active_server.as_ref() == Some(&id) || self.source.is_none() {
             self.config.active_server = Some(id.clone());
             self.connecting = true;
@@ -573,11 +570,21 @@ impl Listen {
             self.edit_with(|f| f.error = Some("Enter the password.".into()));
             return Task::none();
         };
+        self.edit_connect(server, secret, new_secret, form.options)
+    }
+
+    /// Connects the edited server; it is saved (with `new_secret`, if there is one) when that works.
+    fn edit_connect(
+        &mut self,
+        server: ServerConfig,
+        secret: String,
+        new_secret: Option<String>,
+        options: ServerOptions,
+    ) -> Task<Message> {
         self.edit_with(|f| {
             f.busy = true;
             f.error = None;
         });
-        let options = form.options;
         Task::perform(
             async move {
                 let handle = Self::connect_source(server.clone(), secret, options, false).await?;

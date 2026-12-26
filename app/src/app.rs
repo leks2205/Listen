@@ -4398,7 +4398,6 @@ impl Listen {
                 return go_on;
             }
             Message::RescanServer(id, full) => {
-                self.sources.remove(&id);
                 if self.config.active_server.as_ref() == Some(&id) {
                     self.connecting = true;
                     return self.connect_server_mode(id, full);
