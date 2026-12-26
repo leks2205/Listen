@@ -383,6 +383,13 @@ impl ListQueries {
         self.genre_gen += 1;
     }
 
+    /// [`Self::library_anew`] for a server that is not shown.
+    pub(super) fn parked_library_anew(&mut self, server: &ServerId) {
+        if let Some(q) = self.parked.get_mut(server) {
+            q.library_anew();
+        }
+    }
+
     /// The library is read anew: sort, filters and search stay, the filters' choices are loaded again.
     pub(super) fn library_anew(&mut self) {
         self.drop_answers();
@@ -1319,6 +1326,26 @@ mod tests {
         assert_eq!(q.option_search(OptionList::Tags), "");
         q.edit(&ListId::Albums, FilterEdit::OptionSearch(OptionList::Genres, "jazz".into()));
         assert_eq!(q.option_search(OptionList::Artists), "rock");
+    }
+
+    #[test]
+    fn the_filters_offer_what_a_scan_in_the_background_found() {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        let handle = |id: &ServerId| {
+            let source = listen_subsonic::Subsonic::new(id.clone(), "https://a.example", "me", "pw");
+            crate::app::SourceHandle(std::sync::Arc::new(source.unwrap()))
+        };
+        let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+        for id in [&a, &b] {
+            let _ = s.update(Message::Connected(id.clone(), Ok(handle(id))));
+        }
+        s.list_queries.options_loaded = true;
+        s.list_queries.albums.order = SortOrder::Descending;
+        let _ = s.update(Message::SwitchServer(b));
+        let _ = s.update(Message::Connected(a.clone(), Ok(handle(&a))));
+        let _ = s.update(Message::SwitchServer(a));
+        assert!(!s.list_queries.options_loaded, "asked again");
+        assert_eq!(s.list_queries.albums.order, SortOrder::Descending, "sort and filters stay");
     }
 
     #[test]

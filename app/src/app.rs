@@ -4386,6 +4386,7 @@ impl Listen {
                 self.connect_ended(&id);
                 // What is kept of its library was read before.
                 self.lists.forget_albums(&id);
+                self.list_queries.parked_library_anew(&id);
                 if let Some((library, ..)) = self.library_cache.get_mut(&id) {
                     *library = Library::default();
                 }
