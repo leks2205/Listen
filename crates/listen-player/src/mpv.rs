@@ -278,6 +278,12 @@ impl Mpv {
         (mpv, recorded)
     }
 
+    /// Whether mpv would have nothing loaded after the commands written down.
+    pub(crate) fn recorded_idle(&self) -> Option<bool> {
+        let recorded = self.recorded.as_ref()?.lock().expect("recorded commands");
+        Some(recorded_playlist(&recorded).1.is_empty())
+    }
+
     /// Sends a command array and waits for mpv's reply.
     pub async fn command(&self, command: Value) -> Result<Value, MpvError> {
         if let Some(recorded) = &self.recorded {

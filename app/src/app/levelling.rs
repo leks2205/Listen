@@ -74,6 +74,12 @@ impl DeckLevel {
         })
     }
 
+    /// The deck holds no song: its filters start with the target when one comes.
+    fn rest(&mut self) {
+        self.applied_db = self.target.map_or(0.0, |t| t.db);
+        self.sent_db = Some(self.applied_db);
+    }
+
     /// mpv refused `db` (no graph yet): send again on the next step unless something newer went out.
     fn send_failed(&mut self, db: f32) {
         if self.sent_db == Some(db) {
@@ -193,6 +199,8 @@ impl Listen {
             if deck == self.decks.active && self.dj_airing() {
                 continue;
             }
+            // Nothing takes the gain before the song is in mpv, which reports it then (`Restarted`).
+            let resting = player.is_idle() || (deck == self.decks.active && self.opening);
             let song = self.levelling_song(deck);
             let gain = song.as_ref().map(|(_, s)| self.levelling_gain(s));
             let generation = self.level.generation;
@@ -207,6 +215,9 @@ impl Listen {
                     g.db,
                     g.source.as_str()
                 );
+            }
+            if resting {
+                d.rest();
             }
             let send = d.step(dt);
             if d.applied_db.abs() > 1e-3 {
@@ -381,6 +392,37 @@ mod tests {
         assert!(d.retarget(Some(7), g(-2.0), Levelling::Normal, 1).is_some(), "generation bump");
         let db = d.step(0.03).expect("ramp step");
         assert!((db + 0.6).abs() < 1e-4, "20 dB/s × 30 ms: {db}");
+    }
+
+    #[tokio::test]
+    async fn nothing_is_sent_to_a_player_that_holds_no_song() {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        let (player, told) = listen_player::Player::recording();
+        s.decks.set(0, Some(player.clone()));
+        let levels = || told.lock().unwrap().iter().filter(|c| c[0] == "af-command").count();
+        let mut song = crate::demo::album_songs(0).remove(0);
+        song.gain = GainInfo { track_gain: Some(-9.0), track_peak: Some(0.9), ..GainInfo::default() };
+        s.queue.set(vec![song], 0);
+        // A queue restored at start-up.
+        for _ in 0..3 {
+            let _ = run(s.levelling_tick()).await;
+        }
+        assert_eq!((levels(), s.levelling_active()), (0, false), "nothing takes it");
+        assert!((s.level.decks[0].applied_db + 5.0).abs() < 1e-4, "the filters start with it");
+        // The song plays: its filters are there.
+        player.load(&listen_player::Track::url("/song.flac"), None, false).await.unwrap();
+        s.levelling_on_restart(0);
+        assert!(s.levelling_active());
+        let _ = run(s.levelling_tick()).await;
+        assert_eq!((levels(), s.levelling_active()), (1, false));
+    }
+
+    async fn run(task: Task<Message>) -> usize {
+        use iced::futures::StreamExt;
+        match iced_runtime::task::into_stream(task) {
+            Some(stream) => stream.count().await,
+            None => 0,
+        }
     }
 
     #[test]

@@ -212,6 +212,11 @@ impl Player {
         Self { mpv: Arc::new(mpv), active: Arc::default(), failed: Arc::default(), next: Arc::default() }
     }
 
+    /// mpv holds no file: nothing plays, is paused or being opened, so it has no filters either.
+    pub fn is_idle(&self) -> bool {
+        self.mpv.recorded_idle().unwrap_or_else(|| !self.active.load(Ordering::SeqCst))
+    }
+
     /// Replaces everything: starts `current`, prefetches `next`.
     pub async fn play(&self, current: &Track, next: Option<&Track>) -> Result<(), MpvError> {
         self.play_from(current, next, None).await
