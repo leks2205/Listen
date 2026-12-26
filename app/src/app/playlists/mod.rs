@@ -200,6 +200,8 @@ pub enum PlaylistPageMsg {
 pub struct PlaylistPage {
     /// The playlist the state below belongs to.
     pub id: Option<String>,
+    /// The load the page shows; behind [`super::Library::playlist_gen`] while it loads again.
+    shown: u64,
     pub search: String,
     pub sort: TrackSort,
     pub desc: bool,
@@ -519,6 +521,7 @@ impl Listen {
                 ));
             }
         }
+        self.playlist_page.shown = self.library.playlist_gen;
         self.playlist_rows_sync();
         tasks.push(self.playlist_list_visible());
         Task::batch(tasks)

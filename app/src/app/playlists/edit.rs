@@ -35,7 +35,7 @@ pub struct Removal {
     /// The rows they had, in the order they were chosen.
     rows: Vec<usize>,
     songs: Vec<Song>,
-    /// The load of the page they left ([`Library::playlist_gen`]).
+    /// The load of the page they left ([`PlaylistPage::shown`]).
     load: u64,
 }
 
@@ -358,7 +358,7 @@ impl Listen {
 
     /// Takes the songs at these positions off the open playlist's page.
     fn playlist_drop_rows(&mut self, rows: Vec<usize>) -> Removal {
-        let mut removal = Removal { rows, songs: vec![], load: self.library.playlist_gen };
+        let mut removal = Removal { rows, songs: vec![], load: self.playlist_page.shown };
         if let Some(d) = self.library.playlist.as_mut() {
             removal.songs = removal.rows.iter().map(|&i| d.songs[i].clone()).collect();
             let mut row = 0..;
@@ -391,7 +391,7 @@ impl Listen {
         result: Result<Vec<usize>, String>,
     ) -> Task<Message> {
         let open = self.open_playlist_detail().is_some_and(|d| d.playlist.id == id);
-        // The page was loaded again since, or another client changed the playlist.
+        // The page was loaded again since (or is still loading), or another client changed the playlist.
         let mut old = removal.load != self.library.playlist_gen;
         match result {
             Ok(at) => {
@@ -531,6 +531,21 @@ mod tests {
         assert_eq!(shown(&s), ["1", "3"]);
         assert_eq!(notices(&s).len(), 1, "{:?}", notices(&s));
         assert!(notices(&s)[0].starts_with("Could not remove"), "{:?}", notices(&s));
+    }
+
+    #[test]
+    fn a_song_removed_while_the_page_loads_again_does_not_come_back() {
+        let (mut s, server) = connected(&["1", "2", "3"]);
+        // The page loads again after the added song arrived, before the server removes "2".
+        let add = s.add_songs_to_playlist("p".into(), "p".into(), vec![crate::app::test_server::song("4")]);
+        ask_to_remove(&mut s, &["2"]);
+        let later = Task::future(async { tokio::time::sleep(std::time::Duration::from_millis(2)).await });
+        let later = later.discard();
+        let remove = later.chain(yes(&mut s));
+        run(&mut s, Task::batch([add, remove]));
+        assert_eq!(*server.told.lock().unwrap(), [r#"add ["4"]"#, "remove [1]"]);
+        assert_eq!(server.ids("p"), ["1", "3", "4"]);
+        assert_eq!(shown(&s), ["1", "3", "4"]);
     }
 
     #[test]
