@@ -378,6 +378,40 @@ mod tests {
         }
     }
 
+    /// German nouns are capitalised, also behind the hyphen of a compound. The labels taken over from
+    /// Feishin are in lower case there and used to be shown like that ("Feature-karussell").
+    #[test]
+    fn german_labels_are_spelled_like_german() {
+        let de = build_table("de", source("de"));
+        let small = |c: Option<char>| c.is_some_and(char::is_lowercase);
+        let compound = |word: &str| {
+            let mut parts = word.split('-');
+            let first = parts.next().unwrap_or_default();
+            let name = first.starts_with(char::is_uppercase) && first.chars().skip(1).all(char::is_lowercase);
+            name && parts.any(|p| p.chars().count() > 2 && small(p.chars().next()))
+        };
+        let mut wrong: Vec<_> = de.map.iter().filter(|(_, v)| v.split_whitespace().any(compound)).collect();
+        wrong.sort();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for (english, german) in [
+            ("Artist background image", "Künstler-Hintergrundbild"),
+            ("Custom tags", "Benutzerdefinierte Tags"),
+            ("DJ Mix", "DJ-Mix"),
+            ("Enable remote control server", "Fernsteuerungsserver aktivieren"),
+            ("External links", "Externe Links"),
+            ("Gradient Left", "Farbverlauf links"),
+            ("Is after (date)", "Ist nach (Datum)"),
+            ("Is before (date)", "Ist vor (Datum)"),
+            ("Play / pause", "Wiedergabe / Pause"),
+            ("Player bar button size", "Knopfgröße der Player-Leiste"),
+            ("Scrobble", "Scrobbeln"),
+            ("Volume wheel step", "Lautstärkeänderung mit Mausrad"),
+            ("mpv extra parameters", "Zusätzliche mpv-Parameter"),
+        ] {
+            assert_eq!(de.map.get(english), Some(&german), "{english}");
+        }
+    }
+
     /// `ui::plural(n, "word")` looks up "1 word" / "{} words": a noun without both keys shows its
     /// count in English, and a joined line ("4 albums · 52 tracks") can never be translated later.
     #[test]
