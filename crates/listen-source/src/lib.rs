@@ -270,6 +270,9 @@ pub enum ArtistSort {
 /// Filters and sorting for [`MusicSource::artists_query`].
 #[derive(Debug, Clone, Default)]
 pub struct ArtistQuery {
+    /// Only artists that are the album artist of something; otherwise everyone credited on a track, too.
+    /// Sources that can't tell them apart (other Subsonic servers, YouTube Music) have one list for both.
+    pub album_artists: bool,
     pub sort: ArtistSort,
     pub order: SortOrder,
     pub favorites_only: bool,

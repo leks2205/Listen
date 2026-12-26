@@ -301,6 +301,9 @@ pub fn artist_params(q: &ArtistQuery, features: Features) -> Params {
         p.push(("starred", f.to_string()));
     }
     if features.bfr {
+        if q.album_artists {
+            p.push(("role", "albumartist".into()));
+        }
         p.push(("missing", "false".into()));
     }
     p
@@ -646,6 +649,15 @@ mod tests {
         let sq = SongQuery { artist_ids: vec!["a".into()], ..Default::default() };
         assert_eq!(get(&song_params(&sq, &[], OLD), "album_artist_id"), ["a"]);
         assert_eq!(get(&song_params(&sq, &[], NEW), "artists_id"), ["a"]);
+    }
+
+    #[test]
+    fn album_artists_are_asked_for_by_their_role() {
+        let q = |album_artists| ArtistQuery { album_artists, ..Default::default() };
+        assert_eq!(get(&artist_params(&q(true), NEW), "role"), ["albumartist"]);
+        assert!(get(&artist_params(&q(false), NEW), "role").is_empty());
+        // Navidrome before 0.55 has no roles.
+        assert!(get(&artist_params(&q(true), OLD), "role").is_empty());
     }
 
     #[test]

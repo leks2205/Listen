@@ -26,6 +26,15 @@ pub type FilterOptions = (Vec<String>, Vec<(String, String)>);
 /// The album tags and the song tags of a server.
 pub type TagOptions = (Vec<listen_source::TagFilter>, Vec<listen_source::TagFilter>);
 
+/// The artists offered as a filter: also "Various Artists", which Jellyfin names only among the album artists.
+fn filter_artists(kind: SourceKind) -> listen_source::ArtistQuery {
+    listen_source::ArtistQuery {
+        album_artists: kind == SourceKind::Jellyfin,
+        limit: 5000,
+        ..Default::default()
+    }
+}
+
 /// Everything a filter panel can set.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Filters {
@@ -951,7 +960,7 @@ impl Listen {
                     .map(|g| g.into_iter().map(|g| g.name).collect())
                     .unwrap_or_default();
                 let artists = source
-                    .artists_query(&listen_source::ArtistQuery { limit: 5000, ..Default::default() })
+                    .artists_query(&filter_artists(source.kind()))
                     .await
                     .map_err(err)?
                     .items
@@ -1273,6 +1282,13 @@ mod tests {
             let _ = s.reload_list(&id);
         }
         assert!(!s.library.albums.is_empty() && !s.library.songs.is_empty(), "demo rows came back");
+    }
+
+    #[test]
+    fn the_artist_filter_offers_the_artists_of_albums() {
+        // Navidrome's list of everyone has the album artists and the guests.
+        assert!(filter_artists(SourceKind::Jellyfin).album_artists);
+        assert!(!filter_artists(SourceKind::Subsonic).album_artists);
     }
 
     #[test]

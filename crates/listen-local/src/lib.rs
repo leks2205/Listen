@@ -575,11 +575,29 @@ impl MusicSource for LocalFolder {
     }
 
     async fn artists(&self, query: &ListQuery) -> Result<Page<Artist>> {
+        let query = listen_source::ArtistQuery {
+            search: query.search.clone(),
+            start: query.start,
+            limit: query.limit,
+            ..Default::default()
+        };
+        self.artists_query(&query).await
+    }
+
+    async fn artists_query(&self, query: &listen_source::ArtistQuery) -> Result<Page<Artist>> {
         let needle = query.search.as_deref().map(str::to_lowercase);
+        let of_albums: HashSet<&str> = self
+            .index
+            .albums
+            .iter()
+            .flat_map(|e| &e.album.album_artists)
+            .filter_map(|a| a.id.as_deref())
+            .collect();
         let all: Vec<Artist> = self
             .index
             .artists
             .iter()
+            .filter(|a| !query.album_artists || of_albums.contains(a.id.as_str()))
             .filter(|a| needle.as_ref().is_none_or(|n| contains(&a.name, n)))
             .cloned()
             .collect();

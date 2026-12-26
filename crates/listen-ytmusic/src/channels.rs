@@ -98,9 +98,8 @@ fn text(v: Option<&Value>) -> String {
 }
 
 async fn raw(token: CookieToken, path: &'static str, body: Map<String, Value>) -> Result<Value, String> {
-    let yt = ytmapi_rs::YtMusicBuilder::new_rustls_tls()
-        .with_auth_token(token)
-        .build()
+    let yt = crate::token::client()
+        .and_then(|c| ytmapi_rs::YtMusicBuilder::new_with_client(c).with_auth_token(token).build())
         .map_err(|e| e.to_string())?;
     let text = yt
         .raw_json_query::<RawQuery>(&RawQuery { path, body })
@@ -149,13 +148,15 @@ where
     Fut: std::future::Future<Output = Result<Value, String>>,
 {
     for attempt in 1..=2 {
+        let asked = std::time::Instant::now();
         match probe().await {
             Ok(v) => return parse_library_size(&v),
             Err(e) => tracing::warn!("library size of {name} (attempt {attempt}): {e}"),
         }
-        if attempt == 1 {
-            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        if !crate::ask_again(attempt, 2, asked.elapsed()) {
+            break;
         }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
     }
     (0, false)
 }
