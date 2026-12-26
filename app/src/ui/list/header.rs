@@ -11,7 +11,7 @@ use crate::icons::Icon;
 use crate::style::{self, metrics};
 use crate::ui::spread::spread;
 use crate::ui::tip::{Position, tip, tip_in_menu};
-use crate::ui::{data_label, data_label_w, icon, label, label_w};
+use crate::ui::{button_label, data_label, data_label_w, icon, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, Row, button, checkbox, container, mouse_area, row, scrollable, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -585,14 +585,16 @@ fn tool<'a>(
 }
 
 /// A list page header: title, count, Play buttons, sort / filter / search controls, display toggle.
-/// Pages using it draw the list with `ListView::no_header`.
+/// Pages using it draw the list with `ListView::no_header`. `playable`: the list has something to play, or it
+/// is not known yet; else the Play buttons are off.
 pub fn page_header<'a>(
     state: &'a Listen,
     id: &ListId,
     title: &'static str,
     count: String,
+    playable: bool,
 ) -> Element<'a, Message> {
-    page_header_with(state, id, crate::i18n::tr(title).to_string(), count, None)
+    page_header_with(state, id, crate::i18n::tr(title).to_string(), count, playable, None)
 }
 
 /// [`page_header`] with a title that is user data (shown as it is) and an extra widget next to the Play buttons.
@@ -601,6 +603,7 @@ pub fn page_header_with<'a>(
     id: &ListId,
     title: String,
     count: String,
+    playable: bool,
     extra: Option<Element<'a, Message>>,
 ) -> Element<'a, Message> {
     let t = state.tokens;
@@ -611,13 +614,17 @@ pub fn page_header_with<'a>(
     let play = |shuffle: bool, glyph: Icon, text: Option<&'static str>| {
         let content: Element<'a, Message> = match text {
             Some(text) => row![
-                icon(glyph, metrics::font_lg(), iced::Color::WHITE),
-                label_w(text, metrics::font_md(), iced::Color::WHITE, Weight::Semibold)
+                icon(
+                    glyph,
+                    metrics::font_lg(),
+                    style::alpha(iced::Color::WHITE, if playable { 1.0 } else { 0.6 })
+                ),
+                button_label(text, metrics::font_md(), Weight::Semibold)
             ]
             .spacing(metrics::space_sm())
             .align_y(Alignment::Center)
             .into(),
-            None => icon(glyph, metrics::font_lg(), t.foreground),
+            None => icon(glyph, metrics::font_lg(), if playable { t.foreground } else { style::dimmed(t) }),
         };
         button(content)
             .padding(Padding::from([6.0, if shuffle { 8.0 } else { 14.0 }]))
@@ -628,10 +635,15 @@ pub fn page_header_with<'a>(
                     style::primary_button(t)(theme, status)
                 }
             })
-            .on_press(query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), shuffle)))
+            .on_press_maybe(
+                playable.then(|| query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), shuffle))),
+            )
     };
     // A long press on Play plays the shuffled version of what it does.
     let play_long = |btn: iced::widget::Button<'a, Message>| -> Element<'a, Message> {
+        if !playable {
+            return btn.into();
+        }
         crate::ui::long_press::long_press(
             btn,
             query(ListQueryMsg::PlayAll(id.clone(), state.play_behavior(), true)),

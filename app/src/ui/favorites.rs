@@ -3,12 +3,13 @@
 
 use super::item_controls::tabs;
 use super::list::ListView;
-use super::{icon, label, plural};
+use super::{button_label, icon, plural};
 use crate::app::library_extra::{ExtraMsg, Load};
 use crate::app::list::{FavoritesTab, ListId};
 use crate::app::{Listen, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
+use iced::font::Weight;
 use iced::widget::{button, row};
 use iced::{Alignment, Element, Padding};
 use listen_core::model::SourceKind;
@@ -52,8 +53,12 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     extra.push(
         button(
             row![
-                icon(Icon::LuPlay, metrics::font_md(), t.foreground),
-                label(state.play_behavior().button_label(), metrics::font_md(), t.foreground)
+                icon(
+                    Icon::LuPlay,
+                    metrics::font_md(),
+                    if has_items { t.foreground } else { style::dimmed(t) }
+                ),
+                button_label(state.play_behavior().button_label(), metrics::font_md(), Weight::Normal)
             ]
             .spacing(metrics::space_sm())
             .align_y(Alignment::Center),

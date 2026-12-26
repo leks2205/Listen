@@ -58,9 +58,10 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     } else {
         format!("{}+ albums", albums.len())
     };
+    let playable = !albums.is_empty() || !state.library.albums_done;
     let searching = !state.list_queries.albums.search.trim().is_empty();
     iced::widget::column![
-        super::list::header::page_header(state, &ListId::Albums, "Albums", count),
+        super::list::header::page_header(state, &ListId::Albums, "Albums", count, playable),
         ListView::new(state, ListId::Albums, albums)
             .no_header()
             .loading(state.library.albums_loading)

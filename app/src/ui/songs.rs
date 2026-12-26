@@ -126,9 +126,10 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     } else {
         format!("{}+ tracks", songs.len())
     };
+    let playable = !songs.is_empty() || !state.library.songs_done;
     let searching = !state.list_queries.songs.search.trim().is_empty();
     column![
-        super::list::header::page_header(state, &ListId::Songs, "Tracks", count),
+        super::list::header::page_header(state, &ListId::Songs, "Tracks", count, playable),
         ListView::new(state, ListId::Songs, songs)
             .no_header()
             .loading(state.library.songs_loading)

@@ -376,3 +376,53 @@ fn names_stand_in_the_middle_of_their_rows() {
     let bad: Vec<_> = off.into_iter().filter(|(_, d)| *d > 2.0).collect();
     assert!(bad.is_empty(), "off centre: {bad:?}");
 }
+
+/// The messages of a short and a long click on `text`.
+fn clicks(s: &Listen, text: &str) -> Vec<Message> {
+    use iced::mouse::{Button, Event::*};
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let _ = ui.click(text).unwrap_or_else(|_| panic!("no {text:?}"));
+    let _ = ui.simulate([iced::Event::Mouse(ButtonPressed(Button::Left))]);
+    std::thread::sleep(listen::ui::long_press::HOLD + std::time::Duration::from_millis(50));
+    let _ = ui.simulate([iced::Event::Mouse(ButtonReleased(Button::Left))]);
+    ui.into_messages().collect()
+}
+
+fn plays(messages: &[Message]) -> bool {
+    use listen::app::library_extra::ExtraMsg as E;
+    messages.iter().any(|m| {
+        matches!(
+            m,
+            Message::ListQuery(ListQueryMsg::PlayAll(..))
+                | Message::Extra(E::FolderPlay(..) | E::FolderShuffle(..) | E::FavPlay(..))
+        )
+    })
+}
+
+#[test]
+fn play_is_off_while_the_list_is_empty() {
+    for (route, id) in [(Route::Albums, ListId::Albums), (Route::Tracks, ListId::Songs)] {
+        let mut s = page(route.clone());
+        assert!(plays(&clicks(&s, "Play")), "{route:?}: there is something to play");
+        // Nothing matches the search.
+        q(&mut s, ListQueryMsg::SearchInput(id, "no such thing".into()));
+        s.library.albums.clear();
+        s.library.songs.clear();
+        (s.library.albums_done, s.library.songs_done) = (true, true);
+        assert!(!plays(&clicks(&s, "Play")), "{route:?}: nothing to play");
+        // More is on its way: Play waits for it, as before.
+        (s.library.albums_done, s.library.songs_done) = (false, false);
+        assert!(plays(&clicks(&s, "Play")), "{route:?}: not known yet");
+    }
+    let mut s = page(Route::Folder(Some(listen::demo::albums()[0].id.clone())));
+    assert!(plays(&clicks(&s, "Play next")));
+    s.extra.folder.as_mut().unwrap().songs.clear();
+    for button in ["Play", "Play next", "Play last", "Shuffle"] {
+        assert!(!plays(&clicks(&s, button)), "{button:?} on an empty folder");
+    }
+    // Songs may be in the folders inside.
+    let inside = listen_core::model::FolderEntry { id: "x".into(), name: "Inside".into() };
+    s.extra.folder.as_mut().unwrap().folders.push(inside);
+    assert!(plays(&clicks(&s, "Play last")));
+}
