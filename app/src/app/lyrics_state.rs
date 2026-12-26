@@ -1477,5 +1477,10 @@ mod tests {
         s.demo = true;
         let _ = say(&mut s, LyricsMsg::ExportSave);
         assert!(matches!(s.overlay.modal, Some(overlay::Modal::Custom(SEARCH_MODAL))));
+        // The saved files are named in the notices.
+        let saved = notices(&s);
+        let saved: Vec<&str> = saved.iter().filter_map(|n| n.strip_prefix("Saved ")).collect();
+        assert_eq!(saved.len(), 2);
+        saved.iter().for_each(|file| std::fs::remove_file(file).unwrap());
     }
 }
