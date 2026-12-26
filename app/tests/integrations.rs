@@ -307,6 +307,36 @@ fn a_phone_controls_the_running_app() {
     });
 }
 
+/// A phone takes a `song` event for a new song and starts it at 0:00, so the position has to follow it.
+#[test]
+fn a_like_leaves_the_phone_at_the_position_of_the_paused_song() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut s = player();
+    {
+        let r = &mut s.config.settings.integrations.remote;
+        r.port = 0;
+        r.bind = "127.0.0.1".into();
+    }
+    pos(&mut s, 14.0);
+    s.playback.playing = false;
+    let started = run(&rt, s.update(Message::Setting(Setting::Integrations(I::RemoteEnabled(true)))));
+    for m in started {
+        let _ = s.update(m);
+    }
+    let addr = s.integ.remote_addr().expect("the server runs");
+    let _ = s.update(Message::Noop);
+    rt.block_on(async {
+        let (mut c, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/")).await.unwrap();
+        while event(&mut c).await.0 != "accent-color" {}
+        let song = s.queue.current().unwrap().song.clone();
+        s.queue.for_each_song_mut(|q| q.favorite ^= q.id == song.id);
+        let _ = s.update(Message::Noop);
+        let (e, liked) = event(&mut c).await;
+        assert_eq!((e.as_str(), &liked["userFavorite"]), ("song", &json!(!song.favorite)));
+        assert_eq!(event(&mut c).await, ("position".to_string(), json!(14.0)));
+    });
+}
+
 #[test]
 fn demo_mode_never_listens() {
     let (mut s, _) = Listen::boot(&Args { demo: true, ephemeral: true, ..Args::default() });

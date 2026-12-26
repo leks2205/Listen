@@ -236,17 +236,22 @@ impl Shared {
         self.set("position", "position", json!(secs));
     }
 
-    /// The playing song in Feishin's `QueueSong` shape (`null` = none).
+    /// The playing song in Feishin's `QueueSong` shape (`null` = none). Clients start a `song` at 0:00 and it is
+    /// also sent when only the like, the rating or the cover changed, so the position goes along.
     pub fn song(&self, song: Value, cover: Option<PathBuf>) {
-        {
+        let position = {
             let mut s = self.snap.lock().expect("remote state");
             s.cover = cover;
             if s.state.get("song").unwrap_or(&Value::Null) == &song {
                 return;
             }
             s.state.insert("song".into(), song.clone());
-        }
+            s.state.get("position").cloned().filter(|_| !song.is_null())
+        };
         self.broadcast("song", &song);
+        if let Some(position) = position {
+            self.broadcast("position", &position);
+        }
     }
 
     pub fn favorite(&self, id: &str, favorite: bool) {
