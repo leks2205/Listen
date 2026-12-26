@@ -111,6 +111,8 @@ pub struct PaletteState {
     pub selected: usize,
     pub results: SearchResults,
     pub loading: bool,
+    /// How the search for the present text ended; `None` before that.
+    pub found: Option<Result<(), String>>,
     pub collapsed: HashSet<Group>,
     generation: u64,
     debounce: Debounce,
@@ -124,6 +126,7 @@ impl Default for PaletteState {
             selected: 0,
             results: SearchResults::default(),
             loading: false,
+            found: None,
             collapsed: HashSet::new(),
             generation: 0,
             debounce: Debounce::default(),
@@ -410,6 +413,7 @@ impl Listen {
             PaletteMsg::Open => {}
             PaletteMsg::Input(text) => {
                 self.palette.query = text;
+                self.palette.found = None;
                 let top = self.palette_reset_selection();
                 let token = self.palette.debounce.bump();
                 if self.palette.query.trim().is_empty() {
@@ -443,14 +447,11 @@ impl Listen {
                     return Task::none();
                 }
                 self.palette.loading = false;
-                match result {
-                    Ok(results) => {
-                        self.palette.results = results;
-                        let top = self.palette_reset_selection();
-                        return Task::batch([top, self.palette_images()]);
-                    }
-                    Err(e) => tracing::warn!("palette search: {e}"),
-                }
+                self.palette.found = Some(result.as_ref().map(|_| ()).map_err(String::clone));
+                // After an error the results of the text before do not stay either.
+                self.palette.results = result.unwrap_or_default();
+                let top = self.palette_reset_selection();
+                return Task::batch([top, self.palette_images()]);
             }
             PaletteMsg::Move(dir) => {
                 let n = self.palette_items().len();
@@ -483,6 +484,7 @@ impl Listen {
             }
             PaletteMsg::Clear => {
                 self.palette.query.clear();
+                self.palette.found = None;
                 self.palette.results = SearchResults::default();
                 self.palette.generation += 1;
                 self.palette.loading = false;
@@ -649,6 +651,23 @@ mod tests {
         let _ = s.on_palette(PaletteMsg::Activate);
         assert!(!s.palette_open());
         assert!(s.queue.current().is_some());
+    }
+
+    #[test]
+    fn a_failed_search_leaves_no_results_of_the_text_before() {
+        let mut s = rig();
+        let _ = s.open_palette();
+        let _ = s.on_palette(PaletteMsg::Input("ab".into()));
+        let gen_now = s.palette.generation;
+        let _ = s.on_palette(PaletteMsg::Loaded(gen_now, Ok(results())));
+        let _ = s.on_palette(PaletteMsg::Move(1));
+        let _ = s.on_palette(PaletteMsg::Input("abcd".into()));
+        let _ = s.on_palette(PaletteMsg::Loaded(gen_now, Err("server error 500".into())));
+        assert_eq!(labels(&s), ["Search for “abcd”"], "Enter must not open an album of the old text");
+        assert_eq!(s.palette.found, Some(Err("server error 500".into())));
+        // The next text starts clean.
+        let _ = s.on_palette(PaletteMsg::Input("abc".into()));
+        assert_eq!(s.palette.found, None);
     }
 
     #[test]

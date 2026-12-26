@@ -133,6 +133,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
         );
     }
     let empty = match (s.describe, s.query.trim().is_empty()) {
+        _ if s.error.is_some() => "",
         (true, true) => "Describe what you want to hear and press Enter: a mood, an era, a scene, a singer.",
         (false, true) => "Type to search your library.",
         _ => "No results.",

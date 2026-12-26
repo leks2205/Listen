@@ -175,3 +175,40 @@ fn the_arrow_keys_keep_the_selected_palette_item_in_sight() {
         assert!(seen.height >= whole - 0.5, "{:?} is cut off: {seen:?}", pages[i]);
     }
 }
+
+#[test]
+fn a_failed_search_shows_the_error_and_not_the_results_of_the_text_before() {
+    let mut s = state();
+    let _ = s.update(Message::Navigate(Route::Search));
+    without_sidebar(&mut s);
+    let found =
+        listen_core::model::SearchResults { songs: listen::demo::album_songs(0), ..Default::default() };
+    let title = found.songs[0].title.clone();
+    let _ = s.update(Message::SearchInput("ab".into()));
+    let _ = s.update(Message::SearchLoaded(0, Ok(found.clone())));
+    assert!(in_tree(&s, &title));
+    let _ = s.update(Message::SearchInput("abcd".into()));
+    let _ = s.update(Message::SearchLoaded(0, Err("server error 500".into())));
+    assert!(in_tree(&s, "server error 500"));
+    assert!(!in_tree(&s, &title), "a result of the old text");
+    assert!(!in_tree(&s, "No results."), "it is not known that there are none");
+
+    // The palette: the same, and it says when a text has no match.
+    let mut s = state();
+    without_sidebar(&mut s);
+    let palette = |s: &mut Listen, m: PaletteMsg| {
+        let _ = s.update(Message::Palette(m));
+    };
+    palette(&mut s, PaletteMsg::Open);
+    palette(&mut s, PaletteMsg::Input("ab".into()));
+    assert!(!in_tree(&s, "No results"));
+    palette(&mut s, PaletteMsg::Loaded(0, Ok(found)));
+    assert!(!in_tree(&s, "No results"));
+    palette(&mut s, PaletteMsg::Input("abcd".into()));
+    palette(&mut s, PaletteMsg::Loaded(0, Err("server error 500".into())));
+    assert!(in_tree(&s, "server error 500"));
+    assert!(!in_tree(&s, "No results"));
+    palette(&mut s, PaletteMsg::Input("abcde".into()));
+    palette(&mut s, PaletteMsg::Loaded(0, Ok(Default::default())));
+    assert!(in_tree(&s, "No results"));
+}

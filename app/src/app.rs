@@ -4744,7 +4744,11 @@ impl Listen {
                             self.search.results = results;
                             return self.search_results_changed();
                         }
-                        Err(e) => self.search.error = Some(e),
+                        Err(e) => {
+                            // The results of the text before do not stay under the new one.
+                            self.search.error = Some(e);
+                            self.search.results = Default::default();
+                        }
                     }
                 }
             }
