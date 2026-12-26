@@ -7,7 +7,7 @@ use crate::app::{Listen, Message};
 use crate::hotkeys::{duplicates, is_duplicate};
 use crate::style::{self, metrics};
 use iced::font::Weight;
-use iced::widget::{button, checkbox, container, row};
+use iced::widget::{button, checkbox, column, container, row};
 use iced::{Alignment, Border, Element, Length};
 
 /// The whole tab: application hotkeys and the system-wide options.
@@ -79,12 +79,8 @@ pub fn global_shortcuts(state: &Listen) -> Element<'_, Message> {
             },
             ..Default::default()
         });
-        let mut r = row![
-            label_w(a.label, metrics::font_md(), t.foreground, Weight::Medium).width(Length::Fill),
-            field
-        ]
-        .spacing(metrics::space_md())
-        .align_y(Alignment::Center);
+        let name = label_w(a.label, metrics::font_md(), t.foreground, Weight::Medium);
+        let mut r = row![field].spacing(metrics::space_md()).align_y(Alignment::Center);
         if linux {
             let global = s.hotkeys_global.contains(a.id);
             let mut cb = checkbox(global).size(18);
@@ -114,8 +110,15 @@ pub fn global_shortcuts(state: &Listen) -> Element<'_, Message> {
                 crate::ui::tip::Position::Left,
             )
         };
-        // Found by its action or its keys.
-        rows.push(super::searchable(state, &[a.label, hotkey], r.push(clear).into()));
+        // Like every other row: without room beside the name the controls go under it. Found by its action
+        // or its keys.
+        let r = r.push(clear);
+        let row: Element<'_, Message> = if super::narrow(state) {
+            column![name, r].spacing(metrics::space_sm()).into()
+        } else {
+            row![name.width(Length::Fill), r].spacing(metrics::space_md()).align_y(Alignment::Center).into()
+        };
+        rows.push(super::searchable(state, &[a.label, hotkey], row));
     }
     let mut out = vec![section(state, "Application hotkeys", rows)];
 
