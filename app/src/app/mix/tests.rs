@@ -807,6 +807,27 @@ fn an_incoming_song_that_breaks_off_or_stalls_in_the_blend_brings_the_old_one_ba
 }
 
 #[test]
+fn a_song_that_just_stalled_does_not_take_over() {
+    // It reports ten times a second while it plays; the last report is this many milliseconds old.
+    for (ago, takes_over) in [(200, true), (600, false)] {
+        let mut s = auto_rig();
+        plan(&mut s);
+        run(&mut s);
+        let (out, inn, p) = (s.mix.out_deck, s.mix.in_deck, plan_of(&s));
+        let last = Instant::now() - Duration::from_millis(ago);
+        s.mix.pos[inn] = (p.in_mix_start_s, Some(last));
+        s.mix.started_at = Some(last);
+        pos(&mut s, out, p.handover_out_s - 1.0);
+        tick(&mut s);
+        assert_eq!((s.mix.phase, s.decks.active), (Phase::Running, out));
+        pos(&mut s, out, p.handover_out_s + 0.01);
+        tick(&mut s);
+        assert_eq!(s.decks.active, if takes_over { inn } else { out }, "{ago} ms");
+        assert!(s.playback.playing);
+    }
+}
+
+#[test]
 fn next_during_the_blend_jumps_into_the_incoming_song() {
     let mut s = auto_rig();
     plan(&mut s);
