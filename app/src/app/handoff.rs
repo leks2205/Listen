@@ -488,7 +488,7 @@ impl Listen {
         let Some((base, token)) = self.handoff_base() else { return Task::none() };
         let current = if self.radio.active.is_some() { None } else { self.queue.current() };
         let playing = self.playing_here();
-        let pos = self.playback.position.as_secs_f64();
+        let pos = self.song_position().as_secs_f64();
         let queue_sig = self.queue.signature();
         let modes = self.handoff_modes();
         let sig: Sig = (playing, current.map(|i| i.uid), queue_sig, modes.clone());

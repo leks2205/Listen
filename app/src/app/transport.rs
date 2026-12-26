@@ -1097,9 +1097,40 @@ mod tests {
                 let _ = s.update(Message::Stop);
             }
             assert!(s.radio.active.is_none() && !s.playback.playing);
-            assert_eq!(s.playback.position, Duration::ZERO, "the station's time is not the song's");
-            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+            let song = Duration::from_secs(50);
+            assert_eq!(s.playback.position, song, "where it was, not the station's time");
+            assert_eq!(press_play(&mut s), Some(song));
         }
+    }
+
+    #[test]
+    fn a_station_leaves_the_place_of_the_waiting_song_alone() {
+        let mut s = live();
+        let song = Duration::from_secs(50);
+        s.playback.scrobbled = true;
+        s.playback.heard = s.queue.current().map(|i| i.uid);
+        play_station(&mut s);
+        station_at(&mut s, Duration::from_secs(600));
+        let server = s.queue.current().unwrap().song.server_id.clone();
+        assert_eq!((s.song_position(), s.queue_for_server(&server).position), (song, song));
+        // Cut off, opened again, and another station.
+        stream_event(&mut s, PlayerEvent::Ended);
+        assert_eq!(s.song_position(), song);
+        let _ = press_play(&mut s);
+        station_at(&mut s, Duration::from_secs(20));
+        s.radio.stations.push(listen_source::InternetRadio { id: "r2".into(), ..station() });
+        let _ = s.update(Message::Radio(super::super::radio::RadioMsg::Play("r2".into())));
+        station_at(&mut s, Duration::from_secs(30));
+        assert_eq!(s.song_position(), song);
+        let _ = s.update(Message::Stop);
+        assert_eq!(press_play(&mut s), Some(song));
+        assert!(s.playback.scrobbled, "the same play goes on: it is not counted twice");
+        // Another song waits now: that one starts at its beginning.
+        play_station(&mut s);
+        let waiting = s.queue.current().unwrap().uid;
+        s.queue.remove(waiting);
+        station_at(&mut s, Duration::from_secs(600));
+        assert_eq!(s.song_position(), Duration::ZERO);
     }
 
     #[test]

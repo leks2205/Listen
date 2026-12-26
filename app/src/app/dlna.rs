@@ -487,7 +487,8 @@ impl Listen {
         };
         self.dlna.open = false;
         let was_playing = self.playback.playing && !self.dlna.cast.as_ref().is_some_and(|c| !c.loaded);
-        let at = self.restored.take().unwrap_or(self.playback.position);
+        let at = self.song_position();
+        self.restored = None;
         // Switching devices: the old one stops, the local volume stays remembered.
         let (local_volume, old) = match self.dlna.cast.take() {
             Some(old) => (old.local_volume, Some(old.renderer)),

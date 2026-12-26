@@ -1771,6 +1771,20 @@ impl Listen {
         self.restored = Some(at);
     }
 
+    /// Where the queue's song is. While a station is on, `playback.position` is the station's clock and the
+    /// song waits where it was.
+    pub(super) fn song_position(&self) -> Duration {
+        if self.radio.active.is_some() {
+            let uid = self.queue.current().map(|i| i.uid);
+            return self
+                .radio
+                .song_at
+                .filter(|(of, _)| Some(*of) == uid)
+                .map_or(Duration::ZERO, |(_, at)| at);
+        }
+        self.restored.unwrap_or(self.playback.position)
+    }
+
     /// Writes the queue and the playback position (only when they changed).
     fn save_queue(&mut self) {
         self.write_queue(false);
@@ -1787,7 +1801,7 @@ impl Listen {
             return;
         }
         let Some(paths) = &self.paths else { return };
-        let secs = self.playback.position.as_secs();
+        let position = self.song_position();
         let order = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1798,7 +1812,7 @@ impl Listen {
             self.queue.len(),
             order,
             self.queue.current().map(|i| i.uid),
-            secs / 5,
+            position.as_secs() / 5,
             self.queue.shuffle(),
             self.queue.repeat,
         );
@@ -1808,8 +1822,7 @@ impl Listen {
         }
         self.queue_saved = Some(key);
         let one_at_a_time = self.queue_write.clone();
-        let saved =
-            SavedQueue { queue: self.queue.clone(), position_secs: self.playback.position.as_secs_f64() };
+        let saved = SavedQueue { queue: self.queue.clone(), position_secs: position.as_secs_f64() };
         let path = paths.queue_file();
         let write = move || {
             let _held = one_at_a_time.lock().unwrap_or_else(std::sync::PoisonError::into_inner);

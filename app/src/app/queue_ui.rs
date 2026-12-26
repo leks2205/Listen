@@ -481,7 +481,7 @@ impl Listen {
         let songs: Vec<Song> =
             self.queue.iter().filter(|i| &i.song.server_id == server).map(|i| i.song.clone()).collect();
         let current = self.queue.current().filter(|i| &i.song.server_id == server).map(|i| i.song.id.clone());
-        let position = if current.is_some() { self.playback.position } else { Duration::ZERO };
+        let position = if current.is_some() { self.song_position() } else { Duration::ZERO };
         PlayQueue { songs, current, position, changed_by: None }
     }
 

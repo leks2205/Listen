@@ -173,6 +173,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
     }
 
+    #[test]
+    fn a_station_that_plays_does_not_move_the_saved_song() {
+        use crate::playback::PlayerMsg;
+        use listen_player::PlayerEvent;
+        use std::time::Duration;
+        let (mut s, paths) = listen("station");
+        let _ = s.update(Message::PlayDemoAlbum(0));
+        s.playback.position = Duration::from_secs(20);
+        s.radio.stations = vec![listen_source::InternetRadio {
+            id: "r".into(),
+            name: "Radio".into(),
+            stream_url: "http://radio.example/live".into(),
+            home_page_url: None,
+            image_id: None,
+        }];
+        let _ = s.update(Message::Radio(super::radio::RadioMsg::Play("r".into())));
+        let clock = PlayerEvent::Position(Duration::from_secs(600));
+        let _ = s.update(Message::Deck(0, PlayerMsg::Event(clock)));
+        s.save_queue_now();
+        let saved = listen_core::queue::SavedQueue::load(&paths.queue_file()).expect("the queue is saved");
+        assert_eq!(saved.position_secs, 20.0);
+        let _ = std::fs::remove_dir_all(paths.config_dir.parent().unwrap());
+    }
+
     fn saved_volume(paths: &Paths) -> u8 {
         Config::load(&paths.config_file()).unwrap().settings.playback.volume
     }
