@@ -175,6 +175,8 @@ pub struct Player {
     /// `play`/`load`, since the app decides what plays instead. Those clear it at call time, so a
     /// follow-up of the failed entry still queued then can slip through as `Advanced`.
     failed: Arc<AtomicBool>,
+    /// One change of the next entry at a time: two would remove each other's.
+    next: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for Player {
@@ -190,20 +192,24 @@ impl Player {
         let failed = Arc::new(AtomicBool::new(false));
         let (tx, rx) = mpsc::unbounded_channel();
         tokio::spawn(translate(raw, tx, active.clone(), failed.clone()));
-        Ok((Self { mpv: Arc::new(mpv), active, failed }, rx))
+        Ok((Self { mpv: Arc::new(mpv), active, failed, next: Arc::default() }, rx))
     }
 
     /// A player without mpv (app tests): deck-gated code runs, every command fails.
     #[doc(hidden)]
     pub fn inert() -> Self {
-        Self { mpv: Arc::new(Mpv::inert()), active: Arc::default(), failed: Arc::default() }
+        Self::silent(Mpv::inert())
     }
 
     /// [`Player::inert`], but every command succeeds and is written down (mpv's command arrays).
     #[doc(hidden)]
     pub fn recording() -> (Self, mpv::Recorded) {
         let (mpv, recorded) = Mpv::recording();
-        (Self { mpv: Arc::new(mpv), active: Arc::default(), failed: Arc::default() }, recorded)
+        (Self::silent(mpv), recorded)
+    }
+
+    fn silent(mpv: Mpv) -> Self {
+        Self { mpv: Arc::new(mpv), active: Arc::default(), failed: Arc::default(), next: Arc::default() }
     }
 
     /// Replaces everything: starts `current`, prefetches `next`.
@@ -236,6 +242,11 @@ impl Player {
     /// Replaces the prefetched next track. Removes what follows the *playing* entry, since
     /// the finished one stays at index 0 until [`Player::advanced`] drops it.
     pub async fn set_next(&self, next: Option<&Track>) -> Result<(), MpvError> {
+        let _one = self.next.lock().await;
+        self.replace_next(next).await
+    }
+
+    async fn replace_next(&self, next: Option<&Track>) -> Result<(), MpvError> {
         let pos = self.mpv.get_property("playlist-pos").await?.as_i64().unwrap_or(0).max(0) as u64;
         let count = self.mpv.get_property("playlist-count").await?.as_u64().unwrap_or(0);
         for _ in pos + 1..count {
@@ -250,11 +261,12 @@ impl Player {
     /// Call after [`PlayerEvent::Advanced`]: drops the finished entry and
     /// queues the track after the new current one.
     pub async fn advanced(&self, next: Option<&Track>) -> Result<(), MpvError> {
+        let _one = self.next.lock().await;
         let pos = self.mpv.get_property("playlist-pos").await?.as_i64().unwrap_or(0);
         for _ in 0..pos.max(0) {
             self.mpv.command(json!(["playlist-remove", 0])).await?;
         }
-        self.set_next(next).await
+        self.replace_next(next).await
     }
 
     pub async fn set_paused(&self, paused: bool) -> Result<(), MpvError> {

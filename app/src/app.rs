@@ -650,6 +650,8 @@ pub struct Listen {
     play_token: u64,
     /// `play_token`, readable from background tasks (drops stale results).
     live_token: Arc<std::sync::atomic::AtomicU64>,
+    /// Counts what mpv was asked to play next (`prepare_next`): only the latest lookup is used.
+    next_turn: Arc<std::sync::atomic::AtomicU64>,
     /// Own copies of YouTube Music songs (see `substitute.rs`).
     pub substitutes: substitute::Substitutes,
     /// Retries so far for a queue entry that failed to play: (uid, attempts,
@@ -1338,6 +1340,7 @@ impl Listen {
             player_config,
             play_token: 0,
             live_token: Arc::default(),
+            next_turn: Arc::default(),
             substitutes,
             retried: None,
             broken_off: None,
@@ -2810,7 +2813,7 @@ impl Listen {
     /// Queues the Auto-DJ's picks (each with its reason; with Album Play the tracks of one album), starts
     /// them when the queue had run dry, and fetches their covers.
     fn autodj_queue(&mut self, picked: Vec<(Song, listen_core::queue::Why)>, focus: bool) -> Task<Message> {
-        let had_next = self.queue.peek_next().is_some();
+        let next = self.queue.peek_next().map(|i| i.uid);
         self.playlist_taken(picked.iter().map(|(s, _)| s));
         let refs: Vec<ImageRef> = picked.iter().filter_map(|(s, _)| s.image.clone()).collect();
         let uids = self.queue.add_picked(picked);
@@ -2820,10 +2823,10 @@ impl Listen {
         if let Some(play) = self.dj_after_fill() {
             return Task::batch([images, play]);
         }
-        if had_next {
+        if next.is_some() && next == self.queue.peek_next().map(|i| i.uid) {
             return images;
         }
-        // The queue had run dry: start what just arrived.
+        // The queue had run dry (or began again from the top): start what just arrived.
         match self.keep_going() {
             Some(play) => Task::batch([images, play]),
             None => Task::batch([images, self.refresh_next()]),
@@ -2892,6 +2895,7 @@ impl Listen {
     fn bump_token(&mut self) {
         self.play_token += 1;
         self.live_token.store(self.play_token, std::sync::atomic::Ordering::SeqCst);
+        self.next_turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// After the user added songs (`was_empty`: no song was current before): they start when nothing
@@ -3171,7 +3175,7 @@ impl Listen {
         // The queue changed: analyse what's coming up.
         self.analysis_want();
         let Some(player) = self.decks.active_player() else { return Task::none() };
-        if self.queue.current().is_none() || self.mock_playback() || self.dj_airing() || self.dlna_casting() {
+        if self.queue.current().is_none() || self.mock_playback() || self.dlna_casting() {
             return Task::none();
         }
         if self.radio_active() {
@@ -3179,28 +3183,55 @@ impl Listen {
         }
         if self.mix.owns_next() {
             // The second deck brings the next song in; mpv must not advance by itself.
-            return Task::perform(
-                async move { player.set_next(None).await.map_err(err) },
-                Message::PlayerDone,
-            );
+            return Task::perform(self.prepare_next(player, None), Message::PlayerDone);
         }
-        let sources = self.sources.clone();
-        let subs = self.substitutes.clone();
         let next = self.next_slot();
-        let plan = self.mix_consider();
+        // The DJ talks before the next song: too late to mix into it.
+        let plan = if self.dj_airing() { Task::none() } else { self.mix_consider() };
         if self.mix.owns_next() {
             return plan;
         }
-        Task::batch([
-            plan,
-            Task::perform(
-                async move {
-                    let track = dj::resolve_slot(&sources, &subs, next).await?;
-                    player.set_next(track.as_ref()).await.map_err(err)
-                },
-                Message::PlayerDone,
-            ),
-        ])
+        Task::batch([plan, Task::perform(self.prepare_next(player, next), Message::PlayerDone)])
+    }
+
+    /// Gives mpv the song that follows the playing one. The entry it had goes first: it neither plays while
+    /// the new one is looked up nor stays when that fails (`keep_going` then starts the song when the current
+    /// one ends). A lookup that a later change of the queue or song overtook is dropped.
+    fn prepare_next(
+        &self,
+        player: Player,
+        next: Option<dj::Slot>,
+    ) -> impl Future<Output = Result<(), String>> + Send + use<> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let turn = self.next_turn.fetch_add(1, SeqCst) + 1;
+        let (latest, sources, subs) =
+            (self.next_turn.clone(), self.sources.clone(), self.substitutes.clone());
+        async move {
+            let wanted = || latest.load(SeqCst) == turn;
+            if !wanted() {
+                return Ok(());
+            }
+            player.set_next(None).await.map_err(err)?;
+            let track = dj::resolve_slot(&sources, &subs, next)
+                .await
+                .map_err(|e| format!("could not prepare the next song: {e}"))?;
+            if track.is_some() && wanted() {
+                player.set_next(track.as_ref()).await.map_err(err)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// [`Self::prepare_next`] once mpv went on to the entry it had: the finished one goes.
+    fn advanced_next(&self, player: Player, next: Option<dj::Slot>) -> Task<Message> {
+        let prepare = self.prepare_next(player.clone(), next);
+        Task::perform(
+            async move {
+                player.advanced(None).await.map_err(err)?;
+                prepare.await
+            },
+            Message::PlayerDone,
+        )
     }
 
     fn player_task<F, Fut>(&self, f: F) -> Task<Message>
@@ -3392,24 +3423,8 @@ impl Listen {
                 let Some(player) = self.decks.active_player() else { return Task::none() };
                 // First: a DJ transition planned into the next song keeps mpv's next slot empty.
                 let changed = self.on_track_changed();
-                let sources = self.sources.clone();
-                let subs = self.substitutes.clone();
                 let next = if self.mix.owns_next() { None } else { self.next_slot() };
-                let rotate = Task::perform(
-                    async move {
-                        // A failed prepare leaves mpv's next slot empty; `keep_going`
-                        // starts that song when the current one ends.
-                        let track = match dj::resolve_slot(&sources, &subs, next).await {
-                            Ok(track) => track,
-                            Err(e) => {
-                                tracing::warn!("could not prepare the next song: {e}");
-                                None
-                            }
-                        };
-                        player.advanced(track.as_ref()).await.map_err(err)
-                    },
-                    Message::PlayerDone,
-                );
+                let rotate = self.advanced_next(player, next);
                 return Task::batch([
                     rotate,
                     match current {
@@ -4710,25 +4725,22 @@ impl Listen {
                         let volume = self.effective_volume();
                         self.fader.last_sent = Some(volume);
                         let start = self.resume_at.take().filter(|(t, _)| *t == token).map(|(_, at)| at);
-                        let sources = self.sources.clone();
-                        let subs = self.substitutes.clone();
-                        // A planned DJ transition brings the next song in on the other deck.
-                        let upcoming =
-                            if next.is_none() && !self.mix.owns_next() { self.next_slot() } else { None };
-                        let live = self.live_token.clone();
-                        let play = self.player_task(move |p| async move {
-                            p.set_volume(volume).await?;
-                            p.play_from(&current, next.as_ref(), start).await?;
-                            // Prefetch the next track for a gapless transition, unless
-                            // the user moved on meanwhile.
-                            if let Ok(Some(track)) = dj::resolve_slot(&sources, &subs, upcoming).await
-                                && live.load(std::sync::atomic::Ordering::SeqCst) == token
-                            {
-                                p.set_next(Some(&track)).await?;
-                            }
-                            Ok(())
+                        let Some(player) = self.decks.active_player() else { return plan };
+                        // Prefetch the next track for a gapless transition. A planned DJ transition brings
+                        // it in on the other deck.
+                        let prepare = next.is_none().then(|| {
+                            let upcoming = if self.mix.owns_next() { None } else { self.next_slot() };
+                            self.prepare_next(player.clone(), upcoming)
                         });
-                        return Task::batch([plan, play]);
+                        let play = async move {
+                            player.set_volume(volume).await.map_err(err)?;
+                            player.play_from(&current, next.as_ref(), start).await.map_err(err)?;
+                            match prepare {
+                                Some(prepare) => prepare.await,
+                                None => Ok(()),
+                            }
+                        };
+                        return Task::batch([plan, Task::perform(play, Message::PlayerDone)]);
                     }
                     Err(e) => return self.playback_failed(e),
                 }
