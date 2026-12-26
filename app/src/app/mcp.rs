@@ -1032,6 +1032,7 @@ impl Listen {
                             super::menu::TargetSongs::Fetch(fetch) => fetch.await?,
                         };
                         let mut ids: Vec<String> = songs.into_iter().map(|s| s.id).collect();
+                        let asked = ids.len();
                         let _turn = turn.lock().await;
                         if skip {
                             let have = source.playlist_songs(&id).await.map_err(|e| e.to_string())?;
@@ -1041,7 +1042,7 @@ impl Listen {
                         if !ids.is_empty() {
                             source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())?;
                         }
-                        Ok(json!({ "added_songs": ids.len() }))
+                        Ok(json!({ "added_songs": ids.len(), "skipped": asked - ids.len() }))
                     },
                     move |r| answer(reply.clone(), vec![], r, true),
                 )
@@ -1376,7 +1377,7 @@ mod tests {
         let five = album(&["1", "2", "3", "4", "5"]);
         let refs = known(&mut s, vec![Item::Song(song("x")), Item::Album(five), Item::Song(song("y"))]);
         let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
-        assert_eq!(r["added_songs"], 7);
+        assert_eq!((&r["added_songs"], &r["skipped"]), (&json!(7), &json!(0)));
         assert_eq!(server.ids("p"), ["a", "x", "1", "2", "3", "4", "5", "y"], "in the order of the refs");
 
         // The songs of the second one can't be read: nothing is added, and the answer says so.
@@ -1391,7 +1392,7 @@ mod tests {
         s.config.settings.lists.skip_duplicates = true;
         let refs = known(&mut s, vec![Item::Album(album(&["1", "2", "new"]))]);
         let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs })).unwrap();
-        assert_eq!(r["added_songs"], 1);
+        assert_eq!((&r["added_songs"], &r["skipped"]), (&json!(1), &json!(2)));
         server.refuses.store(true, Ordering::SeqCst);
         let refs = known(&mut s, vec![Item::Album(album(&["8"]))]);
         let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
