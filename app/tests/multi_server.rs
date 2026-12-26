@@ -238,3 +238,54 @@ fn a_rescan_does_not_close_the_sign_in_page() {
     let _ = state.update(Message::Connected(a, Ok(SourceHandle(source("a")))));
     assert!(state.needs_login());
 }
+
+/// Folder "a" is browsed, "b" is not connected. Whatever is connected, and however it ends: what is still
+/// being connected says so, and nothing else does.
+#[test]
+fn every_connect_ends() {
+    let id = |s: &str| ServerId(s.into());
+    let ok = |s: &str| Message::Connected(ServerId(s.into()), Ok(SourceHandle(source(s))));
+    let failed = |s: &str| Message::Connected(ServerId(s.into()), Err("no answer".into()));
+    let rescan = |s: &str| Message::RescanServer(ServerId(s.into()), false);
+    let switch = |s: &str| Message::SwitchServer(ServerId(s.into()));
+    // What happens, which servers are still being connected, which one is browsed.
+    type Row = (Vec<Message>, &'static str, Option<&'static str>);
+    let rows: Vec<Row> = vec![
+        (vec![rescan("a")], "a", Some("a")),
+        (vec![rescan("a"), ok("a")], "", Some("a")),
+        (vec![rescan("a"), failed("a")], "", Some("a")),
+        (vec![switch("b")], "b", Some("a")),
+        (vec![switch("b"), ok("b")], "", Some("a")),
+        (vec![switch("b"), failed("b")], "", Some("a")),
+        (vec![rescan("b")], "b", Some("a")),
+        (vec![rescan("b"), ok("b")], "", Some("a")),
+        (vec![rescan("b"), failed("b")], "", Some("a")),
+        // Two at once.
+        (vec![rescan("a"), switch("b")], "ab", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("b")], "a", Some("a")),
+        (vec![rescan("a"), switch("b"), failed("b")], "a", Some("a")),
+        (vec![rescan("a"), switch("b"), ok("a")], "b", Some("a")),
+        (vec![rescan("a"), switch("b"), failed("a")], "b", Some("a")),
+        (vec![switch("b"), rescan("a"), ok("a"), ok("b")], "", Some("a")),
+        // Another one is browsed meanwhile.
+        (vec![rescan("a"), ok("b"), switch("b")], "a", Some("b")),
+        (vec![rescan("a"), ok("b"), switch("b"), ok("a")], "", Some("b")),
+    ];
+    let mut wrong = Vec::new();
+    for (messages, connecting, browsed) in rows {
+        let what = format!("{messages:?}").replace("ServerId", "");
+        let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+        state.config.servers = vec![local("a"), local("b")];
+        let _ = state.update(ok("a"));
+        for m in messages {
+            let _ = state.update(m);
+        }
+        let now: String = ["a", "b"].into_iter().filter(|s| state.still_connecting(&id(s))).collect();
+        let active = state.config.active_server.as_ref().map(|s| s.0.as_str());
+        let idle = connecting.is_empty();
+        if now != connecting || active != browsed || (idle && state.connecting) {
+            wrong.push(format!("{what}: connecting {now:?} ({}), browsed {active:?}", state.connecting));
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));
+}

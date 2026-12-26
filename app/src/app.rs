@@ -631,6 +631,8 @@ pub struct Listen {
     pub connecting: bool,
     /// Servers being connected behind the browsed one.
     connecting_behind: std::collections::HashSet<ServerId>,
+    /// The server `connecting` is about (`None`: the active one).
+    connecting_to: Option<ServerId>,
     pub images: Images,
     http: reqwest::Client,
     /// For servers set to ignore certificate errors (artwork).
@@ -1318,6 +1320,7 @@ impl Listen {
             item: item::ItemState::default(),
             connecting: false,
             connecting_behind: Default::default(),
+            connecting_to: None,
             http,
             insecure_http,
             decks: decks::Decks::default(),
@@ -1872,6 +1875,31 @@ impl Listen {
         self.config.music_dirs.remove(&id.0);
         self.sources.remove(id);
         self.library_cache.remove(id);
+        self.connect_ended(id);
+    }
+
+    /// The user waits for `id` now; one waited for before goes on in the background.
+    fn connect_begins(&mut self, id: &ServerId) {
+        self.connecting_goes_behind();
+        self.connecting_behind.remove(id);
+        self.connecting = true;
+        self.connecting_to = Some(id.clone());
+    }
+
+    /// Nobody waits for a server any more.
+    fn connecting_goes_behind(&mut self) {
+        self.connecting = false;
+        self.connecting_behind.extend(self.connecting_to.take());
+    }
+
+    /// `id` is connected, failed or removed. Returns whether it was connected in the background.
+    fn connect_ended(&mut self, id: &ServerId) -> bool {
+        let behind = self.connecting_behind.remove(id);
+        if self.connecting_to.as_ref().map_or(!behind, |to| to == id) {
+            self.connecting = false;
+            self.connecting_to = None;
+        }
+        behind
     }
 
     /// Reconnects on start-up: the active server first, the others in the
@@ -1907,7 +1935,7 @@ impl Listen {
             self.servers.failure = Some(servers::Failure::Credentials { id });
             return Task::none();
         };
-        self.connecting = true;
+        self.connect_begins(&id);
         let options = self.config.options_of(&id);
         Task::perform(
             async move {
@@ -1983,8 +2011,7 @@ impl Listen {
             self.servers.failure = Some(servers::Failure::Credentials { id });
             return Task::none();
         };
-        self.connecting = true;
-        self.connecting_behind.remove(&id);
+        self.connect_begins(&id);
         let options = self.config.options_of(&id);
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
             Message::Connected(id.clone(), r)
@@ -2328,7 +2355,7 @@ impl Listen {
         // Analyse this server's library in the background (Navidrome only).
         self.analysis_crawl();
         self.adding_server = false;
-        self.connecting = false;
+        self.connecting_goes_behind();
         self.search.reset();
         self.back.clear();
         self.forward.clear();
@@ -4325,7 +4352,7 @@ impl Listen {
                 self.login.error = Some(e);
             }
             Message::Connected(id, Ok(handle)) => {
-                self.connecting_behind.remove(&id);
+                self.connect_ended(&id);
                 // What is kept of its library was read before.
                 self.lists.forget_albums(&id);
                 if let Some((library, ..)) = self.library_cache.get_mut(&id) {
@@ -4357,7 +4384,6 @@ impl Listen {
                     None => self.source.is_none(),
                 };
                 let task = if browse {
-                    self.connecting = false;
                     self.on_connected(id.clone(), handle.0)
                 } else {
                     // A background connection: available for switching and playback.
@@ -4368,11 +4394,7 @@ impl Listen {
             }
             Message::Connected(id, Err(e)) => {
                 // Not the server the user chose: only a song may have waited for it.
-                let behind =
-                    self.connecting_behind.remove(&id) && self.config.active_server.as_ref() != Some(&id);
-                if !behind {
-                    self.connecting = false;
-                }
+                let behind = self.connect_ended(&id) && self.config.active_server.as_ref() != Some(&id);
                 let go_on = self.connecting_failed(&id, &e, !behind);
                 // A YouTube Music sign-in that no longer works: its offline copies go.
                 if e.starts_with("authentication failed")
@@ -4409,7 +4431,6 @@ impl Listen {
             }
             Message::RescanServer(id, full) => {
                 if self.config.active_server.as_ref() == Some(&id) {
-                    self.connecting = true;
                     return self.connect_server_mode(id, full);
                 }
                 return self.connect_background_mode(id, full);

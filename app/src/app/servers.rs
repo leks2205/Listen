@@ -495,7 +495,6 @@ impl Listen {
     pub(super) fn reconnect(&mut self, id: ServerId) -> Task<Message> {
         if self.config.active_server.as_ref() == Some(&id) || self.source.is_none() {
             self.config.active_server = Some(id.clone());
-            self.connecting = true;
             return self.connect_server(id);
         }
         self.connect_background(id)
