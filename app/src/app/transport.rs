@@ -12,7 +12,7 @@ use listen_core::model::{ServerId, Song, SourceKind};
 use listen_core::queue::{Queue, Repeat};
 use listen_source::{MusicSource, SourceError};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Songs fetched for the shuffle-all button.
 const SHUFFLE_ALL_COUNT: usize = 100;
@@ -453,6 +453,7 @@ mod tests {
     use crate::playback::PlayerMsg;
     use crate::{Args, demo};
     use listen_player::PlayerEvent;
+    use std::time::Instant;
 
     fn boot() -> Listen {
         let (mut s, _) = Listen::boot(&Args { demo: true, ..Args::default() });
@@ -1467,7 +1468,7 @@ mod tests {
             assert_eq!(told(), ["stop"], "no second wait before the server was asked");
             s
         };
-        let mut s = hangs();
+        let s = hangs();
         assert_eq!(messages(&s), ["Could not reach "], "it does not answer: {:?}", s.away);
         assert!(s.waiting.is_some() && !s.playback.playing);
         // It answers: the song gets its retries.
