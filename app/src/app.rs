@@ -5040,7 +5040,11 @@ impl Listen {
             Message::Learn(m) => return self.on_learn(m),
             Message::Sidebar(m) => return self.on_sidebar(m),
             Message::LyricsLoaded(id, lyrics) => {
-                return self.on_lyrics(lyrics_state::LyricsMsg::Loaded(id, lyrics.into_iter().collect()));
+                if self.lyrics_song.as_ref() != Some(&id) {
+                    return Task::none();
+                }
+                let found = lyrics.into_iter().collect();
+                return self.on_lyrics(lyrics_state::LyricsMsg::Loaded(self.lyrics_ui.lookup, found));
             }
             Message::Lyrics(msg) => return self.on_lyrics(msg),
             Message::Spectrum(frame) => {

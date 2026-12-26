@@ -210,11 +210,11 @@ fn romaji_appears_under_kana_lines() {
 #[test]
 fn version_picker_switches_between_found_lyrics() {
     let mut s = boot();
-    let id = s.queue.current().unwrap().song.id.clone();
+    let lookup = s.lyrics_ui.lookup;
     let a = listen_lyrics::parse_lrc("[00:01.00]From the server");
     let mut b = listen_lyrics::parse_lrc("[00:01.00]From lrclib");
     b.provider = "lrclib.net".into();
-    let _ = s.update(Message::Lyrics(LyricsMsg::Loaded(id, vec![a, b])));
+    let _ = s.update(Message::Lyrics(LyricsMsg::Loaded(lookup, vec![a, b])));
     assert!(has_text(&s, "From the server"));
     let _ = s.update(Message::Lyrics(LyricsMsg::Version(1)));
     assert!(has_text(&s, "From lrclib"));
@@ -285,8 +285,9 @@ fn the_mpris_text_is_lrc_for_synced_and_plain_otherwise() {
 fn lyrics_changes_bump_the_revision_mpris_watches() {
     let mut s = boot();
     let before = s.lyrics_ui.rev;
-    let id = s.queue.current().unwrap().song.id.clone();
-    let _ = s.update(Message::Lyrics(LyricsMsg::Loaded(id, vec![listen_lyrics::parse_lrc("[00:01.00]x")])));
+    let lookup = s.lyrics_ui.lookup;
+    let _ =
+        s.update(Message::Lyrics(LyricsMsg::Loaded(lookup, vec![listen_lyrics::parse_lrc("[00:01.00]x")])));
     assert!(s.lyrics_ui.rev > before);
 }
 

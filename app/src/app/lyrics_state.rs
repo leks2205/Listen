@@ -45,6 +45,8 @@ impl Override {
 /// The search dialog.
 #[derive(Debug, Clone, Default)]
 pub struct SearchState {
+    /// The song it was opened for: the result is its, whatever plays by then.
+    song: Option<Song>,
     pub name: String,
     pub artist: String,
     pub loading: bool,
@@ -126,6 +128,8 @@ pub struct LyricsUi {
     /// Bumped when the shown lyrics change (MPRIS publishes them).
     pub rev: u64,
     token: u64,
+    /// The lookup whose answer is awaited: [`LyricsMsg::Loaded`] of an older one is dropped.
+    pub lookup: u64,
     /// The translation provider's API key, as kept in the secret store (`Listen::translation_api_key`).
     translation_key: String,
 }
@@ -165,6 +169,7 @@ impl LyricsUi {
             viewport: None,
             rev: 0,
             token: 0,
+            lookup: 0,
             translation_key: String::new(),
         }
     }
@@ -318,8 +323,8 @@ impl LyricsSetting {
 /// The lyrics view's messages.
 #[derive(Debug, Clone)]
 pub enum LyricsMsg {
-    /// The lookup for a song finished: what it found, the shown one first.
-    Loaded(String, Vec<Lyrics>),
+    /// A lookup ([`LyricsUi::lookup`]) finished: what it found, the shown one first.
+    Loaded(u64, Vec<Lyrics>),
     /// Offset buttons: ±50 ms.
     OffsetStep(i32),
     OffsetInput(String),
@@ -394,7 +399,9 @@ impl Listen {
         self.lyric_active = None;
         let Some(song) = self.queue.current().map(|i| i.song.clone()) else {
             self.lyrics = None;
+            self.lyrics_song = None;
             self.lyrics_ui.candidates.clear();
+            self.drop_lyrics_lookup();
             return Task::none();
         };
         if self.lyrics_song.as_deref() == Some(song.id.as_str()) {
@@ -404,7 +411,15 @@ impl Listen {
         self.lookup_lyrics(song)
     }
 
+    /// An answer still on its way is not wanted any more. Returns the number of the next lookup.
+    fn drop_lyrics_lookup(&mut self) -> u64 {
+        self.lyrics_loading = false;
+        self.lyrics_ui.lookup = self.lyrics_ui.next_token();
+        self.lyrics_ui.lookup
+    }
+
     fn lookup_lyrics(&mut self, song: Song) -> Task<Message> {
+        let lookup = self.drop_lyrics_lookup();
         self.lyrics = None;
         self.lyric_active = None;
         let key = Self::server_song_key(&song);
@@ -436,7 +451,6 @@ impl Listen {
         let prefer_local = s.prefer_local;
         let source = self.sources.get(&song.server_id).cloned();
         let http = self.http.clone();
-        let id = song.id.clone();
         Task::perform(
             async move {
                 if let Some(hit) = ovr.as_ref().and_then(Override::hit)
@@ -460,7 +474,7 @@ impl Listen {
                 }
                 found
             },
-            move |found| Message::Lyrics(LyricsMsg::Loaded(id.clone(), found)),
+            move |found| Message::Lyrics(LyricsMsg::Loaded(lookup, found)),
         )
     }
 
@@ -748,8 +762,8 @@ impl Listen {
 
     pub(crate) fn on_lyrics(&mut self, msg: LyricsMsg) -> Task<Message> {
         match msg {
-            LyricsMsg::Loaded(id, found) => {
-                if self.lyrics_song.as_deref() != Some(id.as_str()) {
+            LyricsMsg::Loaded(lookup, found) => {
+                if self.lyrics_ui.lookup != lookup {
                     return Task::none();
                 }
                 self.lyrics_loading = false;
@@ -891,11 +905,12 @@ impl Listen {
                 return Task::batch([self.load_glosses(), self.load_vocab()]);
             }
             LyricsMsg::SearchOpen => {
-                let (name, artist) = self
-                    .lyrics_song_now()
+                let song = self.lyrics_song_now();
+                let (name, artist) = song
+                    .as_ref()
                     .map(|s| (s.title.clone(), s.artists.first().map(|a| a.name.clone()).unwrap_or_default()))
                     .unwrap_or_default();
-                self.lyrics_ui.search = Some(SearchState { name, artist, ..SearchState::default() });
+                self.lyrics_ui.search = Some(SearchState { song, name, artist, ..SearchState::default() });
                 self.open_modal(SEARCH_MODAL);
                 return self.run_lyrics_search();
             }
@@ -954,8 +969,7 @@ impl Listen {
             }
             LyricsMsg::SearchApply => {
                 let Some(s) = self.lyrics_ui.search.take() else { return Task::none() };
-                let (Some(hit), Some(song)) =
-                    (s.selected.and_then(|i| s.hits.get(i)).cloned(), self.lyrics_song_now())
+                let (Some(hit), Some(song)) = (s.selected.and_then(|i| s.hits.get(i)).cloned(), s.song)
                 else {
                     return Task::none();
                 };
@@ -971,9 +985,13 @@ impl Listen {
                     }),
                 );
                 self.close_modal();
+                if self.lyrics_song_now().is_none_or(|now| Self::server_song_key(&now) != key) {
+                    return Task::none();
+                }
                 self.lyrics_song = Some(song.id.clone());
                 // The preview is already the lyrics: show it right away.
                 if let Some(l) = s.preview {
+                    self.drop_lyrics_lookup();
                     self.lyrics_ui.candidates = vec![l];
                     self.show_candidate(0);
                     return self.scroll_lyrics();
@@ -1183,5 +1201,89 @@ mod tests {
         assert_eq!(ui.offset_ms(&s), 120);
         s.delay_ms = 0;
         assert_eq!(ui.offset_ms(&s), 0);
+    }
+
+    use crate::app::test_server::{Server, connected, run, song};
+
+    /// Song "1" plays, "2" is next. No provider is on: only the test server is asked.
+    fn playing() -> (Listen, Arc<Server>) {
+        let (mut s, server) = connected(&[]);
+        s.config.settings.lyrics.sources.clear();
+        s.queue.set(vec![song("1"), song("2")], 0);
+        (s, server)
+    }
+
+    fn play(s: &mut Listen, row: usize) {
+        s.queue.set(vec![song("1"), song("2")], row);
+    }
+
+    fn shown(s: &Listen) -> Option<&str> {
+        s.lyrics.as_ref().map(|l| l.lines[0].text.as_str())
+    }
+
+    fn say(s: &mut Listen, msg: LyricsMsg) -> Task<Message> {
+        s.update(Message::Lyrics(msg))
+    }
+
+    /// The search dialog of the playing song with a result picked, and its preview when `previewed`.
+    fn picked(s: &mut Listen, previewed: bool) {
+        let _ = say(s, LyricsMsg::SearchOpen);
+        let hit = SearchHit {
+            source: Source::NetEase,
+            id: "42".into(),
+            artist: "A".into(),
+            name: "T".into(),
+            synced: Some(true),
+            score: 0.1,
+        };
+        let lyrics = fetch::lyrics_from_text("[00:01.00]picked", &hit);
+        let token = |s: &Listen| s.lyrics_ui.search.as_ref().unwrap().token;
+        let _ = say(s, LyricsMsg::SearchResults(token(s), vec![hit]));
+        let _ = say(s, LyricsMsg::SearchPick(0));
+        if previewed {
+            let _ = say(s, LyricsMsg::Preview(token(s), Some(lyrics)));
+        }
+    }
+
+    #[test]
+    fn a_picked_result_belongs_to_the_song_the_search_was_opened_for() {
+        for previewed in [true, false] {
+            let (mut s, _) = playing();
+            let lookup = s.load_lyrics();
+            run(&mut s, lookup);
+            picked(&mut s, previewed);
+            play(&mut s, 1);
+            let lookup = s.load_lyrics();
+            run(&mut s, lookup);
+            let lookup = say(&mut s, LyricsMsg::SearchApply);
+            run(&mut s, lookup);
+            assert!(s.lyrics_ui.override_for("nd:1").is_some(), "previewed: {previewed}");
+            assert!(s.lyrics_ui.override_for("nd:2").is_none(), "previewed: {previewed}");
+            assert_eq!(shown(&s), Some("words of 2"), "the playing song keeps its own");
+            assert!(s.lyrics_ui.search.is_none() && s.overlay.modal.is_none());
+        }
+        // Still playing: it is shown at once.
+        let (mut s, _) = playing();
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchApply);
+        assert_eq!(shown(&s), Some("picked"));
+    }
+
+    #[test]
+    fn a_slow_lookup_does_not_replace_what_was_chosen_meanwhile() {
+        let (mut s, _) = playing();
+        let slow = s.load_lyrics();
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchApply);
+        assert!(!s.lyrics_loading);
+        run(&mut s, slow);
+        assert_eq!(shown(&s), Some("picked"));
+
+        let (mut s, _) = playing();
+        let slow = s.load_lyrics();
+        s.queue.clear();
+        let _ = s.load_lyrics();
+        run(&mut s, slow);
+        assert_eq!((shown(&s), s.lyrics_loading), (None, false), "nothing plays any more");
     }
 }

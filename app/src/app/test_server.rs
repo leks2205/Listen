@@ -205,6 +205,10 @@ impl MusicSource for Server {
     async fn set_item_rating(&self, kind: ItemKind, id: &str, stars: u8) -> listen_source::Result<()> {
         self.told(format!("{kind:?} {id} {stars}")).await
     }
+    async fn lyrics(&self, song: &Song) -> listen_source::Result<Option<listen_core::model::Lyrics>> {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        Ok(Some(listen_lyrics::parse_lrc(&format!("[00:01.00]words of {}", song.id))))
+    }
     async fn stream(&self, _: &Song) -> listen_source::Result<StreamSource> {
         Err(SourceError::Unsupported)
     }
