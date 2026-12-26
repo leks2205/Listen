@@ -146,6 +146,25 @@ fn remote_text_fields_validate_before_saving() {
     assert!(!saved.contains("hunter2"), "the password never goes into the settings file");
 }
 
+/// User name and password are one login: Enter in either field takes both, as typed.
+#[test]
+fn enter_in_one_login_field_saves_the_other_one_too() {
+    for enter in [Field::RemotePassword, Field::RemoteUser] {
+        let mut s = player();
+        for (field, text) in [(Field::RemoteUser, "alex"), (Field::RemotePassword, "pw")] {
+            let _ = s.update(Message::Integrations(IntegrationsMsg::Input(field, text.into())));
+        }
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Save(enter)));
+        assert_eq!(s.config.settings.integrations.remote.username, "alex", "Enter in {enter:?}");
+        assert!(s.integ.remote_password_set(), "Enter in {enter:?}");
+        // Only typed fields are saved: Enter in one of them keeps the other one's value.
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Input(Field::RemoteUser, "sam".into())));
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Save(Field::RemoteUser)));
+        assert_eq!(s.config.settings.integrations.remote.username, "sam");
+        assert!(s.integ.remote_password_set());
+    }
+}
+
 fn run(rt: &tokio::runtime::Runtime, task: iced::Task<Message>) -> Vec<Message> {
     let Some(mut stream) = iced_runtime::task::into_stream(task) else { return vec![] };
     rt.block_on(async move {

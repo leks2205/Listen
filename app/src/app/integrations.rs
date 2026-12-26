@@ -370,23 +370,27 @@ impl Listen {
                 }
                 self.toast_error("The address must be an IP address such as 0.0.0.0 or 127.0.0.1.".into());
             }
-            Field::RemoteUser => {
-                let Some(text) = i.user.take() else { return Task::none() };
-                self.config.settings.integrations.remote.username = text.trim().to_string();
-                self.save_config();
-                return self.remote_apply();
-            }
-            Field::RemotePassword => {
-                let Some(text) = i.password.take() else { return Task::none() };
-                if let Some(secrets) = self.secrets.as_ref().filter(|_| !self.ephemeral) {
-                    let id = ServerId(REMOTE_SECRET.into());
-                    if text.is_empty() {
-                        secrets.delete(&id);
-                    } else {
-                        secrets.set(&id, &text);
-                    }
+            // One login: Enter in either field takes both, as far as they were typed in.
+            Field::RemoteUser | Field::RemotePassword => {
+                let (user, password) = (i.user.take(), i.password.take());
+                if user.is_none() && password.is_none() {
+                    return Task::none();
                 }
-                self.integ.remote.password = text;
+                if let Some(text) = user {
+                    self.config.settings.integrations.remote.username = text.trim().to_string();
+                    self.save_config();
+                }
+                if let Some(text) = password {
+                    if let Some(secrets) = self.secrets.as_ref().filter(|_| !self.ephemeral) {
+                        let id = ServerId(REMOTE_SECRET.into());
+                        if text.is_empty() {
+                            secrets.delete(&id);
+                        } else {
+                            secrets.set(&id, &text);
+                        }
+                    }
+                    self.integ.remote.password = text;
+                }
                 return self.remote_apply();
             }
             Field::LastfmKey => {
