@@ -656,6 +656,16 @@ pub fn is_playlist_songs_missing(e: &SourceError) -> bool {
     matches!(e, SourceError::Other(text) if text == PLAYLIST_SONGS_MISSING)
 }
 
+/// Ids of playlists that differ from the others ([`MusicSource::playlist_marks`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlaylistMarks {
+    /// See [`MusicSource::smart_playlist_ids`].
+    pub smart: Vec<String>,
+    /// Those with a cover that was uploaded ([`Capabilities::PLAYLIST_IMAGE`]); the others show one the server
+    /// made from their songs. Empty where nothing tells them apart.
+    pub uploaded_covers: Vec<String>,
+}
+
 /// A Navidrome smart playlist as the editor saves and loads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SmartPlaylistDef {
@@ -858,10 +868,9 @@ pub trait MusicSource: Send + Sync {
     async fn smart_playlist_ids(&self) -> Result<Vec<String>> {
         Ok(vec![])
     }
-    /// Ids of the playlists with a cover that was uploaded ([`Capabilities::PLAYLIST_IMAGE`]); the others
-    /// show one the server made from their songs. Empty where nothing tells them apart.
-    async fn uploaded_playlist_covers(&self) -> Result<Vec<String>> {
-        Ok(vec![])
+    /// What only the server's own list of the playlists tells, asked for once.
+    async fn playlist_marks(&self) -> Result<PlaylistMarks> {
+        Ok(PlaylistMarks { smart: self.smart_playlist_ids().await?, ..PlaylistMarks::default() })
     }
     async fn create_smart_playlist(&self, def: &SmartPlaylistDef) -> Result<Playlist> {
         let _ = def;

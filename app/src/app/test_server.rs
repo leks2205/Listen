@@ -175,8 +175,9 @@ impl MusicSource for Server {
         self.playlists.lock().unwrap().retain(|(p, _)| p.id != id);
         Ok(())
     }
-    async fn uploaded_playlist_covers(&self) -> listen_source::Result<Vec<String>> {
-        Ok(self.covers.lock().unwrap().clone())
+    async fn playlist_marks(&self) -> listen_source::Result<listen_source::PlaylistMarks> {
+        let uploaded_covers = self.covers.lock().unwrap().clone();
+        Ok(listen_source::PlaylistMarks { uploaded_covers, ..Default::default() })
     }
     async fn upload_playlist_image(&self, id: &str, _: &[u8], _: &str) -> listen_source::Result<()> {
         self.told(format!("cover {id}")).await?;

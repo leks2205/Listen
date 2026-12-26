@@ -4960,11 +4960,7 @@ impl Listen {
                 let refs: Vec<ImageRef> = list.iter().filter_map(|p| p.image.clone()).collect();
                 self.library.playlists = list;
                 self.playlists_changed();
-                return Task::batch([
-                    self.request_images(refs.iter().map(Some)),
-                    self.smart_ids_task(),
-                    self.uploaded_covers_task(),
-                ]);
+                return Task::batch([self.request_images(refs.iter().map(Some)), self.playlist_marks_task()]);
             }
             Message::PlaylistsLoaded(Err(e)) => {
                 // Asked for on every start and switch: only the page says so.

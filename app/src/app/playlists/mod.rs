@@ -179,8 +179,6 @@ pub enum PlaylistPageMsg {
     CoverPicked(Option<PendingImage>),
     CoverDelete,
     CoverDone(Result<String, String>),
-    /// The playlists with an uploaded cover.
-    UploadedCovers(Result<Vec<String>, String>),
     // ---- the picker
     PickerSearch(String),
     SkipDuplicates(bool),

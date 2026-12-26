@@ -188,8 +188,12 @@ async fn reads_rules_and_lists_the_smart_ones() {
 #[tokio::test]
 async fn lists_the_playlists_with_an_uploaded_cover() {
     for (navidrome, uploaded) in [(true, vec!["b"]), (false, vec![])] {
-        let s = connect(&fake(navidrome, false).await).await;
-        assert_eq!(s.uploaded_playlist_covers().await.unwrap(), uploaded);
+        let f = fake(navidrome, false).await;
+        let marks = connect(&f).await.playlist_marks().await.unwrap();
+        // The smart ones have a cover uploaded here, too.
+        assert!(marks.uploaded_covers == uploaded && marks.smart == uploaded, "{marks:?}");
+        let asked = f.seen.lock().unwrap().iter().filter(|r| r.path == "/api/playlist").count();
+        assert_eq!(asked, uploaded.len(), "one list tells both");
     }
 }
 
