@@ -69,6 +69,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
 | `overlay::fit_body` | `app/src/ui/overlay.rs` | the body of a dialog that is not built through `Modal`: keeps the buttons inside a low window |
 | `field_width` | `app/src/ui/settings/mod.rs` | a settings text field with buttons beside it |
+| `Listen::asked`, `asked_by` | `app/src/app/asks.rs` | every Play or Add on songs that are fetched first: a later Play, Pause, Stop or Clear calls it off, added songs wait for a Play that is still coming |
 | `set_mark()`, `songs_mut()`, `albums_mut()`, `artists_mut()` | `app/src/app/likes.rs` | every heart, star and follow; a list with songs, albums or artists of its own must be added to the matching `*_mut`, or it keeps old hearts |
 | `connected()`, `run()`, `Server` | `app/src/app/test_server.rs` | app unit tests that need a music server: it can refuse changes and be changed by "another client"; `run` finishes a task and everything that follows from its answers |
 | `gpu()`, `iced_settings()`, `save_png()`, `layout` | `app/tests/common/` | app tests: hold `gpu()` while a `Simulator` lives, the app's iced settings, render-check PNGs (they compare nothing), `settle()` to feed produced messages back, click points from the app's layout constants (`shared_test_helpers.rs` checks) |

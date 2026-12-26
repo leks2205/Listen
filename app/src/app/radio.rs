@@ -331,8 +331,14 @@ impl Listen {
             RadioMsg::Search(s) => self.radio.search = s,
             RadioMsg::Sort(s) => self.radio.sort = Some(s),
             RadioMsg::Order => self.radio.desc = !self.radio.desc,
-            RadioMsg::Play(id) => return self.radio_play(&id),
-            RadioMsg::Stop => return self.radio_stop(),
+            RadioMsg::Play(id) => {
+                self.asks.player();
+                return self.radio_play(&id);
+            }
+            RadioMsg::Stop => {
+                self.asks.player();
+                return self.radio_stop();
+            }
             RadioMsg::Reopen(token) => return self.radio_reopen(token),
             RadioMsg::OpenCreate => {
                 self.radio.form = Some(StationForm::default());

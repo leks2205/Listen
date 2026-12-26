@@ -312,3 +312,32 @@ async fn a_stream_without_a_length_is_asked_for_once() {
     assert!(first.is_some_and(|p| p >= Duration::from_millis(1900)), "{seen:?}");
     player.mpv().command(serde_json::json!(["quit"])).await.ok();
 }
+
+/// mpv tells of `idle-active` only what it finds when it looks: a stop with a load right behind it can go by
+/// without a word. The end of the new song still has to be reported.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_is_reported_after_a_stop_with_a_new_song_right_behind_it() {
+    let Some(binary) = mpv_binary() else {
+        eprintln!("SKIPPED the_end_is_reported_after_a_stop_with_a_new_song_right_behind_it: mpv not found");
+        return;
+    };
+    let dir = std::env::temp_dir().join(format!("listen-player-restart-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (long, short) = (dir.join("long.wav"), dir.join("short.wav"));
+    write_wav(&long, 20.0, 330.0);
+    write_wav(&short, 0.5, 440.0);
+    let (long, short) = (Track::url(long.to_string_lossy()), Track::url(short.to_string_lossy()));
+
+    let opts = MpvOptions { binary, null_audio: true, ..Default::default() };
+    let (player, mut rx) = Player::spawn(&opts).await.expect("mpv starts");
+    for round in 0..5 {
+        eprintln!("round {round}");
+        player.play(&long, None).await.unwrap();
+        wait_for(&mut rx, &PlayerEvent::Restarted).await;
+        player.stop().await.unwrap();
+        player.play(&short, None).await.unwrap();
+        wait_for(&mut rx, &PlayerEvent::Ended).await;
+        assert!(player.is_idle());
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

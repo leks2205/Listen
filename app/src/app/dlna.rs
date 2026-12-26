@@ -3,6 +3,7 @@
 //! `GetPositionInfo` / `GetTransportInfo` are polled each second. DJ transitions and the AI DJ's
 //! voice are off while casting.
 
+use super::transport::END_TOLERANCE;
 use super::{Listen, Message, err};
 use iced::Task;
 use listen_core::model::{Song, SourceKind};
@@ -21,6 +22,9 @@ const SCAN_FOR: Duration = Duration::from_secs(3);
 pub const DLNA_MAX_POLL_FAILS: u8 = 5;
 /// A STOPPED this soon after loading is the renderer still switching tracks, not the song's end.
 const END_SETTLE: Duration = Duration::from_secs(2);
+/// A device that took a song and still says STOPPED after this long cannot play it (its server is away, a
+/// format it does not know). While it fetches the song most say TRANSITIONING, some STOPPED.
+const START_LIMIT: Duration = Duration::from_secs(30);
 /// A song is not seeked into below this (the click that started it was a start).
 const MIN_RESUME: Duration = Duration::from_secs(3);
 
@@ -53,6 +57,8 @@ pub struct Cast {
     vol_busy: bool,
     vol_pending: Option<u8>,
     loaded_at: Option<Instant>,
+    /// The song did not begin in time. It is still watched: the device may begin after all.
+    given_up: bool,
 }
 
 /// What connecting found out.
@@ -261,6 +267,14 @@ impl Listen {
     pub fn dlna_settle_for_test(&mut self) {
         if let Some(cast) = self.dlna.cast.as_mut() {
             cast.loaded_at = None;
+        }
+    }
+
+    /// Test hook: the device took the current song this long ago.
+    #[doc(hidden)]
+    pub fn dlna_loaded_ago_for_test(&mut self, ago: Duration) {
+        if let Some(cast) = self.dlna.cast.as_mut() {
+            cast.loaded_at = Instant::now().checked_sub(ago);
         }
     }
 
@@ -506,6 +520,7 @@ impl Listen {
             vol_busy: false,
             vol_pending: None,
             loaded_at: None,
+            given_up: false,
         });
         self.toast_info(format!("Casting to {}", c.renderer.name));
         if self.queue.current().is_some() && was_playing {
@@ -528,6 +543,7 @@ impl Listen {
         cast.loaded = false;
         cast.loading = true;
         cast.seen_playing = false;
+        cast.given_up = false;
         cast.fails = 0;
         cast.polling = false;
         if start_at > Duration::ZERO {
@@ -613,11 +629,13 @@ impl Listen {
         };
         let Polled { state, info } = *polled;
         let settled = cast.loaded_at.is_none_or(|t| t.elapsed() > END_SETTLE);
-        let ended = matches!(state, TransportState::Stopped | TransportState::NoMedia)
-            && cast.seen_playing
-            && settled;
+        let stopped = matches!(state, TransportState::Stopped | TransportState::NoMedia);
+        let ended = stopped && cast.seen_playing && settled;
+        let never_began =
+            stopped && !cast.seen_playing && cast.loaded_at.is_some_and(|t| t.elapsed() > START_LIMIT);
         if matches!(state, TransportState::Playing | TransportState::Paused) {
             cast.seen_playing = true;
+            cast.given_up = false;
         }
         let mut tasks = Vec::new();
         if let Some(d) = info.duration {
@@ -636,18 +654,42 @@ impl Listen {
                     self.playback.position = pos;
                 }
             }
+            // The device went to sleep during a pause: the song stays where it is, Play hands it over again.
+            _ if ended && !self.playback.playing && !self.dlna_near_end() => self.dlna_unloaded(),
             _ if ended => tasks.push(self.dlna_song_ended()),
+            _ if never_began && self.playback.playing => {
+                let name = self.dlna_device().unwrap_or_default().to_string();
+                if let Some(c) = self.dlna.cast.as_mut() {
+                    c.given_up = true;
+                }
+                self.playback.playing = false;
+                let reason = crate::i18n::tr("request timed out");
+                self.toast_error(crate::i18n::trf("{} could not play this song: {}", &[&name, &reason]));
+                // Its answer would only be a second message about the same song.
+                tasks.push(self.dlna_call(|r| async move { r.stop().await }).discard());
+            }
             _ => {}
         }
         Task::batch(tasks)
     }
 
+    /// The device has no song any more: the next Play loads the current one.
+    fn dlna_unloaded(&mut self) {
+        if let Some(c) = self.dlna.cast.as_mut() {
+            c.seen_playing = false;
+            c.loaded = false;
+        }
+    }
+
+    /// The current song is as good as over.
+    fn dlna_near_end(&self) -> bool {
+        let length = self.playback.duration.or_else(|| self.queue.current().map(|i| i.song.duration));
+        length.is_some_and(|l| self.playback.position + END_TOLERANCE >= l)
+    }
+
     /// The renderer finished the song: the next one, or the end of the queue.
     pub(super) fn dlna_song_ended(&mut self) -> Task<Message> {
-        if let Some(cast) = self.dlna.cast.as_mut() {
-            cast.seen_playing = false;
-            cast.loaded = false;
-        }
+        self.dlna_unloaded();
         if self.queue.peek_next().is_none() {
             self.playback.playing = false;
             self.playback.position = Duration::ZERO;
@@ -670,7 +712,7 @@ impl Listen {
     /// Transport messages while casting. `Some` = handled here.
     pub(super) fn dlna_intercept(&mut self, message: &Message) -> Option<Task<Message>> {
         let cast = self.dlna.cast.as_ref()?;
-        let (loaded, loading) = (cast.loaded, cast.loading);
+        let (loaded, loading) = (cast.loaded && !cast.given_up, cast.loading);
         match message {
             Message::TogglePlay if self.queue.current().is_some() => {
                 if loading {
@@ -682,9 +724,13 @@ impl Listen {
                     // Nothing on the device yet (connected while paused, or the song ended).
                     let at = self.restored.take().unwrap_or(self.playback.position);
                     self.dlna.resume = Some(at).filter(|a| *a >= MIN_RESUME);
-                    return Some(self.start_current());
+                    // From the start it is a new play.
+                    return Some(if at.is_zero() { self.start_current() } else { self.start_again() });
                 }
                 let pause = self.playback.playing;
+                if let Some(c) = self.dlna.cast.as_mut().filter(|c| !pause && !c.seen_playing) {
+                    c.loaded_at = Some(Instant::now()); // it was stopped and begins again
+                }
                 self.playback.playing = !pause;
                 Some(
                     self.dlna_call(
@@ -734,10 +780,7 @@ impl Listen {
     /// Stops the renderer when the queue ends (called from `stop_player`).
     pub(super) fn dlna_stop_task(&mut self) -> Option<Task<Message>> {
         self.dlna.cast.as_ref()?;
-        if let Some(c) = self.dlna.cast.as_mut() {
-            c.seen_playing = false;
-            c.loaded = false;
-        }
+        self.dlna_unloaded();
         Some(self.dlna_call(|r| async move { r.stop().await }))
     }
 }

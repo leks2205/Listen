@@ -2,7 +2,7 @@
 //! "play all" of a query and saved queries (collections). UI in `ui/list/header.rs`; per-server options come
 //! from the source (`MusicSource::album_sorts` / `album_filters`, ...).
 
-use super::menu::{MenuAction, MenuMsg};
+use super::menu::MenuAction;
 use super::*;
 use crate::app::list::ListId;
 use listen_core::settings::{Collection, CollectionList, PlayBehavior};
@@ -1228,7 +1228,8 @@ impl Listen {
             _ => (self.album_page_query(0), self.song_page_query(0)),
         };
         self.toast_info("Loading the list…".into());
-        Task::perform(
+        let apply = self.menu_songs_msg(action.clone());
+        let fetch = Task::perform(
             async move {
                 let mut songs = if is_songs(&kind) {
                     fetch_all_songs(&*source, sq).await?
@@ -1241,8 +1242,9 @@ impl Listen {
                 }
                 Ok(songs)
             },
-            move |r: Result<Vec<Song>, String>| Message::Menu(MenuMsg::Songs(action.clone(), r)),
-        )
+            apply,
+        );
+        self.asked_by(&action, fetch)
     }
 }
 

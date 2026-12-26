@@ -580,10 +580,16 @@ impl Listen {
         tracing::warn!("AI DJ clip failed to play; skipping the break");
         self.drop_break();
         self.dj.caption = None;
-        Some(match self.queue.skip_next() {
-            Some(_) => self.start_current(),
-            None => self.stop_player(),
-        })
+        let paused = !self.playback.playing;
+        if self.queue.skip_next().is_none() {
+            return Some(self.stop_player());
+        }
+        let start = self.start_current();
+        if paused {
+            self.held = true; // the set waits, too
+            self.playback.playing = false;
+        }
+        Some(start)
     }
 
     /// What goes into mpv's "next" slot: the armed clip right before its
