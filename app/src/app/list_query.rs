@@ -375,6 +375,28 @@ pub fn is_genre_list(id: &ListId) -> bool {
 }
 
 impl ListQueries {
+    /// What was asked so far may still answer: those pages are loaded anew.
+    fn drop_answers(&mut self) {
+        self.albums_gen += 1;
+        self.songs_gen += 1;
+        self.artists_gen += 1;
+        self.genre_gen += 1;
+    }
+
+    /// [`Self::library_anew`] for a server that is not shown.
+    pub(super) fn parked_library_anew(&mut self, server: &ServerId) {
+        if let Some(q) = self.parked.get_mut(server) {
+            q.library_anew();
+        }
+    }
+
+    /// The library is read anew: sort, filters and search stay, the filters' choices are loaded again.
+    pub(super) fn library_anew(&mut self) {
+        self.drop_answers();
+        self.options_loaded = false;
+        self.tags_loaded = false;
+    }
+
     fn album_query(&self, id: &ListId) -> &Query<AlbumSort> {
         if is_genre_list(id) { &self.genre_albums } else { &self.albums }
     }
@@ -773,11 +795,31 @@ impl Listen {
         self.list_queries =
             parked.remove(to).unwrap_or_else(|| ListQueries::from_settings(&self.config.settings.lists));
         self.list_queries.parked = parked;
-        // What was asked before the switch may still answer: those pages are loaded anew.
-        self.list_queries.albums_gen += 1;
-        self.list_queries.songs_gen += 1;
-        self.list_queries.artists_gen += 1;
-        self.list_queries.genre_gen += 1;
+        self.list_queries.drop_answers();
+    }
+
+    /// The saved sort, order and filters were replaced with all settings: the lists take them over. The
+    /// other servers' libraries were loaded in the old order, so they are loaded anew when shown again.
+    pub(super) fn queries_replaced(&mut self) -> Task<Message> {
+        let new = ListQueries::from_settings(&self.config.settings.lists);
+        let q = &mut self.list_queries;
+        (q.albums, q.songs) = (new.albums, new.songs);
+        (q.genre_albums, q.genre_songs) = (new.genre_albums, new.genre_songs);
+        q.popup = None;
+        q.parked.clear();
+        self.library_cache.clear();
+        let mut tasks = Vec::new();
+        if !self.library.albums.is_empty() || self.library.albums_loading {
+            tasks.push(self.reload_list(&ListId::Albums));
+        }
+        if !self.library.songs.is_empty() || self.library.songs_loading {
+            tasks.push(self.reload_list(&ListId::Songs));
+        }
+        if let Some(name) = self.extra.genre.as_ref().map(|g| g.name.clone()) {
+            tasks.push(self.reload_list(&ListId::Genre(name.clone())));
+            tasks.push(self.reload_list(&ListId::GenreSongs(name)));
+        }
+        Task::batch(tasks)
     }
 
     /// Remembers the sort, order and filters of the lists across restarts.
@@ -1284,6 +1326,26 @@ mod tests {
         assert_eq!(q.option_search(OptionList::Tags), "");
         q.edit(&ListId::Albums, FilterEdit::OptionSearch(OptionList::Genres, "jazz".into()));
         assert_eq!(q.option_search(OptionList::Artists), "rock");
+    }
+
+    #[test]
+    fn the_filters_offer_what_a_scan_in_the_background_found() {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        let handle = |id: &ServerId| {
+            let source = listen_subsonic::Subsonic::new(id.clone(), "https://a.example", "me", "pw");
+            crate::app::SourceHandle(std::sync::Arc::new(source.unwrap()))
+        };
+        let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+        for id in [&a, &b] {
+            let _ = s.update(Message::Connected(id.clone(), Ok(handle(id))));
+        }
+        s.list_queries.options_loaded = true;
+        s.list_queries.albums.order = SortOrder::Descending;
+        let _ = s.update(Message::SwitchServer(b));
+        let _ = s.update(Message::Connected(a.clone(), Ok(handle(&a))));
+        let _ = s.update(Message::SwitchServer(a));
+        assert!(!s.list_queries.options_loaded, "asked again");
+        assert_eq!(s.list_queries.albums.order, SortOrder::Descending, "sort and filters stay");
     }
 
     #[test]

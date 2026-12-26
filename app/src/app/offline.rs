@@ -351,7 +351,7 @@ async fn download(
 /// Streams `url` into `part`; a server's error page is not audio.
 async fn fetch_url(http: &reqwest::Client, url: &str, part: &std::path::Path) -> Result<(), String> {
     use std::io::Write;
-    let mut resp = http.get(url).send().await.map_err(|e| e.without_url().to_string())?;
+    let mut resp = http.get(url).send().await.map_err(|e| listen_source::error_text(&e.without_url()))?;
     if !resp.status().is_success() {
         return Err(format!("the server answered HTTP {}", resp.status()));
     }

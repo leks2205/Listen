@@ -89,6 +89,13 @@ pub struct SidebarState {
 }
 
 impl SidebarState {
+    /// Playlist folders have other names or another look now: all are closed.
+    pub fn close_folders(&mut self) {
+        self.open_folders.clear();
+        self.nav_owned.clear();
+        self.nav_shared.clear();
+    }
+
     pub fn nav(&self, scope: Scope) -> &Vec<String> {
         match scope {
             Scope::Owned => &self.nav_owned,
@@ -495,9 +502,7 @@ impl Listen {
                 }
                 self.sb.separator_input = None;
                 sb.playlist_folder_separator = v;
-                self.sb.open_folders.clear();
-                self.sb.nav_owned.clear();
-                self.sb.nav_shared.clear();
+                self.sb.close_folders();
             }
             SidebarSetting::FolderView(v) => {
                 sb.playlist_folder_view = v;

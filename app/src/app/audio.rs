@@ -115,6 +115,12 @@ impl AudioState {
             comp_preset_name: String::new(),
         }
     }
+
+    /// The text fields show the settings again.
+    pub fn reset_fields(&mut self, p: &Playback) {
+        self.args = text_editor::Content::with_text(&p.mpv_extra_args.join("\n"));
+        self.sample_rate_input = None;
+    }
 }
 
 pub const SPEED_MIN: f32 = 0.5;
@@ -305,6 +311,12 @@ impl Listen {
         })
     }
 
+    /// The AI DJ's voice follows the music to the same output.
+    pub(super) fn voice_device(&mut self) -> Task<Message> {
+        let device = serde_json::json!(self.config.settings.playback.audio_device);
+        self.voice_task(move |v| async move { v.mpv().set_property("audio-device", device).await })
+    }
+
     pub(super) fn on_audio(&mut self, msg: AudioMsg) -> Task<Message> {
         use AudioMsg::*;
         let mut apply = false;
@@ -341,15 +353,12 @@ impl Listen {
                 return Task::none();
             }
             SetDevice(id) => {
-                self.config.settings.playback.audio_device = id.clone();
+                self.config.settings.playback.audio_device = id;
                 if matches!(self.audio.popup, Some(Popup::Devices(_))) {
                     self.audio.popup = None;
                 }
                 apply = true;
-                // The AI DJ's voice follows the music to the same output.
-                task = self.voice_task(move |v| async move {
-                    v.mpv().set_property("audio-device", serde_json::json!(id)).await
-                });
+                task = self.voice_device();
             }
             SetSpeed(v) => {
                 if self.speed_locked() {

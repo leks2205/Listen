@@ -296,6 +296,7 @@ async fn serve_remote(
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(10))
         .read_timeout(std::time::Duration::from_secs(20))
+        .redirect(listen_source::redirect_policy())
         .build()
         .map_err(std::io::Error::other)?;
     // HEAD is answered from a GET whose body is dropped: servers differ on HEAD.

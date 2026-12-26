@@ -335,9 +335,11 @@ impl Listen {
         }
     }
 
-    fn still_connecting(&self, id: &ServerId) -> bool {
+    /// `id` is being connected, or connected again.
+    pub fn still_connecting(&self, id: &ServerId) -> bool {
         self.connecting_behind.contains(id)
-            || (self.connecting && self.config.active_server.as_ref() == Some(id))
+            || (self.connecting
+                && self.connecting_to.as_ref().or(self.config.active_server.as_ref()) == Some(id))
     }
 
     /// Some server is still being connected.

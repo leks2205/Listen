@@ -235,6 +235,17 @@ fn casting_hands_the_song_over_and_the_transport_goes_to_the_device() {
 }
 
 #[test]
+fn a_settings_reset_while_casting_keeps_the_local_volume() {
+    let (mut s, fake) = connected(plain());
+    s.config.settings.playback.volume = 70;
+    let reset = Message::Shell(listen::app::settings_shell::ShellMsg::ResetConfirmed);
+    common::settle(&mut s, reset, 4, run);
+    assert!(s.dlna_casting());
+    assert_eq!((s.playback.volume, fake.state().volume), (30, 30), "the device keeps its own");
+    assert_eq!(s.config.settings.playback.volume, 70, "the next start is as loud as before");
+}
+
+#[test]
 fn the_end_of_the_queue_stops_the_device() {
     let (mut s, fake) = connected(plain());
     s.queue.set(songs(SourceKind::Subsonic).into_iter().take(1).collect(), 0);

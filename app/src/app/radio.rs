@@ -765,7 +765,7 @@ impl Listen {
 
     // ---- Jukebox --------------------------------------------------------------------
 
-    fn set_audio_player(&mut self, player: AudioPlayer) -> Task<Message> {
+    pub(super) fn set_audio_player(&mut self, player: AudioPlayer) -> Task<Message> {
         if self.config.settings.playback.audio_player == player {
             return Task::none();
         }
