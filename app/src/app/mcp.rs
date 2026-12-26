@@ -1005,15 +1005,19 @@ impl Listen {
                     .collect();
                 let id = p.id.clone();
                 let n = ids.len();
+                let turn = self.playlist_turn(&id);
+                let shown = self.show_playlist_again(&p);
                 let add = Task::perform(
                     async move {
                         if ids.is_empty() {
                             return Ok(());
                         }
+                        let _turn = turn.lock().await;
                         source.add_to_playlist(&id, &ids).await.map_err(|e| e.to_string())
                     },
                     move |r| answer(reply.clone(), vec![], r.map(|()| json!({ "added_songs": n })), true),
-                );
+                )
+                .chain(shown);
                 Ok(Some(Task::batch(follow.into_iter().chain([add]))))
             }
             "remove_from_playlist" | "rename_playlist" | "delete_playlist" => {
@@ -1028,6 +1032,7 @@ impl Listen {
                     .ok_or("the playlist's server is not connected")?;
                 let caps = source.capabilities();
                 let id = p.id.clone();
+                let mut shown = Task::none();
                 let task: Task<Result<Value, String>> = match tool {
                     "remove_from_playlist" => {
                         if !caps.contains(Capabilities::PLAYLIST_REMOVE) {
@@ -1035,7 +1040,10 @@ impl Listen {
                         }
                         let positions: Vec<usize> =
                             arg_u64s(args, "positions").into_iter().map(|p| p as usize).collect();
+                        let turn = self.playlist_turn(&id);
+                        shown = self.show_playlist_again(&p);
                         Task::future(async move {
+                            let _turn = turn.lock().await;
                             source.remove_from_playlist(&id, &positions).await.map_err(|e| e.to_string())?;
                             Ok(json!({ "removed": positions.len() }))
                         })
@@ -1054,7 +1062,7 @@ impl Listen {
                         })
                     }
                     _ => {
-                        if !caps.contains(Capabilities::PLAYLIST_DELETE) || !p.editable {
+                        if !caps.contains(Capabilities::PLAYLIST_DELETE) || !self.playlist_is_mine(&p) {
                             return Err("This playlist can't be deleted.".into());
                         }
                         Task::future(async move {
@@ -1063,7 +1071,7 @@ impl Listen {
                         })
                     }
                 };
-                Ok(Some(task.map(move |r| answer(reply.clone(), vec![], r, true))))
+                Ok(Some(task.map(move |r| answer(reply.clone(), vec![], r, true)).chain(shown)))
             }
             // ---- favorites
             "set_favorite" | "set_rating" => {

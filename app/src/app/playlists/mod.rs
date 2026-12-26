@@ -17,7 +17,7 @@ mod forms;
 pub mod picker;
 pub mod rows;
 
-pub use edit::Edit;
+pub use edit::{Chosen, Edit, Removal};
 pub use forms::{Form, FormKind, PendingImage};
 
 use super::album_page::{PagePlay, TrackSort};
@@ -153,8 +153,9 @@ pub enum PlaylistPageMsg {
     EditSaved(String, Result<(), String>),
     /// Ask before removing the entries at these positions of the playlist.
     Remove(String, Vec<usize>),
-    RemoveConfirmed(String, Vec<usize>),
-    Removed(String, Vec<usize>, Result<(), String>),
+    RemoveConfirmed(String, Chosen),
+    /// The answer: where the server had the entries.
+    Removed(String, Removal, Result<Vec<usize>, String>),
     // ---- the Playlists page
     ListSearch(String),
     ListSort(PlaylistSort),
@@ -199,6 +200,8 @@ pub enum PlaylistPageMsg {
 pub struct PlaylistPage {
     /// The playlist the state below belongs to.
     pub id: Option<String>,
+    /// The load the page shows; behind [`super::Library::playlist_gen`] while it loads again.
+    shown: u64,
     pub search: String,
     pub sort: TrackSort,
     pub desc: bool,
@@ -214,6 +217,8 @@ pub struct PlaylistPage {
     /// The albums of the songs (the Albums view).
     pub albums: Vec<Album>,
     pub edit: Option<Edit>,
+    /// By playlist: held by the change that is under way, so that the next one waits for it.
+    turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
     // ---- the Playlists page
     pub list_search: String,
     pub list_sort: PlaylistSort,
@@ -453,9 +458,19 @@ impl Listen {
             rows::visible(&detail.songs, &page.search, &page.filters, page.sort, page.desc, page.seed);
         let albums = rows::albums_of(&rows);
         let id = detail.playlist.id.clone();
+        let list = ListId::Playlist(id.clone());
+        let selected = |s: &Self| -> Vec<Option<String>> {
+            let rows = s.playlist_rows(&id);
+            s.lists.get(&list).selection.indices().iter().map(|&i| Some(rows.get(i)?.id.clone())).collect()
+        };
+        let before = selected(self);
         self.playlist_page.rows = rows;
         self.playlist_page.pos = pos;
         self.playlist_page.albums = albums;
+        if selected(self) != before {
+            // Other songs are at the selected rows now.
+            self.lists.entry(&list).selection.clear();
+        }
         let total = self.playlist_list_data(&self.playlist_list_id(&id)).map_or(0, |d| d.len());
         self.lists.entry(&self.playlist_list_id(&id)).selection.retain_below(total);
     }
@@ -489,7 +504,10 @@ impl Listen {
             let page = std::mem::take(&mut self.playlist_page);
             self.playlist_page = PlaylistPage {
                 id: Some(id.clone()),
+                // The dialog belongs to the button that opened it, not to the page.
+                form: page.form,
                 recent: page.recent,
+                turns: page.turns,
                 list: page.list,
                 list_search: page.list_search,
                 list_sort: page.list_sort,
@@ -505,12 +523,33 @@ impl Listen {
                 ));
             }
         }
+        self.playlist_page.shown = self.library.playlist_gen;
+        self.playlist_details_sync();
         self.playlist_rows_sync();
         tasks.push(self.playlist_list_visible());
         Task::batch(tasks)
     }
 
+    /// The open playlist takes its name, cover and numbers from the list of playlists. Once all its songs
+    /// are here they are counted instead: the list can be older.
+    fn playlist_details_sync(&mut self) {
+        let Some(d) = self.library.playlist.as_mut() else { return };
+        if let Some(p) = self.library.playlists.iter().find(|p| p.id == d.playlist.id) {
+            d.playlist = p.clone();
+        }
+        if self.library.playlist_more.is_none() {
+            d.playlist.song_count = Some(d.songs.len() as u32);
+            d.playlist.duration = rows::total_duration(&d.songs);
+        }
+    }
+
     // ---- the Playlists page ----------------------------------------------------
+
+    /// The list of playlists changed: everything that shows it follows.
+    pub(super) fn playlists_changed(&mut self) {
+        self.playlists_list_sync();
+        self.playlist_details_sync();
+    }
 
     /// Builds the rows of the Playlists page again.
     pub(super) fn playlists_list_sync(&mut self) {
@@ -651,7 +690,7 @@ impl Listen {
             P::ToggleCollapsed => self.playlist_page.collapsed = !self.playlist_page.collapsed,
             P::Refresh => {
                 if let Some(id) = self.playlist_page.id.clone() {
-                    return self.open_playlist(id);
+                    return Task::batch([self.open_playlist(id), self.load_playlists()]);
                 }
             }
             P::ListSearch(text) => {
@@ -777,6 +816,56 @@ mod tests {
                 sort.label()
             );
         }
+    }
+
+    fn listed(s: &Listen) -> Vec<&str> {
+        names(&s.playlist_page.list)
+    }
+
+    #[test]
+    fn the_playlists_page_shows_what_was_created_deleted_and_loaded() {
+        let (mut s, server) = crate::app::test_server::connected(&["1"]);
+        s.route = Route::Playlists;
+        let load = s.playlists_enter();
+        crate::app::test_server::run(&mut s, load);
+        assert_eq!(listed(&s), ["p"]);
+        let song = crate::app::test_server::song("1");
+        let create = s.add_songs_to_playlist(String::new(), "new".into(), vec![song]);
+        crate::app::test_server::run(&mut s, create);
+        assert_eq!(listed(&s), ["new", "p"]);
+        // Another client made one.
+        server.playlists.lock().unwrap().push((crate::app::test_server::playlist("other"), vec![]));
+        let refresh = s.update(Message::PlaylistPage(PlaylistPageMsg::ListRefresh));
+        crate::app::test_server::run(&mut s, refresh);
+        assert_eq!(listed(&s), ["new", "other", "p"]);
+        // A deleted one leaves at once, not when the list has loaded again.
+        let _ = s.update(Message::Menu(menu::MenuMsg::Deleted(Ok(("new".into(), "new".into())))));
+        assert_eq!(listed(&s), ["other", "p"]);
+    }
+
+    #[test]
+    fn the_open_playlist_shows_what_another_client_changed() {
+        let (mut s, server) = crate::app::test_server::connected(&["1", "2"]);
+        server.change("p", |songs| drop(songs.remove(0)));
+        server.playlists.lock().unwrap()[0].0.name = "renamed".into();
+        server.playlists.lock().unwrap()[0].0.song_count = Some(1);
+        let refresh = s.update(Message::PlaylistPage(PlaylistPageMsg::Refresh));
+        crate::app::test_server::run(&mut s, refresh);
+        let open = s.library.playlist.as_ref().unwrap();
+        assert_eq!((open.playlist.name.as_str(), open.playlist.song_count), ("renamed", Some(1)));
+        assert_eq!(open.playlist.duration, open.songs[0].duration);
+    }
+
+    #[test]
+    fn a_playlist_opened_before_the_list_of_playlists_is_there_gets_its_name() {
+        let (mut s, _) = crate::app::test_server::connected(&["1"]);
+        (s.library.playlist, s.library.playlists) = (None, vec![]);
+        let open = s.open_playlist("p".into());
+        crate::app::test_server::run(&mut s, open);
+        let list = s.load_playlists();
+        crate::app::test_server::run(&mut s, list);
+        assert_eq!(s.library.playlist.as_ref().unwrap().playlist.name, "p");
+        assert!(s.playlist_can_edit());
     }
 
     #[test]

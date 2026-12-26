@@ -109,8 +109,6 @@ pub enum ArtistMsg {
     Radio,
     ToggleFavorite,
     Rate(u8),
-    /// A favourite / rating change failed: undo it.
-    Undo(Box<Artist>, String),
     More,
     Refresh,
     CopyName,
@@ -878,10 +876,6 @@ impl Listen {
             }
             ArtistMsg::ToggleFavorite => return self.artist_set_favorite(),
             ArtistMsg::Rate(stars) => return self.artist_set_rating(stars),
-            ArtistMsg::Undo(before, why) => {
-                self.set_artist_local(&before);
-                self.toast_error(why);
-            }
             ArtistMsg::More => self.artist_page.more_open = !self.artist_page.more_open,
             ArtistMsg::Refresh => {
                 self.artist_page.more_open = false;
@@ -971,91 +965,20 @@ impl Listen {
         )
     }
 
-    /// Updates the artist everywhere it is held (page, artist lists).
-    fn set_artist_local(&mut self, artist: &Artist) {
-        if let Some(d) = self.library.artist.as_mut().filter(|d| d.artist.id == artist.id) {
-            d.artist.favorite = artist.favorite;
-            d.artist.rating = artist.rating;
-        }
-        let lists = [&mut self.library.artists, &mut self.library.album_artists];
-        for a in lists.into_iter().flat_map(|l| &mut l.rows).filter(|a| a.id == artist.id) {
-            a.favorite = artist.favorite;
-            a.rating = artist.rating;
-        }
-    }
-
     fn artist_set_favorite(&mut self) -> Task<Message> {
-        let Some(before) = self.library.artist.as_ref().map(|d| d.artist.clone()) else {
+        let Some(artist) = self.library.artist.as_ref().map(|d| d.artist.clone()) else {
             return Task::none();
         };
-        let mut after = before.clone();
-        after.favorite = !before.favorite;
-        if self.demo {
-            self.set_artist_local(&after);
-            return Task::none();
-        }
-        let Some(source) =
-            self.source.clone().filter(|s| s.capabilities().contains(Capabilities::FAVORITE_ITEMS))
-        else {
-            return Task::none();
-        };
-        self.set_artist_local(&after);
-        let (id, favorite) = (after.id.clone(), after.favorite);
-        let ytm = before.source == SourceKind::YouTubeMusic;
-        let done = if ytm {
-            if favorite { "Subscribed." } else { "Unsubscribed." }
-        } else if favorite {
-            "Added to favorites."
-        } else {
-            "Removed from favorites."
-        };
-        Task::perform(
-            async move {
-                source
-                    .set_favorite_items(ItemKind::Artist, &[id], favorite)
-                    .await
-                    .map(|_| done.to_string())
-                    .map_err(|e| format!("Could not change the favorite: {e}"))
-            },
-            move |r| match r {
-                Ok(m) => Message::Menu(MenuMsg::Done(Ok(m))),
-                Err(e) => Message::Artist(ArtistMsg::Undo(Box::new(before.clone()), e)),
-            },
-        )
+        self.set_item_favorite(ItemKind::Artist, &artist.server_id, &artist.id, !artist.favorite)
     }
 
     fn artist_set_rating(&mut self, stars: u8) -> Task<Message> {
-        let Some(before) = self.library.artist.as_ref().map(|d| d.artist.clone()) else {
+        let Some(artist) = self.library.artist.as_ref().map(|d| d.artist.clone()) else {
             return Task::none();
         };
-        let stars = if before.rating == Some(stars) { 0 } else { stars.min(5) };
-        let mut after = before.clone();
-        after.rating = (stars > 0).then_some(stars);
-        if self.demo {
-            self.set_artist_local(&after);
-            return Task::none();
-        }
-        let Some(source) = self.source.clone().filter(|s| s.capabilities().contains(Capabilities::RATINGS))
-        else {
-            return Task::none();
-        };
-        self.set_artist_local(&after);
-        let id = after.id.clone();
-        Task::perform(
-            async move {
-                source
-                    .set_item_rating(ItemKind::Artist, &id, stars)
-                    .await
-                    .map(|_| {
-                        if stars == 0 { "Rating cleared.".to_string() } else { format!("Rated {stars} / 5.") }
-                    })
-                    .map_err(|e| format!("Could not rate the artist: {e}"))
-            },
-            move |r| match r {
-                Ok(m) => Message::Menu(MenuMsg::Done(Ok(m))),
-                Err(e) => Message::Artist(ArtistMsg::Undo(Box::new(before.clone()), e)),
-            },
-        )
+        // The same stars again clear the rating.
+        let stars = if artist.rating == Some(stars) { 0 } else { stars };
+        self.set_item_rating(ItemKind::Artist, &artist.server_id, &artist.id, stars)
     }
 
     /// Covers for the visible cards / rows of the artist list pages, and more artists near the end.

@@ -202,6 +202,8 @@ impl Listen {
             Route::Mix(kind) => mix(*kind).iter().map(Entry::to_song).collect(),
             _ => Vec::new(),
         };
+        self.likes.refresh(&mut v.recent);
+        self.likes.refresh(&mut v.mix);
     }
 
     /// Removes the single play `(ts, song_id)` of the history; nothing when it is gone already.

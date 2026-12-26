@@ -58,6 +58,7 @@ pub mod learnable;
 mod leave;
 mod levelling;
 pub mod library_extra;
+pub mod likes;
 pub mod list;
 pub mod list_query;
 pub mod lyrics_state;
@@ -87,6 +88,8 @@ pub mod settings_shell;
 pub mod sleep_timer;
 pub mod smart_playlist;
 pub mod substitute;
+#[cfg(test)]
+mod test_server;
 mod transport;
 pub mod updater;
 mod video;
@@ -466,6 +469,8 @@ pub struct Library {
     pub playlist_gen: u64,
     /// More pages of the open playlist are on their way.
     pub playlist_loading_more: bool,
+    /// The cursor of the first page of the open playlist that isn't loaded (still on its way, or it failed).
+    pub playlist_more: Option<String>,
     pub favorites: Vec<Song>,
     pub favorites_loaded: bool,
     pub genres: Vec<listen_core::model::Genre>,
@@ -617,6 +622,7 @@ pub struct Listen {
     /// Scroll position of the queue list (panel or fullscreen, never both).
     pub queue_scroll: ScrollState,
     pub search: SearchState,
+    pub likes: likes::Likes,
     pub smart: smart_playlist::SmartState,
     pub palette: palette::PaletteState,
     /// Item details, share, tag editor and file saving.
@@ -693,8 +699,6 @@ pub struct Listen {
     pub drawer_open: bool,
     /// The vertical volume slider above the compact bar's speaker is open.
     pub volume_popup: bool,
-    /// Compact full-screen player: the panel shown instead of the cover.
-    pub mobile_panel: Option<FullscreenTab>,
     pub lyrics: Option<listen_core::model::Lyrics>,
     lyrics_song: Option<String>,
     pub lyrics_loading: bool,
@@ -1019,8 +1023,6 @@ pub enum Message {
     CloseVolumePopup,
     /// Mouse wheel over a volume control: positive scroll = louder, by `volume_wheel_step`.
     VolumeWheel(f32),
-    /// Compact full-screen player: toggle the queue / lyrics panel.
-    MobilePanel(FullscreenTab),
     FullscreenTab(FullscreenTab),
     /// Opens the fullscreen player on a tab, or closes it if already there.
     OpenFullscreenTab(FullscreenTab),
@@ -1310,6 +1312,7 @@ impl Listen {
             artist_page: artist_page::ArtistPage::default(),
             queue_scroll: ScrollState::default(),
             search: SearchState::default(),
+            likes: likes::Likes::default(),
             smart: Default::default(),
             palette: palette::PaletteState::default(),
             item: item::ItemState::default(),
@@ -1346,7 +1349,6 @@ impl Listen {
             fullscreen_visualizer_too: false,
             drawer_open: false,
             volume_popup: false,
-            mobile_panel: None,
             lyrics: None,
             lyrics_song: None,
             lyrics_loading: false,
@@ -2475,6 +2477,7 @@ impl Listen {
         let id = detail.playlist.id.clone();
         let generation = self.library.playlist_gen;
         self.library.playlist_loading_more = true;
+        self.library.playlist_more = Some(cursor.clone());
         Task::perform(
             async move { source.playlist_page(&id, Some(&cursor)).await.map_err(err) },
             self.scoped(move |r| Message::PlaylistMore(generation, r)),
@@ -3572,6 +3575,10 @@ impl Listen {
         {
             return self.on_menu(menu::MenuMsg::Key(k));
         }
+        // A dialog that has nothing to show any more is not open.
+        if self.overlay.modal.is_some() && ui::overlay::dialog(self).is_none() {
+            self.close_modal();
+        }
         // Esc cancels a confirmation or closes a dialog. The palette handles its own Esc (back, then close).
         if key == iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape)
             && self.menu.is_none()
@@ -3621,9 +3628,14 @@ impl Listen {
         } else {
             Default::default()
         };
+        // Behind a dialog only the player is within reach, as from another window.
+        let covered = self.overlay.modal.is_some();
+        let anywhere =
+            |id: &str| listen_core::settings::hotkey_action(id).is_some_and(|action| action.allow_global);
         let actions: Vec<String> =
             crate::hotkeys::actions_for(&self.config.settings.hotkeys, &global, &name, modifiers)
                 .into_iter()
+                .filter(|id| !covered || anywhere(id))
                 .map(str::to_string)
                 .collect();
         let mut tasks = Vec::new();
@@ -3886,7 +3898,6 @@ impl Listen {
                 if self.layout_mode() == ui::LayoutMode::Full {
                     self.drawer_open = false;
                     self.volume_popup = false;
-                    self.mobile_panel = None;
                 }
             }
             Message::WindowFocused(true) => {
@@ -4714,6 +4725,7 @@ impl Listen {
                 self.lists.entry(&list::ListId::Playlists).failed = None;
                 let refs: Vec<ImageRef> = list.iter().filter_map(|p| p.image.clone()).collect();
                 self.library.playlists = list;
+                self.playlists_changed();
                 return Task::batch([self.request_images(refs.iter().map(Some)), self.smart_ids_task()]);
             }
             Message::PlaylistsLoaded(Err(e)) => {
@@ -4737,6 +4749,7 @@ impl Listen {
             Message::PlaylistFirstPage(generation, _) | Message::PlaylistMore(generation, _)
                 if generation != self.library.playlist_gen => {}
             Message::PlaylistFirstPage(_, Ok((detail, next))) => {
+                self.library.playlist_more = next.clone();
                 let task = self.update(Message::PlaylistLoaded(Ok(detail)));
                 return match next {
                     Some(cursor) => Task::batch([task, self.more_playlist(cursor)]),
@@ -4746,6 +4759,7 @@ impl Listen {
             Message::PlaylistFirstPage(_, Err(e)) => return self.update(Message::PlaylistLoaded(Err(e))),
             Message::PlaylistMore(_, Ok((songs, next))) => {
                 self.library.playlist_loading_more = false;
+                self.library.playlist_more = next.clone();
                 if let Some(detail) = &mut self.library.playlist {
                     detail.songs.extend(songs);
                 }
@@ -4983,14 +4997,6 @@ impl Listen {
                 let v = (i16::from(self.playback.volume) + delta).clamp(0, 100);
                 return self.handle(Message::Volume(f32::from(v)));
             }
-            Message::MobilePanel(tab) => {
-                self.mobile_panel = if self.mobile_panel == Some(tab) { None } else { Some(tab) };
-                if self.mobile_panel.is_some() {
-                    self.queue_scroll.offset = 0.0;
-                    let lyrics = self.load_lyrics();
-                    return Task::batch([lyrics, self.handle(Message::FullscreenTab(tab))]);
-                }
-            }
             Message::OpenFullscreenTab(tab) => {
                 // Closed: opens on the tab. Open: the button toggles the panel, the player stays.
                 if self.fullscreen {
@@ -5018,7 +5024,11 @@ impl Listen {
             Message::Learn(m) => return self.on_learn(m),
             Message::Sidebar(m) => return self.on_sidebar(m),
             Message::LyricsLoaded(id, lyrics) => {
-                return self.on_lyrics(lyrics_state::LyricsMsg::Loaded(id, lyrics.into_iter().collect()));
+                if self.lyrics_song.as_ref() != Some(&id) {
+                    return Task::none();
+                }
+                let found = lyrics.into_iter().collect();
+                return self.on_lyrics(lyrics_state::LyricsMsg::Loaded(self.lyrics_ui.lookup, found));
             }
             Message::Lyrics(msg) => return self.on_lyrics(msg),
             Message::Spectrum(frame) => {

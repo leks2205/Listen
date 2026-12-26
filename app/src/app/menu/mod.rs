@@ -21,12 +21,12 @@ pub mod target;
 pub use entry::{Ctx, Entry, EntryKind};
 pub use target::{MenuTarget, TargetKind};
 
+use super::likes::Item;
 use super::list::{ListId, ListMsg};
 use super::{Listen, Message, Route, err};
 use iced::{Point, Task};
 use listen_core::model::{Playlist, ServerId, Song, SourceKind};
 use listen_core::settings::PlayBehavior;
-use listen_source::ItemKind;
 use rand::seq::SliceRandom;
 
 /// The open menu.
@@ -296,9 +296,9 @@ pub enum MenuAction {
     /// queued and the rest of the playlist stays the DJ's source (`listen_core::playlist_source`); with no
     /// DJ on it is [`MenuAction::Play`] / [`MenuAction::Shuffle`] (or, from a row, the row click).
     PlayPlaylist(PlaylistStart),
-    /// (playlist id, name, position): the songs dropped on the open playlist page land at this position of
-    /// the playlist (the end when the server cannot reorder).
-    AddToPlaylistAt(String, String, usize),
+    /// (playlist id, name, row): the songs dropped on the open playlist page land before this row (at the end
+    /// when the server cannot reorder).
+    AddToPlaylistAt(String, String, super::playlists::Chosen),
 }
 
 /// How a playlist was started ([`MenuAction::PlayPlaylist`]).
@@ -376,14 +376,13 @@ impl Listen {
                 if let Some(p) = self.library.playlists.iter_mut().find(|p| p.id == id) {
                     p.name = name.clone();
                 }
-                if let Some(d) = self.library.playlist.as_mut().filter(|d| d.playlist.id == id) {
-                    d.playlist.name = name.clone();
-                }
+                self.playlists_changed();
                 self.toast_success(format!("Renamed to “{name}”."));
                 return self.load_playlists();
             }
             MenuMsg::Deleted(Ok((id, name))) => {
                 self.library.playlists.retain(|p| p.id != id);
+                self.playlists_changed();
                 self.toast_success(format!("Deleted “{name}”."));
                 let open = self.route == Route::Playlist(id.clone());
                 self.library.playlist = self.library.playlist.take().filter(|d| d.playlist.id != id);
@@ -672,19 +671,16 @@ impl Listen {
 
     /// Rates every targeted item (0 clears); sources without ratings ignore it.
     fn rate_target(&mut self, target: MenuTarget, stars: u8) -> Task<Message> {
-        let tasks: Vec<_> = match target {
-            MenuTarget::Songs { songs, .. } => songs.iter().map(|s| self.rate_song(s, stars)).collect(),
-            MenuTarget::Albums(albums) => albums
-                .iter()
-                .map(|a| self.set_item_rating(ItemKind::Album, &a.server_id, &a.id, stars))
-                .collect(),
-            MenuTarget::Artists(artists) => artists
-                .iter()
-                .map(|a| self.set_item_rating(ItemKind::Artist, &a.server_id, &a.id, stars))
-                .collect(),
-            _ => Vec::new(),
-        };
-        Task::batch(tasks)
+        match target {
+            MenuTarget::Songs { songs, .. } => self.rate_songs(songs.iter(), stars),
+            MenuTarget::Albums(albums) => {
+                self.set_items_rating(albums.iter().map(Item::album).collect(), stars)
+            }
+            MenuTarget::Artists(artists) => {
+                self.set_items_rating(artists.iter().map(Item::artist).collect(), stars)
+            }
+            _ => Task::none(),
+        }
     }
 
     /// Runs `action` on every song of the target, fetching the songs of albums etc. first.
@@ -914,67 +910,6 @@ impl Listen {
         picks.extend(songs.iter().take(PICKS_PER_QUEUEING).cloned());
         let excess = picks.len().saturating_sub(PICKS_KEPT);
         picks.drain(..excess);
-    }
-
-    /// Like / unlike a song on its server, and everywhere it is shown.
-    pub(super) fn set_song_favorite(&mut self, song: &Song, favorite: bool) -> Task<Message> {
-        let Some(source) = self.sources.get(&song.server_id).cloned() else { return Task::none() };
-        self.mark_favorite(&song.server_id, &song.id, favorite);
-        // Update the Favorites page in place; an unloaded one is fetched on the next visit.
-        let loaded = self.library.favorites_loaded;
-        let fav = &mut self.library.favorites;
-        let same = |s: &Song| s.server_id == song.server_id && s.id == song.id;
-        if favorite {
-            if loaded && !fav.iter().any(same) {
-                fav.insert(0, Song { favorite: true, ..song.clone() });
-            }
-        } else if let Some(i) = fav.iter().position(same) {
-            fav.remove(i);
-            self.lists.reset(&ListId::Favorites(super::list::FavoritesTab::Songs));
-        }
-        let id = song.id.clone();
-        let liked = if song.source == listen_core::model::SourceKind::YouTubeMusic {
-            if favorite { "Added to Liked Music." } else { "Removed from Liked Music." }
-        } else if favorite {
-            "Added to favorites."
-        } else {
-            "Removed from favorites."
-        };
-        Task::perform(
-            async move {
-                source
-                    .set_favorite(&[id], favorite)
-                    .await
-                    .map(|_| liked.to_string())
-                    .map_err(|e| format!("Could not change the like: {e}"))
-            },
-            |r| Message::Menu(MenuMsg::Done(r)),
-        )
-    }
-
-    /// Updates the heart of a song in the queue and the loaded lists.
-    pub(super) fn mark_favorite(&mut self, server: &ServerId, id: &str, favorite: bool) {
-        let same = |s: &Song| &s.server_id == server && s.id == id;
-        self.queue.for_each_song_mut(|s| {
-            if same(s) {
-                s.favorite = favorite;
-            }
-        });
-        let lib = &mut self.library;
-        let lists = [
-            Some(&mut lib.songs),
-            Some(&mut lib.favorites),
-            lib.album.as_mut().map(|a| &mut a.songs),
-            lib.playlist.as_mut().map(|p| &mut p.songs),
-            lib.artist.as_mut().map(|a| &mut a.top_songs),
-        ];
-        for list in lists.into_iter().flatten() {
-            for s in list.iter_mut().filter(|s| same(s)) {
-                s.favorite = favorite;
-            }
-        }
-        self.album_rows_sync();
-        self.playlist_rows_sync();
     }
 }
 

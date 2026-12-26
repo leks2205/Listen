@@ -48,10 +48,18 @@ pub mod capture {
     #[cfg(target_os = "linux")]
     const WAIT_MAX: std::time::Duration = std::time::Duration::from_secs(4);
 
+    /// PipeWire's objects; `None` when it does not answer now, an error when `pw-dump` is not installed.
     #[cfg(target_os = "linux")]
-    async fn dump() -> Option<Vec<serde_json::Value>> {
-        let out = Command::new("pw-dump").output().await.ok()?;
-        serde_json::from_slice::<serde_json::Value>(&out.stdout).ok()?.as_array().cloned()
+    async fn dump() -> Result<Option<Vec<serde_json::Value>>, String> {
+        match Command::new("pw-dump").output().await {
+            Ok(out) => Ok(serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                .ok()
+                .and_then(|v| v.as_array().cloned())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(format!("pw-dump not available ({e}); install pipewire-utils"))
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     /// The `Stream/Output/Audio` node whose `node.name` is exactly `name` (mpv's
@@ -69,7 +77,13 @@ pub mod capture {
 
     #[cfg(target_os = "linux")]
     pub async fn find_stream(name: &str) -> Option<Node> {
-        find_stream_in(&dump().await?, name)
+        look_for_stream(name).await.ok().flatten()
+    }
+
+    /// [`find_stream`]; an error when looking is not possible at all, however long one waits.
+    #[cfg(target_os = "linux")]
+    pub async fn look_for_stream(name: &str) -> Result<Option<Node>, String> {
+        Ok(dump().await?.and_then(|objects| find_stream_in(&objects, name)))
     }
 
     /// Output node ids of all links into any node named `recorder`.
@@ -137,7 +151,7 @@ pub mod capture {
                 if tx.is_closed() {
                     return Ok(());
                 }
-                if let Some(node) = find_stream(name).await {
+                if let Some(node) = look_for_stream(name).await? {
                     break node;
                 }
                 tokio::time::sleep(wait).await;
@@ -206,7 +220,7 @@ pub mod capture {
                         let _ = child.kill().await;
                         return Ok(());
                     }
-                    let ok = match dump().await {
+                    let ok = match dump().await? {
                         Some(objects) => {
                             let ok = safe(&objects, name, recorder, target);
                             if ok && !verified && !recorder_sources(&objects, recorder).is_empty() {

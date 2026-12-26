@@ -8,7 +8,7 @@ use listen_core::settings::LyricsSettings;
 use listen_lyrics::fetch::{self, Options};
 use listen_lyrics::providers::{Query, SearchHit, Source};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 /// Keys of the modals (`ui::overlay`).
@@ -17,6 +17,7 @@ pub const EXPORT_MODAL: &str = "lyrics-export";
 pub const GLOSS_MODAL: &str = "lyrics-gloss";
 pub const SETTINGS_MODAL: &str = "lyrics-settings";
 const OVERRIDES_FILE: &str = "lyrics_overrides.json";
+const CLEARED_FILE: &str = "lyrics_cleared.json";
 /// Secret-store entry of the translation provider's API key (Azure / Google Cloud, billable).
 const TRANSLATION_KEY_ENTRY: &str = "lyrics-translation-api-key";
 
@@ -45,11 +46,15 @@ impl Override {
 /// The search dialog.
 #[derive(Debug, Clone, Default)]
 pub struct SearchState {
+    /// The song it was opened for: the result is its, whatever plays by then.
+    song: Option<Song>,
     pub name: String,
     pub artist: String,
     pub loading: bool,
     pub searched: bool,
     pub hits: Vec<SearchHit>,
+    /// The providers that did not answer, when nothing was found.
+    pub unreachable: Vec<Source>,
     pub selected: Option<usize>,
     pub preview: Option<Lyrics>,
     pub preview_loading: bool,
@@ -85,15 +90,16 @@ impl ExportState {
 
 pub struct LyricsUi {
     overrides: HashMap<String, Override>,
-    file: Option<PathBuf>,
+    /// Songs whose lyrics the user cleared.
+    cleared: BTreeSet<String>,
+    /// Where both are kept.
+    dir: Option<PathBuf>,
     /// The song the state below belongs to (`server:id`).
     pub key: String,
     /// Session offsets per song (the setting is only the default).
     offsets: HashMap<String, i32>,
     /// What the number input shows while typing (`-`, empty ...).
     pub offset_text: Option<String>,
-    /// Songs whose provider lookup the user cleared.
-    suppressed: HashSet<String>,
     /// Everything found for the song; the shown lyrics are `selected`.
     pub candidates: Vec<Lyrics>,
     pub selected: usize,
@@ -126,26 +132,27 @@ pub struct LyricsUi {
     /// Bumped when the shown lyrics change (MPRIS publishes them).
     pub rev: u64,
     token: u64,
+    /// The lookup whose answer is awaited: [`LyricsMsg::Loaded`] of an older one is dropped.
+    pub lookup: u64,
     /// The translation provider's API key, as kept in the secret store (`Listen::translation_api_key`).
     translation_key: String,
 }
 
 impl LyricsUi {
-    /// `data_dir` makes the overrides persistent; `None` keeps them in memory.
+    /// `data_dir` makes the overrides and what was cleared persistent; `None` keeps them in memory.
     pub fn new(data_dir: Option<&Path>) -> Self {
-        let file = data_dir.map(|d| d.join(OVERRIDES_FILE));
-        let overrides = file
-            .as_ref()
-            .and_then(|f| std::fs::read_to_string(f).ok())
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        fn read<T: Default + serde::de::DeserializeOwned>(dir: Option<&Path>, name: &str) -> T {
+            dir.and_then(|d| std::fs::read_to_string(d.join(name)).ok())
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default()
+        }
         Self {
-            overrides,
-            file,
+            overrides: read(data_dir, OVERRIDES_FILE),
+            cleared: read(data_dir, CLEARED_FILE),
+            dir: data_dir.map(Path::to_path_buf),
             key: String::new(),
             offsets: HashMap::new(),
             offset_text: None,
-            suppressed: HashSet::new(),
             candidates: Vec::new(),
             selected: 0,
             translated: Vec::new(),
@@ -165,6 +172,7 @@ impl LyricsUi {
             viewport: None,
             rev: 0,
             token: 0,
+            lookup: 0,
             translation_key: String::new(),
         }
     }
@@ -178,17 +186,29 @@ impl LyricsUi {
             Some(o) => self.overrides.insert(key.to_string(), o),
             None => self.overrides.remove(key),
         };
-        let Some(file) = &self.file else { return };
-        if let Some(dir) = file.parent() {
-            let _ = std::fs::create_dir_all(dir);
+        self.save(OVERRIDES_FILE, &self.overrides);
+    }
+
+    /// Whether the user cleared the song's lyrics: they are not looked up until a refresh or a pick.
+    pub fn is_cleared(&self, key: &str) -> bool {
+        self.cleared.contains(key)
+    }
+
+    fn set_cleared(&mut self, key: &str, cleared: bool) {
+        let changed = if cleared { self.cleared.insert(key.to_string()) } else { self.cleared.remove(key) };
+        if changed {
+            self.save(CLEARED_FILE, &self.cleared);
         }
-        match serde_json::to_string_pretty(&self.overrides) {
-            Ok(json) => {
-                if let Err(e) = listen_core::files::write_atomic(file.as_ref(), json.as_ref()) {
-                    tracing::warn!("saving lyric overrides: {e}");
-                }
-            }
-            Err(e) => tracing::warn!("saving lyric overrides: {e}"),
+    }
+
+    fn save(&self, name: &str, value: &impl Serialize) {
+        let Some(dir) = &self.dir else { return };
+        let _ = std::fs::create_dir_all(dir);
+        let saved = serde_json::to_string_pretty(value).map_err(|e| e.to_string()).and_then(|j| {
+            listen_core::files::write_atomic(&dir.join(name), j.as_ref()).map_err(|e| e.to_string())
+        });
+        if let Err(e) = saved {
+            tracing::warn!("saving {name}: {e}");
         }
     }
 
@@ -318,14 +338,14 @@ impl LyricsSetting {
 /// The lyrics view's messages.
 #[derive(Debug, Clone)]
 pub enum LyricsMsg {
-    /// The lookup for a song finished: what it found, the shown one first.
-    Loaded(String, Vec<Lyrics>),
+    /// A lookup ([`LyricsUi::lookup`]) finished: what it found, the shown one first.
+    Loaded(u64, Vec<Lyrics>),
     /// Offset buttons: ±50 ms.
     OffsetStep(i32),
     OffsetInput(String),
     /// The lyrics scrollable's size.
     Viewport(iced::Size),
-    /// Remove the override and the provider lyrics.
+    /// Remove the override and the lyrics, and look for none until a refresh.
     Clear,
     /// Look the song up again.
     Refresh,
@@ -347,6 +367,8 @@ pub enum LyricsMsg {
     SearchArtist(String),
     SearchRun,
     SearchResults(u64, Vec<SearchHit>),
+    /// Nothing was found, and these providers could not be reached.
+    SearchFailed(u64, Vec<Source>),
     SearchPick(usize),
     Preview(u64, Option<Lyrics>),
     SearchApply,
@@ -394,7 +416,9 @@ impl Listen {
         self.lyric_active = None;
         let Some(song) = self.queue.current().map(|i| i.song.clone()) else {
             self.lyrics = None;
+            self.lyrics_song = None;
             self.lyrics_ui.candidates.clear();
+            self.drop_lyrics_lookup();
             return Task::none();
         };
         if self.lyrics_song.as_deref() == Some(song.id.as_str()) {
@@ -404,7 +428,15 @@ impl Listen {
         self.lookup_lyrics(song)
     }
 
+    /// An answer still on its way is not wanted any more. Returns the number of the next lookup.
+    fn drop_lyrics_lookup(&mut self) -> u64 {
+        self.lyrics_loading = false;
+        self.lyrics_ui.lookup = self.lyrics_ui.next_token();
+        self.lyrics_ui.lookup
+    }
+
     fn lookup_lyrics(&mut self, song: Song) -> Task<Message> {
+        let lookup = self.drop_lyrics_lookup();
         self.lyrics = None;
         self.lyric_active = None;
         let key = Self::server_song_key(&song);
@@ -424,11 +456,11 @@ impl Listen {
         ui.rev += 1;
         let s = &self.config.settings.lyrics;
         let ovr = ui.override_for(&key).cloned();
-        if self.demo || (!s.fetch && ovr.is_none()) {
+        if self.demo || (ovr.is_none() && (!s.fetch || ui.is_cleared(&key))) {
             return Task::none();
         }
         self.lyrics_loading = true;
-        let fetch_on = s.fetch && !ui.suppressed.contains(&key);
+        let fetch_on = s.fetch;
         let opts = Options {
             sources: Source::parse_list(&s.sources),
             netease_translation: s.enable_netease_translation,
@@ -436,7 +468,6 @@ impl Listen {
         let prefer_local = s.prefer_local;
         let source = self.sources.get(&song.server_id).cloned();
         let http = self.http.clone();
-        let id = song.id.clone();
         Task::perform(
             async move {
                 if let Some(hit) = ovr.as_ref().and_then(Override::hit)
@@ -460,12 +491,12 @@ impl Listen {
                 }
                 found
             },
-            move |found| Message::Lyrics(LyricsMsg::Loaded(id.clone(), found)),
+            move |found| Message::Lyrics(LyricsMsg::Loaded(lookup, found)),
         )
     }
 
     /// The song playing now, if any.
-    fn lyrics_song_now(&self) -> Option<Song> {
+    pub(crate) fn lyrics_song_now(&self) -> Option<Song> {
         self.queue.current().map(|i| i.song.clone())
     }
 
@@ -748,8 +779,8 @@ impl Listen {
 
     pub(crate) fn on_lyrics(&mut self, msg: LyricsMsg) -> Task<Message> {
         match msg {
-            LyricsMsg::Loaded(id, found) => {
-                if self.lyrics_song.as_deref() != Some(id.as_str()) {
+            LyricsMsg::Loaded(lookup, found) => {
+                if self.lyrics_ui.lookup != lookup {
                     return Task::none();
                 }
                 self.lyrics_loading = false;
@@ -790,13 +821,13 @@ impl Listen {
                 let Some(song) = self.lyrics_song_now() else { return Task::none() };
                 let key = Self::server_song_key(&song);
                 self.lyrics_ui.set_override(&key, None);
-                self.lyrics_ui.suppressed.insert(key);
+                self.lyrics_ui.set_cleared(&key, true);
                 self.lyrics_song = Some(song.id.clone());
                 return self.lookup_lyrics(song);
             }
             LyricsMsg::Refresh => {
                 let Some(song) = self.lyrics_song_now() else { return Task::none() };
-                self.lyrics_ui.suppressed.remove(&Self::server_song_key(&song));
+                self.lyrics_ui.set_cleared(&Self::server_song_key(&song), false);
                 self.lyrics_song = Some(song.id.clone());
                 return self.lookup_lyrics(song);
             }
@@ -891,11 +922,12 @@ impl Listen {
                 return Task::batch([self.load_glosses(), self.load_vocab()]);
             }
             LyricsMsg::SearchOpen => {
-                let (name, artist) = self
-                    .lyrics_song_now()
+                let song = self.lyrics_song_now();
+                let (name, artist) = song
+                    .as_ref()
                     .map(|s| (s.title.clone(), s.artists.first().map(|a| a.name.clone()).unwrap_or_default()))
                     .unwrap_or_default();
-                self.lyrics_ui.search = Some(SearchState { name, artist, ..SearchState::default() });
+                self.lyrics_ui.search = Some(SearchState { song, name, artist, ..SearchState::default() });
                 self.open_modal(SEARCH_MODAL);
                 return self.run_lyrics_search();
             }
@@ -922,6 +954,13 @@ impl Listen {
                     s.hits = hits;
                     s.selected = None;
                     s.preview = None;
+                }
+            }
+            LyricsMsg::SearchFailed(token, sources) => {
+                if let Some(s) = self.lyrics_ui.search.as_mut().filter(|s| s.token == token) {
+                    s.loading = false;
+                    s.searched = true;
+                    s.unreachable = sources;
                 }
             }
             LyricsMsg::SearchPick(i) => {
@@ -954,13 +993,12 @@ impl Listen {
             }
             LyricsMsg::SearchApply => {
                 let Some(s) = self.lyrics_ui.search.take() else { return Task::none() };
-                let (Some(hit), Some(song)) =
-                    (s.selected.and_then(|i| s.hits.get(i)).cloned(), self.lyrics_song_now())
+                let (Some(hit), Some(song)) = (s.selected.and_then(|i| s.hits.get(i)).cloned(), s.song)
                 else {
                     return Task::none();
                 };
                 let key = Self::server_song_key(&song);
-                self.lyrics_ui.suppressed.remove(&key);
+                self.lyrics_ui.set_cleared(&key, false);
                 self.lyrics_ui.set_override(
                     &key,
                     Some(Override {
@@ -971,9 +1009,13 @@ impl Listen {
                     }),
                 );
                 self.close_modal();
+                if self.lyrics_song_now().is_none_or(|now| Self::server_song_key(&now) != key) {
+                    return Task::none();
+                }
                 self.lyrics_song = Some(song.id.clone());
                 // The preview is already the lyrics: show it right away.
                 if let Some(l) = s.preview {
+                    self.drop_lyrics_lookup();
                     self.lyrics_ui.candidates = vec![l];
                     self.show_candidate(0);
                     return self.scroll_lyrics();
@@ -1001,6 +1043,8 @@ impl Listen {
                     return Task::none();
                 };
                 let offset_ms = self.lyrics_ui.offset_ms(&self.config.settings.lyrics);
+                // Left with Escape: only the export of a search result goes back to the search.
+                self.lyrics_ui.search = None;
                 self.lyrics_ui.export = Some(ExportState {
                     synced: l.synced,
                     lyrics: l,
@@ -1048,6 +1092,7 @@ impl Listen {
         let Some(s) = self.lyrics_ui.search.as_mut() else { return Task::none() };
         s.token = token;
         s.hits.clear();
+        s.unreachable.clear();
         s.selected = None;
         s.preview = None;
         s.loading = !self.demo;
@@ -1062,9 +1107,16 @@ impl Listen {
         };
         let sources = Source::parse_list(&self.config.settings.lyrics.sources);
         let http = self.http.clone();
-        Task::perform(async move { fetch::search_all(&http, &q, &sources).await }, move |hits| {
-            Message::Lyrics(LyricsMsg::SearchResults(token, hits))
-        })
+        Task::perform(
+            async move { fetch::search_sources(&http, &q, &sources).await },
+            move |(hits, silent)| {
+                Message::Lyrics(if hits.is_empty() && !silent.is_empty() {
+                    LyricsMsg::SearchFailed(token, silent)
+                } else {
+                    LyricsMsg::SearchResults(token, hits)
+                })
+            },
+        )
     }
 }
 
@@ -1183,5 +1235,152 @@ mod tests {
         assert_eq!(ui.offset_ms(&s), 120);
         s.delay_ms = 0;
         assert_eq!(ui.offset_ms(&s), 0);
+    }
+
+    use crate::app::test_server::{Server, connected, run, song};
+    use std::sync::atomic::Ordering;
+
+    /// Song "1" plays, "2" is next. No provider is on: only the test server is asked.
+    fn playing() -> (Listen, Arc<Server>) {
+        let (mut s, server) = connected(&[]);
+        s.config.settings.lyrics.sources.clear();
+        s.queue.set(vec![song("1"), song("2")], 0);
+        (s, server)
+    }
+
+    fn play(s: &mut Listen, row: usize) {
+        s.queue.set(vec![song("1"), song("2")], row);
+    }
+
+    fn shown(s: &Listen) -> Option<&str> {
+        s.lyrics.as_ref().map(|l| l.lines[0].text.as_str())
+    }
+
+    fn say(s: &mut Listen, msg: LyricsMsg) -> Task<Message> {
+        s.update(Message::Lyrics(msg))
+    }
+
+    /// The search dialog of the playing song with a result picked, and its preview when `previewed`.
+    fn picked(s: &mut Listen, previewed: bool) {
+        let _ = say(s, LyricsMsg::SearchOpen);
+        let hit = SearchHit {
+            source: Source::NetEase,
+            id: "42".into(),
+            artist: "A".into(),
+            name: "T".into(),
+            synced: Some(true),
+            score: 0.1,
+        };
+        let lyrics = fetch::lyrics_from_text("[00:01.00]picked", &hit);
+        let token = |s: &Listen| s.lyrics_ui.search.as_ref().unwrap().token;
+        let _ = say(s, LyricsMsg::SearchResults(token(s), vec![hit]));
+        let _ = say(s, LyricsMsg::SearchPick(0));
+        if previewed {
+            let _ = say(s, LyricsMsg::Preview(token(s), Some(lyrics)));
+        }
+    }
+
+    #[test]
+    fn a_picked_result_belongs_to_the_song_the_search_was_opened_for() {
+        for previewed in [true, false] {
+            let (mut s, _) = playing();
+            let lookup = s.load_lyrics();
+            run(&mut s, lookup);
+            picked(&mut s, previewed);
+            play(&mut s, 1);
+            let lookup = s.load_lyrics();
+            run(&mut s, lookup);
+            let lookup = say(&mut s, LyricsMsg::SearchApply);
+            run(&mut s, lookup);
+            assert!(s.lyrics_ui.override_for("nd:1").is_some(), "previewed: {previewed}");
+            assert!(s.lyrics_ui.override_for("nd:2").is_none(), "previewed: {previewed}");
+            assert_eq!(shown(&s), Some("words of 2"), "the playing song keeps its own");
+            assert!(s.lyrics_ui.search.is_none() && s.overlay.modal.is_none());
+        }
+        // Still playing: it is shown at once.
+        let (mut s, _) = playing();
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchApply);
+        assert_eq!(shown(&s), Some("picked"));
+    }
+
+    #[test]
+    fn a_slow_lookup_does_not_replace_what_was_chosen_meanwhile() {
+        let (mut s, _) = playing();
+        let slow = s.load_lyrics();
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchApply);
+        assert!(!s.lyrics_loading);
+        run(&mut s, slow);
+        assert_eq!(shown(&s), Some("picked"));
+
+        let (mut s, _) = playing();
+        let slow = s.load_lyrics();
+        s.queue.clear();
+        let _ = s.load_lyrics();
+        run(&mut s, slow);
+        assert_eq!((shown(&s), s.lyrics_loading), (None, false), "nothing plays any more");
+    }
+
+    #[test]
+    fn cleared_lyrics_stay_away_until_they_are_asked_for_again() {
+        let dir = std::env::temp_dir().join(format!("listen-lyrics-cleared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut s, server) = playing();
+        s.lyrics_ui = LyricsUi::new(Some(&dir));
+        let first = s.load_lyrics();
+        run(&mut s, first);
+        assert_eq!(shown(&s), Some("words of 1"));
+        let again = say(&mut s, LyricsMsg::Refresh);
+        let cleared = say(&mut s, LyricsMsg::Clear);
+        assert_eq!((shown(&s), s.lyrics_loading), (None, false));
+        run(&mut s, Task::batch([again, cleared]));
+        assert_eq!(shown(&s), None, "the answer to the lookup before it does not bring them back");
+
+        // The next start.
+        let (mut s, server_2) = playing();
+        s.lyrics_ui = LyricsUi::new(Some(&dir));
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        assert_eq!((shown(&s), s.lyrics_loading), (None, false));
+        assert_eq!(server_2.lyrics_asked.load(Ordering::SeqCst), 0);
+        play(&mut s, 1);
+        let other = s.load_lyrics();
+        run(&mut s, other);
+        assert_eq!(shown(&s), Some("words of 2"));
+        play(&mut s, 0);
+        let _ = s.load_lyrics();
+        let refresh = say(&mut s, LyricsMsg::Refresh);
+        run(&mut s, refresh);
+        assert_eq!(shown(&s), Some("words of 1"));
+        assert_eq!(server.lyrics_asked.load(Ordering::SeqCst), 2);
+
+        let (mut s, _) = playing();
+        s.lyrics_ui = LyricsUi::new(Some(&dir));
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        assert_eq!(shown(&s), Some("words of 1"), "after a refresh and a restart");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exporting_the_shown_lyrics_does_not_bring_an_old_search_back() {
+        let (mut s, _) = playing();
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        picked(&mut s, true);
+        // Escape.
+        s.close_modal();
+        let _ = say(&mut s, LyricsMsg::ExportOpen);
+        s.demo = true; // saves into the temporary folder
+        let _ = say(&mut s, LyricsMsg::ExportSave);
+        assert!(s.overlay.modal.is_none(), "{:?}", s.overlay.modal);
+        s.demo = false;
+        // The export of a search result does go back to the search.
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchExport);
+        s.demo = true;
+        let _ = say(&mut s, LyricsMsg::ExportSave);
+        assert!(matches!(s.overlay.modal, Some(overlay::Modal::Custom(SEARCH_MODAL))));
     }
 }

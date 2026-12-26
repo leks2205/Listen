@@ -435,7 +435,7 @@ fn responsive_window_sizes() {
     }
 }
 
-/// Compact layout extras: the sidebar drawer and the mobile full-screen player.
+/// Compact layout extras: the sidebar drawer, and an open full-screen player, which it covers.
 #[test]
 fn compact_drawer_and_fullscreen() {
     use listen::app::Message;

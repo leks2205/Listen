@@ -2,10 +2,10 @@
 //! declare them): one function per `MenuAction`, applied to every targeted item.
 
 use super::{MenuAction, MenuTarget, PlayHow, QueueMove};
+use crate::app::likes::Item;
 use crate::app::{Listen, Message, err};
 use iced::Task;
 use listen_core::model::SourceKind;
-use listen_source::ItemKind;
 
 /// Songs fetched for an album radio (and for both radios in demo mode). The artist radio's
 /// length is the setting `artist.radio_count`.
@@ -50,23 +50,18 @@ impl Listen {
 
     /// Favorites (or un-favorites) every targeted song, album or artist.
     fn favorite_target(&mut self, target: MenuTarget, favorite: bool) -> Task<Message> {
-        let tasks: Vec<_> = match target {
-            MenuTarget::Songs { songs, .. } => songs
-                .iter()
-                .filter(|s| s.favorite != favorite)
-                .map(|s| self.set_song_favorite(s, favorite))
-                .collect(),
-            MenuTarget::Albums(albums) => albums
-                .iter()
-                .map(|a| self.set_item_favorite(ItemKind::Album, &a.server_id, &a.id, favorite))
-                .collect(),
-            MenuTarget::Artists(artists) => artists
-                .iter()
-                .map(|a| self.set_item_favorite(ItemKind::Artist, &a.server_id, &a.id, favorite))
-                .collect(),
-            _ => Vec::new(),
-        };
-        Task::batch(tasks)
+        match target {
+            MenuTarget::Songs { songs, .. } => {
+                self.set_songs_favorite(songs.iter().filter(|s| s.favorite != favorite), favorite)
+            }
+            MenuTarget::Albums(albums) => {
+                self.set_items_favorite(albums.iter().map(Item::album).collect(), favorite)
+            }
+            MenuTarget::Artists(artists) => {
+                self.set_items_favorite(artists.iter().map(Item::artist).collect(), favorite)
+            }
+            _ => Task::none(),
+        }
     }
 
     /// The radio of the (single) album or artist, played / queued as `how`.
