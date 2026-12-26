@@ -3290,8 +3290,7 @@ impl Listen {
             }
             PlayerEvent::Ended if self.mix.owns_next() => {
                 let cancel = self.mix_cancel("the song ended before the transition");
-                self.queue.advance();
-                return Task::batch([cancel, self.start_current()]);
+                return Task::batch([cancel, self.start_following()]);
             }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
