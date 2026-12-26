@@ -132,7 +132,7 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
         GenreTarget::Albums => {
             let id = ListId::Genre(name.clone());
             let albums = view.map_or(&NO_ALBUMS, |g| &g.albums);
-            let loaded = view.is_some_and(|g| g.albums_load != crate::app::library_extra::Load::Idle);
+            let loading = view.is_none_or(|g| g.albums_load == crate::app::library_extra::Load::Loading);
             let done = view.is_some_and(|g| g.albums_load == crate::app::library_extra::Load::Done);
             let count =
                 if done { plural(albums.len(), "album") } else { format!("{}+ albums", albums.len()) };
@@ -141,7 +141,7 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
                 super::list::header::page_header_with(state, &id, name.clone(), count, Some(toggle)),
                 ListView::new(state, id, albums)
                     .no_header()
-                    .loading(!loaded)
+                    .loading(loading)
                     .done(done)
                     .empty(if narrowed { "No albums match." } else { "No albums in this genre" })
                     .view()
@@ -151,7 +151,7 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
         GenreTarget::Tracks => {
             let id = ListId::GenreSongs(name.clone());
             let songs = view.map_or(&NO_SONGS, |g| &g.songs);
-            let loaded = view.is_some_and(|g| g.songs_load != crate::app::library_extra::Load::Idle);
+            let loading = view.is_none_or(|g| g.songs_load == crate::app::library_extra::Load::Loading);
             let done = view.is_some_and(|g| g.songs_load == crate::app::library_extra::Load::Done);
             let count = if done { plural(songs.len(), "track") } else { format!("{}+ tracks", songs.len()) };
             let narrowed = !q.genre_songs.search.trim().is_empty() || q.genre_songs.filters.active();
@@ -159,7 +159,7 @@ pub fn genre(state: &Listen) -> Element<'_, Message> {
                 super::list::header::page_header_with(state, &id, name.clone(), count, Some(toggle)),
                 ListView::new(state, id, songs)
                     .no_header()
-                    .loading(!loaded)
+                    .loading(loading)
                     .done(done)
                     .empty(if narrowed { "No tracks match." } else { "No tracks in this genre" })
                     .view()
@@ -347,7 +347,7 @@ pub fn folder(state: &Listen) -> Element<'_, Message> {
         _ => "",
     };
     let main: Element<'_, Message> = match &state.extra.folder {
-        None => container(label("Loading…", metrics::font_md(), t.muted)).padding(48).into(),
+        None => super::list::waiting(state, &ListId::Folder),
         Some(folder) => {
             let id = folder.id.clone();
             let button_for = |text: &'static str, msg: Message| {

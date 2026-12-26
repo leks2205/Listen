@@ -317,7 +317,8 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         let paginated = config.pagination == Pagination::Paginated;
         let page_bar = paginated.then(|| pagination_bar(state, &id, &config, list.page, total, self.done));
         let nothing = total == 0 && !self.loading;
-        if let (true, Some(text)) = (nothing, &self.empty) {
+        // Not "nothing here" when the load failed: that isn't known.
+        if let (true, Some(text)) = (nothing, list.failed.as_ref().or(self.empty.as_ref())) {
             main = main.push(container(label(text.clone(), metrics::font_md(), t.muted)).padding(48));
         } else {
             let (items, loading, extras) = (self.items, self.loading, self.extras);
@@ -353,6 +354,12 @@ impl<'a, T: ListItem + 'a> ListView<'a, T> {
         }
         out.into()
     }
+}
+
+/// What the page of `id` shows until its data is there: that it loads, or why it did not come.
+pub fn waiting<'a>(state: &'a Listen, id: &ListId) -> Element<'a, Message> {
+    let text = state.lists.get(id).failed.as_deref().unwrap_or("Loading…");
+    container(label(text, metrics::font_md(), state.tokens.muted)).padding(48).into()
 }
 
 /// "‹ 2 / 14 ›" under a paginated list.

@@ -1067,7 +1067,11 @@ impl Listen {
             .filter_map(|a| a.image.clone())
             .collect();
         let images = self.request_images(refs.iter().map(Some));
-        if last + 24 >= total { Task::batch([images, self.load_artists(id)]) } else { images }
+        if last + 24 >= total && self.lists.get(id).failed.is_none() {
+            Task::batch([images, self.load_artists(id)])
+        } else {
+            images
+        }
     }
 
     /// Covers for the visible rows of an artist sub-page.

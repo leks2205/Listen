@@ -375,6 +375,9 @@ pub struct ListState {
     hover_part: u8,
     /// Horizontal scroll of the table's unpinned columns, in px.
     pub hscroll: f32,
+    /// Why the last load failed. Shown instead of "nothing here"; opening the page loads again, scrolling
+    /// does not (a server that is down would be asked on every scroll event).
+    pub failed: Option<String>,
     /// The offset to restore after the page was recreated; the scrollable's
     /// first event (at offset 0) must not overwrite it.
     restore: Option<f32>,
@@ -561,6 +564,17 @@ pub enum ListMsg {
 }
 
 impl Listen {
+    /// A load of `id` failed: its page keeps the reason, and a toast shows it on any page.
+    pub(super) fn list_failed(&mut self, id: &ListId, reason: String) {
+        self.lists.entry(id).failed = Some(reason.clone());
+        self.toast_error(reason);
+    }
+
+    /// Opening the page of `id` has to load: there are no rows yet, or the last load failed.
+    pub(super) fn list_unloaded(&self, id: &ListId) -> bool {
+        self.lists.get(id).failed.is_some() || self.list_data(id).is_none_or(|d| d.is_empty())
+    }
+
     /// What the main Play buttons do (settings: Lists → Play button).
     pub fn play_behavior(&self) -> PlayBehavior {
         self.config.settings.lists.play_behavior
@@ -918,6 +932,7 @@ impl Listen {
                 state.selection.clear();
                 state.hover = None;
                 state.scroll.offset = 0.0;
+                state.failed = None; // turning the page asks again, scrolling doesn't
                 let scroll = self.scroll_list_to(&id, 0.0);
                 return Task::batch([scroll, self.list_page_visible(&id)]);
             }

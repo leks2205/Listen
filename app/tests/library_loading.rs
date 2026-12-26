@@ -154,7 +154,20 @@ impl MusicSource for Server {
         Ok(SearchResults::default())
     }
     async fn playlists(&self) -> Result<Vec<Playlist>> {
-        self.answer("playlists", vec![])
+        let mix = Playlist {
+            id: "p".into(),
+            server_id: ServerId(self.id.into()),
+            source: SourceKind::Subsonic,
+            name: format!("{} Mix", self.id),
+            description: None,
+            owner: None,
+            image: None,
+            song_count: None,
+            duration: Default::default(),
+            public: false,
+            editable: false,
+        };
+        self.answer("playlists", vec![mix])
     }
     async fn playlist_songs(&self, _: &str) -> Result<Vec<Song>> {
         self.answer("playlist", self.song_rows())
@@ -272,4 +285,83 @@ fn artists_lists_the_guests_and_album_artists_only_those_with_albums() {
     assert_eq!(s.list_data_len(&ListId::Artists), Some(ARTISTS));
     assert_eq!(s.list_data_len(&ListId::AlbumArtists), Some(ARTISTS / 2));
     assert!(shows(&s, "600 artists"));
+}
+
+#[test]
+fn a_page_that_failed_says_so_and_loads_when_it_is_opened_again() {
+    let (mut s, [nd]) = app(["nd"]);
+    s.config.settings.lists.genre_target = GenreTarget::Albums;
+    // The page, why it is empty, what it would say when there was nothing, and a row that comes later.
+    let pages = [
+        (Route::Albums, "Loading albums failed: down", "No albums.", "nd Album 0000"),
+        (Route::Tracks, "Loading tracks failed: down", "No tracks.", "nd Song 0000"),
+        (Route::AlbumArtists, "Loading artists failed: down", "No artists.", "nd Band 0000"),
+        (Route::Artists, "Loading artists failed: down", "No artists.", "nd Band 0000"),
+        (Route::Genres, "Loading genres failed: down", "No genres", "nd Rock"),
+        (
+            Route::Genre("nd Rock".into()),
+            "Loading the genre failed: down",
+            "No albums in this genre",
+            "nd Album 0000",
+        ),
+        (Route::Favorites, "Loading favorites failed: down", "No favorites yet.", "nd Song 0000"),
+        (Route::Folder(None), "Loading the folder failed: down", "Loading…", "nd Folder"),
+        (Route::Artist("ar0".into()), "Could not load the artist page: down", "Loading…", "nd Band 0000"),
+        (Route::Playlists, "Loading playlists failed: down", "No playlists yet.", "nd Mix"),
+        (Route::Playlist("p".into()), "Could not load the playlist: down", "Loading…", "nd Song 0000"),
+    ];
+    s.library.playlists.clear(); // loaded on connecting
+    for (route, failed, empty, row) in pages {
+        down(&nd, true);
+        open(&mut s, route.clone());
+        // The toast about it has its time and goes; the page keeps saying it.
+        s.overlay.toasts.clear();
+        assert!(shows(&s, failed), "{route:?} says why");
+        assert!(!shows(&s, empty), "{route:?} doesn't know that");
+        down(&nd, false);
+        open(&mut s, Route::Home);
+        open(&mut s, route.clone());
+        assert!(shows(&s, row) && !shows(&s, failed), "{route:?} loaded: {:?}", asked(&nd));
+    }
+}
+
+#[test]
+fn favorite_albums_and_artists_that_failed_are_not_none() {
+    let (mut s, [nd]) = app(["nd"]);
+    down(&nd, true);
+    open(&mut s, Route::Favorites);
+    s.overlay.toasts.clear();
+    for (tab, failed) in [
+        (FavoritesTab::Albums, "Loading favorite albums failed: down"),
+        (FavoritesTab::Artists, "Loading favorite artists failed: down"),
+    ] {
+        settle(&mut s, Message::Extra(ExtraMsg::FavTab(tab)));
+        assert!(shows(&s, failed) && !shows(&s, "No favorites yet."));
+    }
+}
+
+#[test]
+fn a_server_that_is_down_is_not_asked_on_every_scroll() {
+    let (mut s, [nd]) = app(["nd"]);
+    s.config.settings.lists.genre_target = GenreTarget::Tracks;
+    for (route, id, next) in [
+        (Route::Albums, ListId::Albums, "albums 200"),
+        (Route::Tracks, ListId::Songs, "songs 200"),
+        (Route::Artists, ListId::Artists, "artists 500"),
+        (Route::Genre("nd Rock".into()), ListId::GenreSongs("nd Rock".into()), "songs 200"),
+    ] {
+        open(&mut s, route.clone());
+        down(&nd, true);
+        let rows = s.list_data_len(&id);
+        scroll_down(&mut s, &id);
+        scroll_down(&mut s, &id);
+        assert_eq!(asked(&nd), [next], "{route:?}: once");
+        assert_eq!(s.list_data_len(&id), rows, "{route:?} keeps what it has");
+        // Opened again, the list goes on where it stopped.
+        down(&nd, false);
+        open(&mut s, Route::Home);
+        open(&mut s, route.clone());
+        assert_eq!(asked(&nd).first().map(String::as_str), Some(next), "{route:?}");
+        assert!(s.list_data_len(&id) > rows, "{route:?}");
+    }
 }
