@@ -1032,6 +1032,8 @@ impl Listen {
                     return Task::none();
                 };
                 let offset_ms = self.lyrics_ui.offset_ms(&self.config.settings.lyrics);
+                // Left with Escape: only the export of a search result goes back to the search.
+                self.lyrics_ui.search = None;
                 self.lyrics_ui.export = Some(ExportState {
                     synced: l.synced,
                     lyrics: l,
@@ -1340,5 +1342,26 @@ mod tests {
         run(&mut s, lookup);
         assert_eq!(shown(&s), Some("words of 1"), "after a refresh and a restart");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn exporting_the_shown_lyrics_does_not_bring_an_old_search_back() {
+        let (mut s, _) = playing();
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        picked(&mut s, true);
+        // Escape.
+        s.close_modal();
+        let _ = say(&mut s, LyricsMsg::ExportOpen);
+        s.demo = true; // saves into the temporary folder
+        let _ = say(&mut s, LyricsMsg::ExportSave);
+        assert!(s.overlay.modal.is_none(), "{:?}", s.overlay.modal);
+        s.demo = false;
+        // The export of a search result does go back to the search.
+        picked(&mut s, true);
+        let _ = say(&mut s, LyricsMsg::SearchExport);
+        s.demo = true;
+        let _ = say(&mut s, LyricsMsg::ExportSave);
+        assert!(matches!(s.overlay.modal, Some(overlay::Modal::Custom(SEARCH_MODAL))));
     }
 }
