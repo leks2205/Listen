@@ -8,7 +8,7 @@
 
 mod about;
 mod advanced;
-mod appearance;
+pub mod appearance;
 mod artist;
 mod controls;
 mod fullscreen;

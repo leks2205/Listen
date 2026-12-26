@@ -91,6 +91,27 @@ fn no_text_of_the_settings_is_cut_in_a_narrow_window() {
         }
     }
 
+    // The names of the built-in themes fit into the picker, which cuts a longer one without a sign of it.
+    let width = |pick: iced::Element<'_, Message>| {
+        let _gpu = common::gpu();
+        let beside = iced::widget::row![pick, iced::widget::text("|")];
+        let mut ui = Simulator::with_size(common::iced_settings(), WIDE, beside);
+        ui.find("|").unwrap().bounds().x
+    };
+    {
+        use listen::app::Setting;
+        use listen::ui::settings::appearance::{theme_options, theme_pick};
+        let (s, _) = Listen::boot(&Args { demo: true, ..Args::default() });
+        let options = theme_options(&s);
+        let has = width(theme_pick(&s, "nord", Setting::Theme));
+        let any = options.first().cloned();
+        let needs = width(iced::widget::pick_list(options, any, |_| Message::Noop).into());
+        if has < needs {
+            cut.push(format!("the theme picker is {has} px wide, its longest name needs {needs}"));
+        }
+        set_language("de");
+    }
+
     // The notes about that theme are in the language of the app.
     for note in ["unbekannte Farbe „bogus“ ignoriert", "Ungültige Farbe für „surface“ verworfen: \"nope\""]
     {
