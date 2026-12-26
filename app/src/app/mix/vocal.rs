@@ -88,7 +88,7 @@ impl Listen {
                 continue;
             };
             // The playing song's lyrics are usually loaded already.
-            if self.lyrics_song.as_deref() == Some(song.id.as_str()) && !self.lyrics_loading {
+            if self.lyrics_song.as_ref() == Some(&key) && !self.lyrics_loading {
                 let map = map_of(self.lyrics.as_ref(), audio_end);
                 self.mix.fetch.vocal.insert(key, map);
             } else if let Some(t) = self.mix_lyrics_fetch(song, key, audio_end) {

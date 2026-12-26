@@ -423,10 +423,11 @@ impl Listen {
             self.drop_lyrics_lookup();
             return Task::none();
         };
-        if self.lyrics_song.as_deref() == Some(song.id.as_str()) {
+        let key = Self::server_song_key(&song);
+        if self.lyrics_song.as_ref() == Some(&key) {
             return Task::none();
         }
-        self.lyrics_song = Some(song.id.clone());
+        self.lyrics_song = Some(key);
         self.lookup_lyrics(song)
     }
 
@@ -822,13 +823,14 @@ impl Listen {
                 let key = Self::server_song_key(&song);
                 self.lyrics_ui.set_override(&key, None);
                 self.lyrics_ui.set_cleared(&key, true);
-                self.lyrics_song = Some(song.id.clone());
+                self.lyrics_song = Some(key);
                 return self.lookup_lyrics(song);
             }
             LyricsMsg::Refresh => {
                 let Some(song) = self.lyrics_song_now() else { return Task::none() };
-                self.lyrics_ui.set_cleared(&Self::server_song_key(&song), false);
-                self.lyrics_song = Some(song.id.clone());
+                let key = Self::server_song_key(&song);
+                self.lyrics_ui.set_cleared(&key, false);
+                self.lyrics_song = Some(key);
                 return self.lookup_lyrics(song);
             }
             LyricsMsg::Version(i) => {
@@ -1013,7 +1015,7 @@ impl Listen {
                 if self.lyrics_song_now().is_none_or(|now| Self::server_song_key(&now) != key) {
                     return Task::none();
                 }
-                self.lyrics_song = Some(song.id.clone());
+                self.lyrics_song = Some(key);
                 // The preview is already the lyrics: show it right away.
                 if let Some(l) = s.preview {
                     self.drop_lyrics_lookup();
@@ -1442,6 +1444,18 @@ mod tests {
         let _ = say(&mut s, LyricsMsg::Version(1));
         assert_eq!(shown(&s), Some("둘"));
         assert!(s.lyrics_ui.translating && s.lyrics_ui.glossing, "another version");
+    }
+
+    #[test]
+    fn the_same_id_on_another_server_is_another_song() {
+        let (mut s, _) = playing();
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        assert_eq!(shown(&s), Some("words of 1"));
+        s.queue.set(vec![Song { server_id: ServerId("other".into()), ..song("1") }], 0);
+        let lookup = s.load_lyrics();
+        run(&mut s, lookup);
+        assert_eq!(shown(&s), None);
     }
 
     #[test]
