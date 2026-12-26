@@ -11,6 +11,7 @@ use listen_core::model::{ServerId, SourceKind};
 use listen_jellyfin::discovery::Found;
 use listen_jellyfin::quick_connect::{self, Initiated, Session};
 use listen_ytmusic::browser::Profile;
+use std::path::Path;
 use std::time::Duration;
 
 /// Key of the edit-server dialog.
@@ -180,6 +181,27 @@ pub fn apply_edit(
     if let (Some(secrets), Some(secret)) = (secrets, secret) {
         secrets.set(&id, secret);
     }
+}
+
+/// The entry a new sign-in belongs to: the same account keeps its entry. For YouTube Music that is the same
+/// browser and channel, or the guest; whose pasted cookies are is unknown, so they are always a new entry.
+fn same_account<'a>(
+    servers: &'a [ServerConfig],
+    new: &ServerConfig,
+    secret: &str,
+    stored: impl Fn(&ServerConfig) -> Option<String>,
+) -> Option<&'a ServerConfig> {
+    let youtube = |secret: &str| match Profile::from_secret(secret) {
+        Some(p) => Some((p.cookies, p.page_id)),
+        None => (secret == listen_ytmusic::GUEST_COOKIE).then(Default::default),
+    };
+    servers.iter().filter(|s| s.kind == new.kind).find(|s| match new.kind {
+        SourceKind::YouTubeMusic => {
+            youtube(secret).is_some_and(|new| stored(s).and_then(|old| youtube(&old)) == Some(new))
+        }
+        SourceKind::Local => Path::new(&s.url) == Path::new(&new.url),
+        _ => s.url == new.url && s.username == new.username,
+    })
 }
 
 /// Stores (or clears) a server's "local music folder" mapping.
@@ -594,19 +616,49 @@ impl Listen {
         )
     }
 
+    /// `new` under the id and name of the entry this account already has, if it has one: its queue, downloads
+    /// and settings go by the id, so it is chosen before the server is connected.
+    pub(super) fn known_entry(&self, new: ServerConfig, secret: &str) -> ServerConfig {
+        match same_account(&self.config.servers, &new, secret, |s| self.secret_of(s)) {
+            Some(known) => ServerConfig { id: known.id.clone(), name: known.name.clone(), ..new },
+            None => new,
+        }
+    }
+
     /// Remembers the options of a server being signed in (kept when it works).
     pub(super) fn note_pending_options(&mut self, id: &ServerId, options: ServerOptions) {
         self.servers.pending_options = Some((id.clone(), options));
     }
 
-    /// The sign-in of `server` worked: its options are saved.
-    pub(super) fn commit_pending_options(&mut self, id: &ServerId) {
-        if let Some((pid, options)) = self.servers.pending_options.take()
-            && pid == *id
-            && options != ServerOptions::default()
-        {
-            self.config.server_options.insert(id.0.clone(), options);
+    /// The sign-in of `server` worked: it is saved, under its own entry if there is one, and browsed.
+    pub(super) fn signed_in(
+        &mut self,
+        server: ServerConfig,
+        secret: String,
+        handle: SourceHandle,
+    ) -> Task<Message> {
+        let id = server.id.clone();
+        let secret = (server.kind != SourceKind::Local).then_some(secret);
+        let options = self.servers.pending_options.take().filter(|(pending, _)| *pending == id);
+        if !self.config.servers.iter().any(|s| s.id == id) {
+            self.config.servers.push(server.clone());
         }
+        apply_edit(
+            &mut self.config,
+            self.secrets.as_ref().filter(|_| !self.ephemeral),
+            server,
+            secret.as_deref(),
+            options.map(|(_, o)| o).unwrap_or_default(),
+        );
+        self.save_config();
+        self.login = LoginForm::default();
+        self.adding_server = false;
+        self.servers.failure = None;
+        let connected = self.update(Message::Connected(id.clone(), Ok(handle)));
+        if self.config.active_server.as_ref() == Some(&id) {
+            return connected;
+        }
+        Task::batch([connected, self.update(Message::SwitchServer(id))])
     }
 
     /// Where the passwords are kept (for the settings row).
@@ -706,6 +758,115 @@ mod tests {
         assert_eq!(secrets.get(&a).as_deref(), Some("new"));
         assert!(config.server_options.is_empty());
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    fn entry(id: &str, kind: SourceKind, url: &str, username: &str) -> ServerConfig {
+        ServerConfig {
+            id: ServerId(id.into()),
+            name: format!("My {id}"),
+            kind,
+            url: url.into(),
+            username: username.into(),
+        }
+    }
+
+    fn browser(name: &str, page_id: Option<&str>) -> String {
+        Profile {
+            browser: name.into(),
+            profile: "Default".into(),
+            engine: listen_ytmusic::browser::Engine::Firefox,
+            cookies: format!("/home/{name}/cookies.sqlite").into(),
+            keyring_apps: vec![],
+            page_id: page_id.map(Into::into),
+            channel: page_id.map(|p| format!("Channel {p}")),
+        }
+        .to_secret()
+    }
+
+    #[test]
+    fn a_new_sign_in_finds_the_entry_of_the_same_account() {
+        use SourceKind::{Jellyfin, Local, Subsonic, YouTubeMusic};
+        let guest = listen_ytmusic::GUEST_COOKIE.to_string();
+        let have = [
+            (entry("nd", Subsonic, "https://a.example", "me"), "old".to_string()),
+            (entry("jf", Jellyfin, "https://a.example", "me"), "old".into()),
+            (entry("dir", Local, "/music", ""), String::new()),
+            (entry("yt", YouTubeMusic, "", ""), browser("fox", None)),
+            (entry("yt-2", YouTubeMusic, "", ""), browser("fox", Some("2"))),
+            (entry("yt-guest", YouTubeMusic, "", ""), guest.clone()),
+            (entry("yt-file", YouTubeMusic, "", ""), "SAPISID=a; SID=b".into()),
+        ];
+        let servers: Vec<ServerConfig> = have.iter().map(|(s, _)| s.clone()).collect();
+        let stored =
+            |s: &ServerConfig| have.iter().find(|(h, _)| h.id == s.id).map(|(_, secret)| secret.clone());
+        let cases = [
+            (Subsonic, "https://a.example", "me", "new", Some("nd")),
+            (Jellyfin, "https://a.example", "me", "jf-token:1", Some("jf")),
+            (Subsonic, "https://a.example", "you", "new", None),
+            (Subsonic, "https://b.example", "me", "new", None),
+            (Local, "/music/", "", "", Some("dir")),
+            (Local, "/other", "", "", None),
+            (YouTubeMusic, "", "", &browser("fox", None), Some("yt")),
+            (YouTubeMusic, "", "", &browser("fox", Some("2")), Some("yt-2")),
+            (YouTubeMusic, "", "", &browser("fox", Some("3")), None),
+            (YouTubeMusic, "", "", &browser("other", None), None),
+            (YouTubeMusic, "", "", &guest, Some("yt-guest")),
+            // Nobody can tell whose cookies these are.
+            (YouTubeMusic, "", "", "SAPISID=a; SID=b", None),
+        ];
+        for (kind, url, user, secret, want) in cases {
+            let found = same_account(&servers, &entry("new", kind, url, user), secret, stored);
+            assert_eq!(found.map(|s| s.id.0.as_str()), want, "{kind:?} {url} {user} {secret}");
+        }
+    }
+
+    #[test]
+    fn signing_in_again_keeps_the_entry() {
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
+        let source = |id: &str| -> SourceHandle {
+            let id = ServerId(id.into());
+            SourceHandle(std::sync::Arc::new(
+                listen_subsonic::Subsonic::new(id, "https://old.example", "me", "pw").unwrap(),
+            ))
+        };
+        s.config.servers = vec![server("nd-1"), server("nd-2")];
+        s.config.servers[1].username = "other".into();
+        let id = ServerId("nd-1".into());
+        set_music_dir(&mut s.config, &id, "/music", "/mnt");
+        let _ = s.update(Message::Connected(id.clone(), Ok(source("nd-1"))));
+        let mut songs = crate::demo::album_songs(0);
+        songs.iter_mut().for_each(|song| song.server_id = id.clone());
+        s.queue.set(songs, 0);
+        let before = s.config.clone();
+
+        // A sign-in that fails changes nothing.
+        let again = ServerConfig { name: "old.example".into(), ..server("nd-9") };
+        let _ = s.update(Message::AddServer);
+        let _ = s.connect_new(again.clone(), "wrong".into());
+        let _ = s.update(Message::LoggedIn(Err("Wrong username or password.".into())));
+        assert!(s.config == before && s.needs_login());
+
+        let options = ServerOptions { legacy_auth: true, ..Default::default() };
+        s.login.options = options;
+        let known = s.known_entry(again, "new");
+        assert_eq!((known.id.0.as_str(), known.name.as_str()), ("nd-1", "Home"));
+        let _ = s.connect_new(known.clone(), "new".into());
+        let new = source("nd-1");
+        let _ = s.update(Message::LoggedIn(Ok((known, "new".into(), new.clone()))));
+        assert_eq!(s.config.servers, before.servers, "same id, name and place");
+        assert_eq!(s.config.music_dirs, before.music_dirs);
+        assert_eq!(s.config.options_of(&id), options, "the switches of the new sign-in");
+        let playing = &s.queue.current().unwrap().song.server_id;
+        assert!(std::sync::Arc::ptr_eq(&s.sources[playing], &new.0), "the queue plays through the new one");
+        assert!(!s.needs_login());
+
+        // Another account is an entry of its own, and is browsed.
+        let other = ServerConfig { username: "third".into(), ..server("nd-3") };
+        let known = s.known_entry(other, "pw");
+        assert_eq!(known.id.0, "nd-3");
+        let _ = s.update(Message::LoggedIn(Ok((known, "pw".into(), source("nd-3")))));
+        assert_eq!(s.config.servers.len(), 3);
+        assert_eq!(s.config.active_server, Some(ServerId("nd-3".into())));
     }
 
     #[test]

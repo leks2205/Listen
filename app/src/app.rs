@@ -1852,9 +1852,8 @@ impl Listen {
     }
 
     /// Forgets a server entry: its config entry and per-server options, its secret, its connection, its
-    /// cached library and (local folders) its scan cache. The one teardown for removing a server and for
-    /// a sign-in that replaces an entry of the same account; offline copies, the queue and the active
-    /// server are the caller's business (removing deletes downloads, replacing keeps them).
+    /// cached library and (local folders) its scan cache. Offline copies, the queue and the active server
+    /// are the caller's business.
     fn forget_server(&mut self, id: &ServerId) {
         if let Some(secrets) = self.secrets.as_ref().filter(|_| !self.ephemeral) {
             secrets.delete(id);
@@ -2102,10 +2101,11 @@ impl Listen {
         self.connect_new(server, secret)
     }
 
-    /// Signs in to a new server from the sign-in page.
+    /// Signs in to a server from the sign-in page.
     fn connect_new(&mut self, server: ServerConfig, secret: String) -> Task<Message> {
         self.login.busy = true;
         self.login.error = None;
+        let server = self.known_entry(server, &secret);
         let options = self.login.options;
         self.note_pending_options(&server.id, options);
         Task::perform(
@@ -4306,31 +4306,7 @@ impl Listen {
                     return self.change_setting(Setting::ImportFeishin);
                 }
             }
-            Message::LoggedIn(Ok((server, secret, handle))) => {
-                if let Some(secrets) =
-                    self.secrets.as_ref().filter(|_| !self.ephemeral && server.kind != SourceKind::Local)
-                {
-                    secrets.set(&server.id, &secret);
-                }
-                // Signing in to the same account again replaces the old entry.
-                let replaced: Vec<(ServerId, String)> = self
-                    .config
-                    .servers
-                    .iter()
-                    .filter(|s| s.kind == server.kind && s.url == server.url && s.username == server.username)
-                    .map(|s| (s.id.clone(), s.url.clone()))
-                    .collect();
-                // Its downloads stay (they are still the user's songs); everything else goes.
-                for (id, _) in replaced.into_iter().filter(|(id, _)| *id != server.id) {
-                    self.forget_server(&id);
-                }
-                let id = server.id.clone();
-                self.commit_pending_options(&id);
-                self.config.servers.push(server);
-                self.save_config();
-                self.login = LoginForm::default();
-                return self.on_connected(id, handle.0);
-            }
+            Message::LoggedIn(Ok((server, secret, handle))) => return self.signed_in(server, secret, handle),
             Message::LoggedIn(Err(e)) => {
                 self.login.busy = false;
                 self.login.error = Some(e);
