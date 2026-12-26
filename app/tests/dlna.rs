@@ -383,12 +383,16 @@ fn a_song_the_device_cannot_fetch_does_not_show_as_playing_for_ever() {
         |s: &Listen| s.overlay.toasts.iter().filter(|t| t.message.contains("could not play")).count();
     let (mut s, fake) = a_song_that_does_not_start();
     let song = s.queue.current().map(|i| i.uid);
-    s.dlna_loaded_ago_for_test(Duration::from_secs(10));
+    s.dlna_loaded_ago_for_test(Duration::from_secs(25));
     poll(&mut s);
     assert_eq!((s.playback.playing, failed(&s)), (true, 0), "a slow stream may still begin");
-    s.dlna_loaded_ago_for_test(Duration::from_secs(16));
+    let stops = |fake: &FakeRenderer| fake.actions().iter().filter(|a| *a == "Stop").count();
+    let before = stops(&fake);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(31));
+    poll(&mut s);
     poll(&mut s);
     assert_eq!((s.playback.playing, failed(&s)), (false, 1));
+    assert_eq!(stops(&fake), before + 1, "it must not begin later on its own");
     assert_eq!(s.queue.current().map(|i| i.uid), song);
     // The server is back: Play hands the song over again.
     common::settle(&mut s, Message::TogglePlay, 4, run);
@@ -405,6 +409,33 @@ fn a_song_the_device_cannot_fetch_does_not_show_as_playing_for_ever() {
     fake.state().state = "STOPPED";
     poll(&mut s);
     assert_eq!((s.playback.playing, failed(&s)), (true, 1));
+}
+
+#[test]
+fn a_song_that_begins_after_listen_gave_up_shows_as_playing_and_goes_on_at_its_end() {
+    let (mut s, fake) = a_song_that_does_not_start();
+    let song = s.queue.current().map(|i| i.uid);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(31));
+    poll(&mut s);
+    assert!(!s.playback.playing);
+    // The device did not care about the stop.
+    fake.state().state = "PLAYING";
+    poll(&mut s);
+    assert!(s.playback.playing);
+    // It can be paused and goes on, without a new hand-over.
+    let loads = |fake: &FakeRenderer| fake.actions().iter().filter(|a| *a == "SetAVTransportURI").count();
+    let before = loads(&fake);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    assert_eq!((s.playback.playing, fake.state().state), (false, "PAUSED_PLAYBACK"));
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    assert_eq!((s.playback.playing, fake.state().state), (true, "PLAYING"));
+    assert_eq!(loads(&fake), before);
+    // Its end is an end.
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_ne!(s.queue.current().map(|i| i.uid), song);
+    assert!(s.playback.playing);
 }
 
 #[test]
