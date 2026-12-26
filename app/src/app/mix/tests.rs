@@ -347,6 +347,63 @@ fn the_end_of_song_sleep_timer_also_pauses_when_the_song_ends_before_its_transit
     assert!(!s.playback.playing && s.sleep_timer.is_none());
 }
 
+fn sleep(s: &mut Listen, msg: crate::app::sleep_timer::SleepMsg) {
+    let _ = s.on_sleep(msg);
+}
+
+/// The song the sleep timer stops after plays to its end, and the next one waits at 0:00.
+#[test]
+fn no_transition_out_of_the_song_the_sleep_timer_stops_after() {
+    use crate::app::sleep_timer::SleepMsg::{Cancel, EndOfAlbum, EndOfSong, Minutes};
+    for stop in [EndOfSong, EndOfAlbum] {
+        let mut s = auto_rig();
+        // Set before the transition is planned.
+        sleep(&mut s, stop.clone());
+        let _ = s.refresh_next();
+        assert_eq!(s.mix.phase, Phase::Idle, "{stop:?}");
+        assert!(matches!(s.next_slot(), Some(crate::app::dj::Slot::Song(_))));
+        // Off again, or a timer that doesn't wait for the song: the transition is back.
+        for go_on in [Cancel, Minutes(30)] {
+            sleep(&mut s, stop.clone());
+            sleep(&mut s, go_on.clone());
+            assert_eq!(s.mix.pair(), Some((uid(&s, 0), uid(&s, 1))), "{stop:?}, then {go_on:?}");
+            sleep(&mut s, stop.clone());
+            tick(&mut s);
+            assert_eq!(s.mix.phase, Phase::Idle, "the planned transition goes");
+        }
+    }
+}
+
+#[test]
+fn the_sleep_timer_set_during_a_blend_keeps_the_song_that_ends() {
+    use crate::app::sleep_timer::SleepMsg::EndOfSong;
+    let mut s = auto_rig();
+    plan(&mut s);
+    run(&mut s);
+    let (out, next) = s.mix.pair().unwrap();
+    sleep(&mut s, EndOfSong);
+    tick(&mut s);
+    assert_eq!(s.mix.phase, Phase::Idle);
+    assert_eq!((s.queue.current().unwrap().uid, s.decks.active), (out, 0));
+    event(&mut s, 0, PlayerEvent::Advanced);
+    assert_eq!(s.queue.current().unwrap().uid, next);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::ZERO));
+}
+
+/// Within the album the music goes on as always.
+#[test]
+fn the_end_of_album_timer_leaves_other_transitions_alone() {
+    use crate::app::sleep_timer::SleepMsg::EndOfAlbum;
+    let mut s = auto_rig();
+    let album = s.queue.current().unwrap().song.album_id.clone();
+    assert!(album.is_some());
+    let next = uid(&s, 1);
+    s.queue.for_each_song_mut(|q| q.album_id = album.clone());
+    sleep(&mut s, EndOfAlbum);
+    let _ = s.refresh_next();
+    assert_eq!(s.mix.pair().map(|p| p.1), Some(next));
+}
+
 #[test]
 fn plans_auto_dj_picks() {
     let mut s = auto_rig();
@@ -1115,6 +1172,28 @@ fn a_bridge_not_mixed_out_hands_over_when_its_stretch_ends() {
     assert_eq!(s.queue.current().unwrap().uid, bridge.uid, "still inside the stretch");
     pos(&mut s, inn, cut.end_s + 0.05);
     assert_eq!(s.queue.current().unwrap().uid, c_uid, "the next song starts when the stretch ends");
+}
+
+/// A bridge is only a stretch of its song; the timer set while it plays stops there.
+#[test]
+fn the_sleep_timer_stops_after_the_stretch_of_a_bridge() {
+    let (mut s, _) = bridge_rig();
+    let c_uid = uid(&s, 1);
+    plan(&mut s);
+    let bridge = s.queue.peek_next().unwrap().clone();
+    run(&mut s);
+    let (out, inn) = (s.mix.out_deck, s.mix.in_deck);
+    let stop = plan_of(&s).out_stop_s;
+    pos(&mut s, out, stop + 0.01);
+    tick(&mut s);
+    assert_eq!(s.queue.current().unwrap().uid, bridge.uid);
+    assert!(s.mix.owns_next(), "its way out is planned");
+    sleep(&mut s, crate::app::sleep_timer::SleepMsg::EndOfSong);
+    tick(&mut s);
+    assert!(!s.mix.owns_next());
+    pos(&mut s, inn, bridge.bridge.unwrap().end_s + 0.05);
+    assert_eq!(s.queue.current().unwrap().uid, c_uid);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::ZERO));
 }
 
 #[test]

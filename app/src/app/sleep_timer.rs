@@ -140,20 +140,21 @@ impl Listen {
                 self.fs.sleep_ui.open = false;
                 self.fs.sleep_ui.custom = None;
             }
-            SleepMsg::EndOfSong => self.sleep_start(SleepTimer::end_of_song()),
+            SleepMsg::EndOfSong => return self.sleep_start(SleepTimer::end_of_song()),
             SleepMsg::EndOfAlbum => {
                 // Track shuffle scatters the albums: the end of one means nothing.
                 if self.queue.shuffle() {
                     return Task::none();
                 }
                 let timer = SleepTimer::end_of_album(self.queue.current().map(|i| &i.song));
-                self.sleep_start(timer);
+                return self.sleep_start(timer);
             }
-            SleepMsg::Minutes(m) => self.sleep_start(SleepTimer::timed(u64::from(m) * 60)),
+            SleepMsg::Minutes(m) => return self.sleep_start(SleepTimer::timed(u64::from(m) * 60)),
             SleepMsg::Cancel => {
                 self.sleep_timer = None;
                 self.fs.sleep_ui.custom = None;
                 self.toast_info("Sleep timer off.".into());
+                return self.sleep_changed();
             }
             SleepMsg::CustomOpen => {
                 self.fs.sleep_ui.custom = Some(["0".into(), "20".into(), "0".into()]);
@@ -168,7 +169,7 @@ impl Listen {
             SleepMsg::CustomStart => {
                 let secs = self.fs.sleep_ui.custom.as_ref().map_or(0, custom_seconds);
                 if secs > 0 {
-                    self.sleep_start(SleepTimer::timed(secs));
+                    return self.sleep_start(SleepTimer::timed(secs));
                 }
             }
             SleepMsg::Tick => {
@@ -186,10 +187,21 @@ impl Listen {
         Task::none()
     }
 
-    fn sleep_start(&mut self, timer: SleepTimer) {
+    fn sleep_start(&mut self, timer: SleepTimer) -> Task<Message> {
         self.sleep_timer = Some(timer);
         self.fs.sleep_tick = None;
         self.fs.sleep_ui = SleepUi::default();
+        self.sleep_changed()
+    }
+
+    /// Whether playback stops after this song may have changed: a spoken break before the next one leaves
+    /// mpv's next slot or comes back, and so does a DJ transition (one that is planned goes by itself).
+    fn sleep_changed(&mut self) -> Task<Message> {
+        if self.queue.peek_next().is_some_and(|next| self.dj_between_before(next.uid)) {
+            self.refresh_next()
+        } else {
+            self.mix_consider()
+        }
     }
 
     /// Time is up (or the song / album ended): pause and clear the timer.
@@ -218,7 +230,11 @@ impl Listen {
 
     /// The song before the current one ended: whether the timer waited for that.
     pub(super) fn sleep_due(&self) -> bool {
-        let next = self.queue.current().map(|i| &i.song);
+        self.sleep_stops_before(self.queue.current().map(|i| &i.song))
+    }
+
+    /// Whether the timer pauses at the end of the song that plays before `next`.
+    pub(super) fn sleep_stops_before(&self, next: Option<&Song>) -> bool {
         self.sleep_timer.as_ref().is_some_and(|t| t.on_advance(next) == Verdict::Pause)
     }
 

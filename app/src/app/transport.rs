@@ -1850,6 +1850,38 @@ mod tests {
         assert_eq!((s.playback.playing, s.restored), (false, Some(Duration::ZERO)));
     }
 
+    /// The next song's server is not connected, or its address was not there in time.
+    #[test]
+    fn the_end_of_song_sleep_timer_pauses_when_the_player_has_no_next_song() {
+        use crate::app::sleep_timer::SleepTimer;
+        let mut s = live_on_long_songs(3);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        s.sleep_timer = Some(SleepTimer::end_of_song());
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+        ended(&mut s);
+        assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (next.clone(), false, true));
+        let failed = Err("not connected".into());
+        let _ = s.update(Message::StreamsResolved { token: s.play_token, current: failed, next: None });
+        assert_eq!((title(&s), s.playback.playing, s.restored), (next, false, Some(Duration::ZERO)));
+        assert!(s.keep_going().is_none(), "nothing starts by itself");
+    }
+
+    #[test]
+    fn the_end_of_song_sleep_timer_leaves_the_last_song_and_a_queue_without_a_timer_as_they_are() {
+        use crate::app::sleep_timer::SleepTimer;
+        for (count, timer) in [(1, true), (2, false)] {
+            let mut s = live_on_long_songs(count);
+            let song = title(&s);
+            s.sleep_timer = timer.then(SleepTimer::end_of_song);
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Restarted);
+            ended(&mut s);
+            assert_eq!((title(&s), s.playback.idle), (song, true), "{count} songs");
+        }
+    }
+
     #[test]
     fn a_song_that_is_cut_on_a_later_lap_goes_on_where_it_was() {
         let mut s = live_on_long_songs(1);

@@ -605,6 +605,7 @@ impl Listen {
         if let Break::Armed { before_uid, clip: Some(clip), mode: BreakMode::Between, .. } = &self.dj.brk
             && next.uid == *before_uid
             && self.ai_dj_on()
+            && !self.sleep_stops_before(Some(&next.song))
             && (remaining > ARM_MARGIN || self.playback.position.is_zero())
         {
             self.dj.clip_in_slot = true;
@@ -834,9 +835,6 @@ impl Listen {
         let focus = self.focus_on();
         let voice = self.dj_voice_next();
         self.dj.quota.planned += 1;
-        if voice {
-            self.dj.quota.voiced += 1;
-        }
         self.save_quota();
         self.dj.sets_since_talk += 1;
         self.dj.busy = true;
@@ -1052,7 +1050,7 @@ impl Listen {
                     if seed_context.is_empty() { " (looked up)" } else { " (kept for the session)" }
                 );
                 if pool.is_empty() {
-                    return Err(DjError::Api("no songs to choose from".into()));
+                    return Err(DjError::Local("no songs to choose from".into()));
                 }
                 // Measured tempo/key/energy for the prompt.
                 let mut notes: std::collections::HashMap<String, String> = pool
@@ -1183,7 +1181,7 @@ impl Listen {
                             save_clip(d, &pcm)
                         }) {
                             Some(Ok(path)) => clip = Some(path),
-                            Some(Err(e)) => tts_error = Some(DjError::Api(e)),
+                            Some(Err(e)) => tts_error = Some(DjError::Local(e)),
                             None => {}
                         },
                         Err(e) => {
@@ -1227,18 +1225,16 @@ impl Listen {
         if self.dj.seed_context.is_empty() {
             self.dj.seed_context = planned.seed_context.clone();
         }
-        if let Some(e) = &planned.tts_error {
-            if matches!(e, DjError::Quota { daily: true, .. }) {
-                tracing::info!(
-                    "AI DJ: the speech quota is used up; lines are shown as text (speech retried in an hour)"
-                );
-                self.dj.quota.mark_exhausted(quota::unix_now());
-            }
-            // The request failed, so it didn't use up a voiced break.
-            self.dj.quota.voiced = self.dj.quota.voiced.saturating_sub(1);
+        if let Some(DjError::Quota { daily: true, .. }) = &planned.tts_error {
+            tracing::info!(
+                "AI DJ: the speech quota is used up; lines are shown as text (speech retried in an hour)"
+            );
+            self.dj.quota.mark_exhausted(quota::unix_now());
             self.save_quota();
         }
-        if planned.clip.is_some() && self.dj.quota.tts_exhausted {
+        if planned.clip.is_some() {
+            self.roll_quota();
+            self.dj.quota.voiced += 1;
             self.dj.quota.clear_exhausted();
             self.save_quota();
         }
@@ -1444,9 +1440,9 @@ impl Listen {
                         s.place_pronunciation().as_slice(),
                     )
                     .await?;
-                    std::fs::create_dir_all(&dir).map_err(|e| DjError::Api(e.to_string()))?;
+                    std::fs::create_dir_all(&dir).map_err(|e| DjError::Local(e.to_string()))?;
                     std::fs::write(&path, listen_dj::wav::encode(&pcm))
-                        .map_err(|e| DjError::Api(e.to_string()))?;
+                        .map_err(|e| DjError::Local(e.to_string()))?;
                 }
                 let mut cmd = tokio::process::Command::new(mpv);
                 listen_core::platform::no_window(cmd.as_std_mut());
@@ -1473,10 +1469,12 @@ impl Listen {
                 format!("{} works.", self.dj_persona().name)
             }
             Err(e) => {
+                // Nothing was spoken (a cached sample doesn't fail).
+                self.dj.quota.voiced = self.dj.quota.voiced.saturating_sub(1);
                 if matches!(e, DjError::Quota { daily: true, .. }) {
                     self.dj.quota.mark_exhausted(quota::unix_now());
-                    self.save_quota();
                 }
+                self.save_quota();
                 format!("Didn't work: {e}")
             }
         });
@@ -1709,6 +1707,110 @@ mod tests {
         assert!(!busy_expired(false, long_ago, now));
         assert!(!busy_expired(true, Some(now), now));
         assert!(!busy_expired(true, None, now));
+    }
+
+    fn answer(clip: Option<PathBuf>) -> Planned {
+        Planned {
+            songs: vec![],
+            mood: String::new(),
+            line: String::new(),
+            clip,
+            clip_secs: 3.0,
+            seed_context: vec![],
+            mode: BreakMode::Between,
+            tts_error: None,
+            pool: vec![],
+            whys: vec![],
+        }
+    }
+
+    /// Gemini was not even asked: the message must not blame it.
+    #[test]
+    fn a_library_without_songs_for_the_dj_is_not_reported_as_a_gemini_error() {
+        use crate::app::test_server::{connected, notices, run, song};
+        let (mut s, _) = connected(&[]);
+        s.paths = None; // the count of today's breaks is not saved
+        s.config.settings.ai_dj.enabled = true;
+        s.dj.key = Some("test".into());
+        s.queue.set(vec![song("a")], 0);
+        let plan = s.dj_plan_past(0);
+        run(&mut s, plan);
+        assert_eq!(
+            notices(&s),
+            ["AI DJ unavailable (no songs to choose from); similar songs fill in for now."]
+        );
+    }
+
+    /// The DJ keeps quiet at the end of the song the sleep timer pauses after.
+    #[test]
+    fn no_break_airs_before_the_pause_of_the_sleep_timer() {
+        use crate::app::sleep_timer::SleepMsg;
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        s.demo = false; // the AI DJ is never on in demo mode
+        s.config.settings.ai_dj.enabled = true;
+        s.decks.set(0, Some(listen_player::Player::inert()));
+        s.queue.set(crate::demo::album_songs(0), 0);
+        s.dj.brk = Break::Armed {
+            before_uid: s.queue.peek_next().unwrap().uid,
+            clip: Some("break.wav".into()),
+            line: "Next up.".into(),
+            mode: BreakMode::Between,
+            clip_secs: 3.0,
+        };
+        assert!(matches!(s.next_slot(), Some(Slot::Clip(_))));
+        let _ = s.on_sleep(SleepMsg::EndOfSong);
+        assert!(!s.dj.clip_in_slot, "mpv is given the song instead");
+        assert!(matches!(s.next_slot(), Some(Slot::Song(_))));
+        // The timer is off again: so is the DJ's silence.
+        let _ = s.on_sleep(SleepMsg::Cancel);
+        assert!(s.dj.clip_in_slot);
+    }
+
+    /// "N spoken breaks today" counts what was spoken, not what was asked for.
+    #[test]
+    fn only_a_set_that_came_with_speech_counts_as_a_spoken_break() {
+        let songs = crate::demo::album_songs(0);
+        let refused = || DjError::Quota { daily: true, retry_after: None };
+        for (result, spoken) in [
+            (Err(DjError::Network("no route".into())), 0),
+            (Err(refused()), 0),
+            (Ok(answer(None)), 0),
+            (Ok(Planned { tts_error: Some(refused()), ..answer(None) }), 0),
+            (Ok(answer(Some("spoken.wav".into()))), 1),
+        ] {
+            let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+            s.demo = false; // the AI DJ is never on in demo mode
+            s.config.settings.ai_dj.enabled = true;
+            s.dj.key = Some("test".into());
+            let fake =
+                crate::app::substitute::tests::Fake::new(listen_core::model::SourceKind::Subsonic, vec![]);
+            s.sources.insert(songs[0].server_id.clone(), std::sync::Arc::new(fake));
+            s.queue.set(vec![songs[0].clone()], 0);
+            assert!(s.dj_voice_next(), "this set asks for speech");
+            let _ = s.dj_plan_past(0);
+            assert!(s.dj.busy, "the set is asked for");
+            let what = format!("{result:?}");
+            let _ = s.dj_planned(s.dj.generation, result);
+            assert_eq!((s.dj.quota.planned, s.dj.quota.voiced), (1, spoken), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_failed_voice_preview_is_no_spoken_break() {
+        let (mut s, _) = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() });
+        let dir = std::env::temp_dir().join(format!("listen-dj-preview-{}", std::process::id()));
+        s.paths = Some(listen_core::config::Paths {
+            config_dir: dir.join("config"),
+            cache_dir: dir.join("cache"),
+            data_dir: dir.join("data"),
+        });
+        s.dj.key = Some("test".into());
+        let _ = s.dj_preview();
+        assert!(s.dj.previewing);
+        s.dj_preview_done(Err(DjError::Auth));
+        let line = s.dj_quota_line();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(line, "0 spoken breaks today.");
     }
 
     /// Album Play: the set arrives as whole albums (expanded inside the plan), so the DJ's break airs

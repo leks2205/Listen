@@ -146,6 +146,25 @@ fn remote_text_fields_validate_before_saving() {
     assert!(!saved.contains("hunter2"), "the password never goes into the settings file");
 }
 
+/// User name and password are one login: Enter in either field takes both, as typed.
+#[test]
+fn enter_in_one_login_field_saves_the_other_one_too() {
+    for enter in [Field::RemotePassword, Field::RemoteUser] {
+        let mut s = player();
+        for (field, text) in [(Field::RemoteUser, "alex"), (Field::RemotePassword, "pw")] {
+            let _ = s.update(Message::Integrations(IntegrationsMsg::Input(field, text.into())));
+        }
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Save(enter)));
+        assert_eq!(s.config.settings.integrations.remote.username, "alex", "Enter in {enter:?}");
+        assert!(s.integ.remote_password_set(), "Enter in {enter:?}");
+        // Only typed fields are saved: Enter in one of them keeps the other one's value.
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Input(Field::RemoteUser, "sam".into())));
+        let _ = s.update(Message::Integrations(IntegrationsMsg::Save(Field::RemoteUser)));
+        assert_eq!(s.config.settings.integrations.remote.username, "sam");
+        assert!(s.integ.remote_password_set());
+    }
+}
+
 fn run(rt: &tokio::runtime::Runtime, task: iced::Task<Message>) -> Vec<Message> {
     let Some(mut stream) = iced_runtime::task::into_stream(task) else { return vec![] };
     rt.block_on(async move {
@@ -307,6 +326,36 @@ fn a_phone_controls_the_running_app() {
     });
 }
 
+/// A phone takes a `song` event for a new song and starts it at 0:00, so the position has to follow it.
+#[test]
+fn a_like_leaves_the_phone_at_the_position_of_the_paused_song() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut s = player();
+    {
+        let r = &mut s.config.settings.integrations.remote;
+        r.port = 0;
+        r.bind = "127.0.0.1".into();
+    }
+    pos(&mut s, 14.0);
+    s.playback.playing = false;
+    let started = run(&rt, s.update(Message::Setting(Setting::Integrations(I::RemoteEnabled(true)))));
+    for m in started {
+        let _ = s.update(m);
+    }
+    let addr = s.integ.remote_addr().expect("the server runs");
+    let _ = s.update(Message::Noop);
+    rt.block_on(async {
+        let (mut c, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/")).await.unwrap();
+        while event(&mut c).await.0 != "accent-color" {}
+        let song = s.queue.current().unwrap().song.clone();
+        s.queue.for_each_song_mut(|q| q.favorite ^= q.id == song.id);
+        let _ = s.update(Message::Noop);
+        let (e, liked) = event(&mut c).await;
+        assert_eq!((e.as_str(), &liked["userFavorite"]), ("song", &json!(!song.favorite)));
+        assert_eq!(event(&mut c).await, ("position".to_string(), json!(14.0)));
+    });
+}
+
 #[test]
 fn demo_mode_never_listens() {
     let (mut s, _) = Listen::boot(&Args { demo: true, ephemeral: true, ..Args::default() });
@@ -411,4 +460,28 @@ fn the_discord_presence_follows_the_settings_pause_and_private_mode() {
     s.config.settings.window.discord_rpc = false;
     let _ = s.update(Message::Noop);
     assert!(s.integ.discord_presence().is_none());
+}
+
+/// Song position and clock are whole seconds that tick at different moments: the start of the song seems to
+/// move back and forth by a second. Discord takes only a few updates in a while, so that is no update.
+#[test]
+fn the_discord_timer_is_not_sent_again_for_a_second_of_jitter() {
+    let started = |s: &Listen| s.integ.discord_presence().and_then(|p| p.started_at).expect("a timer");
+    for at in 20..25 {
+        let mut s = player();
+        s.config.settings.window.discord_rpc = true;
+        s.playback.playing = true;
+        s.playback.position = Duration::from_secs(at);
+        let _ = s.update(Message::Noop);
+        let first = started(&s);
+        for jitter in [at + 1, at, at + 1] {
+            s.playback.position = Duration::from_secs(jitter);
+            let _ = s.update(Message::Noop);
+            assert_eq!(started(&s), first, "from {at} s to {jitter} s");
+        }
+        // A seek moves the timer.
+        s.playback.position = Duration::from_secs(at + 10);
+        let _ = s.update(Message::Noop);
+        assert!((8..=11).contains(&(first - started(&s))), "{first} {}", started(&s));
+    }
 }
