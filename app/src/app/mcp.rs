@@ -460,6 +460,17 @@ impl Listen {
             .collect())
     }
 
+    /// Why there is no song to skip or seek in, if there is none.
+    fn mcp_has_songs(&self) -> Result<(), String> {
+        if self.radio_active() {
+            return Err("A radio station is playing.".into());
+        }
+        if self.queue.is_empty() {
+            return Err("The queue is empty.".into());
+        }
+        Ok(())
+    }
+
     fn now_playing_json(&self) -> Value {
         let current = self.queue.current().map(|i| i.song.clone());
         let server = current.as_ref().and_then(|s| self.config.servers.iter().find(|c| c.id == s.server_id));
@@ -567,10 +578,12 @@ impl Listen {
                 done(&reply, task, json!({ "playing": want.unwrap_or(!was) }))
             }
             "next" => {
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Next);
                 done(&reply, t, json!({ "ok": true }))
             }
             "previous" => {
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Previous);
                 done(&reply, t, json!({ "ok": true }))
             }
@@ -581,6 +594,7 @@ impl Listen {
                     .filter(|s| s.is_finite())
                     .ok_or("seconds is missing or not a finite number")?
                     .max(0.0);
+                self.mcp_has_songs()?;
                 let t = msg(self, Message::Seek(s as f32));
                 done(&reply, t, json!({ "position": s }))
             }
@@ -725,22 +739,31 @@ impl Listen {
             }
             "remove_from_queue" => {
                 let playing = self.queue.current().map(|i| i.uid);
-                let uids: Vec<u64> =
-                    arg_u64s(args, "uids").into_iter().filter(|u| Some(*u) != playing).collect();
-                for uid in &uids {
-                    self.queue.remove(*uid);
+                let before = self.queue.len();
+                for uid in arg_u64s(args, "uids").into_iter().filter(|u| Some(*u) != playing) {
+                    self.queue.remove(uid);
                 }
+                let removed = before - self.queue.len();
                 let t = self.refresh_next();
-                done(&reply, t, json!({ "removed": uids.len() }))
+                done(&reply, t, json!({ "removed": removed }))
             }
             "move_in_queue" => {
                 let uids = arg_u64s(args, "uids");
                 let at = args.get("position").and_then(Value::as_u64).ok_or("position is missing")? as usize;
+                if uids.is_empty() {
+                    return Err("uids is empty".into());
+                }
+                if let Some(uid) = uids.iter().find(|u| !self.queue.iter().any(|i| i.uid == **u)) {
+                    return Err(format!("no queue entry {uid}"));
+                }
                 self.queue.move_uids(&uids, at.min(self.queue.len()));
                 let t = self.refresh_next();
                 done(&reply, t, json!({ "ok": true }))
             }
             "shuffle_queue" => {
+                if self.queue.is_empty() {
+                    return Err("The queue is empty.".into());
+                }
                 self.queue.shuffle_all();
                 let t = self.refresh_next();
                 done(&reply, t, json!({ "ok": true }))
@@ -1040,12 +1063,20 @@ impl Listen {
                         if !caps.contains(Capabilities::PLAYLIST_REMOVE) {
                             return Err("This server can't remove songs from playlists.".into());
                         }
-                        let positions: Vec<usize> =
+                        let mut positions: Vec<usize> =
                             arg_u64s(args, "positions").into_iter().map(|p| p as usize).collect();
+                        positions.sort_unstable();
+                        positions.dedup();
                         let turn = self.playlist_turn(&id);
                         shown = self.show_playlist_again(&p);
                         Task::future(async move {
+                            let Some(&last) = positions.last() else { return Ok(json!({ "removed": 0 })) };
                             let _turn = turn.lock().await;
+                            // Not every server says so itself.
+                            let n = source.playlist_songs(&id).await.map_err(|e| e.to_string())?.len();
+                            if last >= n {
+                                return Err(format!("no entry {last}: the playlist has {n} songs"));
+                            }
                             source.remove_from_playlist(&id, &positions).await.map_err(|e| e.to_string())?;
                             Ok(json!({ "removed": positions.len() }))
                         })
@@ -1359,5 +1390,39 @@ mod tests {
         let refs = known(&mut s, vec![Item::Album(album(&["8"]))]);
         let r = call(&mut s, "add_to_playlist", json!({ "playlist": into, "refs": refs }));
         assert!(r.is_err(), "{r:?}");
+    }
+
+    #[test]
+    fn a_queue_tool_that_did_nothing_does_not_say_ok() {
+        let (mut s, _) = connected(&[]);
+        for tool in ["next", "previous", "seek", "shuffle_queue"] {
+            let r = call(&mut s, tool, json!({ "seconds": 5 }));
+            assert_eq!(r, Err("The queue is empty.".into()), "{tool}");
+        }
+        s.queue.set(["a", "b", "c", "d"].map(song).to_vec(), 0);
+        let uids: Vec<u64> = s.queue.iter().map(|i| i.uid).collect();
+        let titles = |s: &Listen| s.queue.iter().map(|i| i.song.id.clone()).collect::<Vec<_>>();
+        let r = call(&mut s, "move_in_queue", json!({ "uids": [uids[1], 999], "position": 3 }));
+        assert_eq!(r, Err("no queue entry 999".into()));
+        assert_eq!(titles(&s), ["a", "b", "c", "d"]);
+        // Unknown ones, the same one twice, and the playing one.
+        let args = json!({ "uids": [uids[3], 999, uids[3], uids[0]] });
+        assert_eq!(call(&mut s, "remove_from_queue", args).unwrap()["removed"], 1);
+        assert_eq!(titles(&s), ["a", "b", "c"]);
+        assert!(call(&mut s, "shuffle_queue", json!({})).is_ok());
+    }
+
+    #[test]
+    fn songs_removed_from_a_playlist_are_counted() {
+        let (mut s, server) = connected(&["a", "b", "c"]);
+        let from = known(&mut s, vec![Item::Playlist(playlist("p"))]).remove(0);
+        let mut remove =
+            |at: &[i64]| call(&mut s, "remove_from_playlist", json!({ "playlist": from, "positions": at }));
+        assert_eq!(remove(&[1, 1]).unwrap()["removed"], 1);
+        assert_eq!(server.ids("p"), ["a", "c"]);
+        let e = remove(&[0, 2]).unwrap_err();
+        assert!(e.contains("no entry 2"), "{e}");
+        assert_eq!(server.ids("p"), ["a", "c"], "nothing is removed");
+        assert_eq!(remove(&[]).unwrap()["removed"], 0);
     }
 }

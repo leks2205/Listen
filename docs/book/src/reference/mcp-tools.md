@@ -42,7 +42,7 @@ Album, artist and playlist objects have `ref`, `name`, `favorite` or `owner`/`ed
 | `play` | Resume playback. Error `The queue is empty.` if nothing is queued. | none |
 | `pause` | Pause playback. | none |
 | `toggle_play` | Play or pause. | none |
-| `next` | Skip to the next song. | none |
+| `next` | Skip to the next song. `next`, `previous` and `seek` answer with an error if the queue is empty or a radio station is playing. | none |
 | `previous` | Go to the previous song (or the start of this one). | none |
 | `seek` | Jump to a position in the playing song. | `seconds` (number, required): position in seconds |
 | `set_volume` | Set the volume. | `volume` (integer, required): 0 to 100 |
@@ -63,8 +63,8 @@ Album, artist and playlist objects have `ref`, `name`, `favorite` or `owner`/`ed
 | `add_to_queue` | Add items to the end of the queue, or after the current song. | `refs` (array of strings, required); `next` (boolean): insert after the current song instead |
 | `play_queue_entry` | Jump to a queue entry. | `uid` (integer, required) |
 | `remove_from_queue` | Remove entries; the playing one stays. Returns how many were removed. | `uids` (array of integers, required) |
-| `move_in_queue` | Move entries to a position. | `uids` (array of integers, required); `position` (integer, required): 0-based index they start at |
-| `shuffle_queue` | Shuffle the queue; the playing song stays where it is. | none |
+| `move_in_queue` | Move entries to a position. An unknown `uid` is an error and moves nothing. | `uids` (array of integers, required); `position` (integer, required): 0-based index they start at |
+| `shuffle_queue` | Shuffle the queue; the playing song stays where it is. Error `The queue is empty.` if nothing is queued. | none |
 | `clear_queue` | Destructive: empties the whole queue and stops playback. | none |
 
 With `play_songs` and `add_to_queue`, the songs of all refs are collected in the order of the refs and applied as one batch (`shuffle` shuffles the whole batch). Neither asks to replace the queue.
@@ -89,7 +89,7 @@ With `play_songs` and `add_to_queue`, the songs of all refs are collected in the
 |---|---|---|
 | `create_playlist` | Create a playlist on a server, optionally with songs. Only song refs are accepted; add albums later with `add_to_playlist`. Fails if the server cannot create playlists. | `name` (string, required); `server` (string): default the active server; `refs` (array of strings): song refs |
 | `add_to_playlist` | Add songs, or the songs of albums and artists, to a playlist. All songs must come from the playlist's server. With **Skip duplicates** on in the app, songs the playlist has already are left out (not on YouTube Music). Returns `added_songs`, the number of songs that were added; if one album or artist cannot be read, nothing is added. | `playlist` (string, required): playlist ref; `refs` (array of strings, required) |
-| `remove_from_playlist` | Remove entries by 0-based position (see `get_playlist`). | `playlist` (string, required); `positions` (array of integers, required) |
+| `remove_from_playlist` | Remove entries by 0-based position (see `get_playlist`). A position past the end is an error and removes nothing. Returns how many were `removed`. | `playlist` (string, required); `positions` (array of integers, required) |
 | `rename_playlist` | Rename a playlist. | `playlist` (string, required); `name` (string, required) |
 | `delete_playlist` | Destructive: deletes a playlist on its server. This cannot be undone. Fails for playlists that are not yours. | `playlist` (string, required) |
 
