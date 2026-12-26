@@ -451,7 +451,8 @@ fn decode(entity: &str) -> Option<char> {
 }
 
 fn href(tag: &str) -> Option<String> {
-    let lower = tag.to_lowercase();
+    // Not `to_lowercase`: it changes the length of some letters, and `at` counts in `tag`.
+    let lower = tag.to_ascii_lowercase();
     let at = lower.find("href=")? + 5;
     let rest = &tag[at..];
     let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
@@ -1128,6 +1129,15 @@ mod tests {
             "Neon Coast is a band. Read more on Last.fm\nFormed in \"2010\" & active \u{2013} still."
         );
         assert_eq!(spans.len(), 3);
+    }
+
+    /// `İ` and `K` (the sign for kelvin) are longer or shorter in lower case.
+    #[test]
+    fn biography_finds_a_link_behind_any_letter() {
+        for title in ["İİİİ", "\u{212a}\u{212a}", "Ⱥ"] {
+            let spans = parse_bio(&format!("<a title=\"{title}\" HREF=\"https://x.example/ß\">x</a>"));
+            assert_eq!(spans[0].link.as_deref(), Some("https://x.example/ß"), "{title}");
+        }
     }
 
     #[test]

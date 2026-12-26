@@ -963,6 +963,24 @@ mod tests {
         assert_eq!(s.mpris_state(None).status, Status::Playing);
     }
 
+    /// mpv reports a length only when it differs from the last file's.
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_desktop_shows_the_next_song_of_the_same_length_as_playing() {
+        use crate::media_types::Status;
+        let mut s = live();
+        let event = |s: &mut Listen, e| drop(s.update(Message::Deck(0, PlayerMsg::Event(e))));
+        event(&mut s, PlayerEvent::Duration(Duration::from_secs(40)));
+        assert_eq!(s.mpris_state(None).status, Status::Playing);
+        let _ = s.update(Message::Next);
+        event(&mut s, PlayerEvent::Position(Duration::from_secs(9)));
+        assert_eq!(s.mpris_state(None).status, Status::Paused, "not before it is heard");
+        resolved(&mut s);
+        event(&mut s, PlayerEvent::Restarted);
+        event(&mut s, PlayerEvent::Position(Duration::from_millis(100)));
+        assert_eq!(s.mpris_state(None).status, Status::Playing);
+    }
+
     #[test]
     fn a_station_started_while_a_song_is_paused_is_heard() {
         let mut s = live();

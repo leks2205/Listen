@@ -13,7 +13,7 @@ use std::hash::Hash;
 pub struct PlayerConfig {
     pub binary: String,
     pub extra_args: Vec<String>,
-    /// Where mpv writes its log (see [`crate::logging`]).
+    /// Where the messages of mpv go (see [`crate::logging`]).
     pub log_file: Option<std::path::PathBuf>,
     pub role: Role,
     /// Bumped to restart mpv with the same settings ("Reload mpv").
@@ -66,7 +66,7 @@ impl PlayerConfig {
 
     /// The same mpv as the second music deck (DJ transitions).
     pub fn deck_b(&self) -> Self {
-        // Its own log would clash with deck 0's file.
+        // Its lines would mix with deck 0's.
         Self { log_file: None, role: Role::Deck(1), ..self.clone() }
     }
 }
@@ -80,6 +80,18 @@ pub enum PlayerMsg {
 
 pub fn subscription(config: PlayerConfig) -> Subscription<Message> {
     Subscription::run_with(config, worker)
+}
+
+/// Writes mpv's lines to `path` while this mpv runs.
+fn player_log(path: &std::path::Path) -> Option<tokio::sync::mpsc::UnboundedSender<String>> {
+    let mut log = crate::logging::PlayerLog::open(path)?;
+    let (lines, mut said) = tokio::sync::mpsc::unbounded_channel::<String>();
+    tokio::spawn(async move {
+        while let Some(line) = said.recv().await {
+            log.line(&line);
+        }
+    });
+    Some(lines)
 }
 
 fn worker(config: &PlayerConfig) -> impl Stream<Item = Message> + use<> {
@@ -96,7 +108,8 @@ fn worker(config: &PlayerConfig) -> impl Stream<Item = Message> + use<> {
             binary: config.binary.into(),
             extra_args: config.extra_args,
             null_audio,
-            log_file: config.log_file,
+            log_file: None,
+            log: config.log_file.as_deref().and_then(player_log),
             // The visualizer captures the decks by these names (never the voice).
             client_name: match config.role {
                 Role::Deck(0) => "Listen".into(),
@@ -127,4 +140,61 @@ fn worker(config: &PlayerConfig) -> impl Stream<Item = Message> + use<> {
         // Keep the stream alive so iced doesn't restart the worker in a loop.
         std::future::pending::<()>().await;
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use iced::futures::StreamExt;
+
+    /// `mpv.log` keeps what mpv says about a stream, for every kind of source, but no login.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_player_log_has_no_address_with_a_login() {
+        let binary = std::env::var("LISTEN_MPV").unwrap_or_else(|_| "mpv".into());
+        if std::process::Command::new(&binary).arg("--version").output().is_err() {
+            return;
+        }
+        let log = std::env::temp_dir().join(format!("listen-player-log-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let config = PlayerConfig {
+            binary,
+            extra_args: vec!["--ao=null".into()],
+            log_file: Some(log.clone()),
+            role: Role::Deck(0),
+            generation: 0,
+        };
+        let mut messages = Box::pin(worker(&config));
+        let Some(Message::Deck(0, PlayerMsg::Ready(player))) = messages.next().await else {
+            panic!("mpv did not start")
+        };
+        let streams = [
+            "http://127.0.0.1:1/rest/stream?u=alex&t=SECRET&s=SALT&id=1",
+            "http://127.0.0.1:1/Audio/2/universal?ApiKey=SECRET",
+            "http://alex:SECRET@127.0.0.1:1/radio3",
+            "http://127.0.0.1:1/videoplayback4?ip=198.51.100.7&sig=SECRET&lsig=SECRET",
+        ];
+        for url in streams {
+            player.play(&listen_player::Track::url(url), None).await.unwrap();
+            loop {
+                let said = tokio::time::timeout(std::time::Duration::from_secs(20), messages.next()).await;
+                if let Some(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error(_)))) = said.unwrap() {
+                    break;
+                }
+            }
+        }
+        // mpv crashes: what it said before is kept.
+        player.mpv().command(serde_json::json!(["quit"])).await.ok();
+        for _ in 0..100 {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            if text.matches("Failed to open").count() == streams.len() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let text = std::fs::read_to_string(&log).unwrap();
+        for said in ["mpv-version: mpv", "stream?u=", "universal", "radio3", "videoplayback4"] {
+            assert!(text.contains(said), "{said}: {text}");
+        }
+        crate::logging::assert_log_without_secrets(&log, "127.0.0.1:1/rest/stream");
+    }
 }

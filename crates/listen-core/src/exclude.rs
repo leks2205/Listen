@@ -62,9 +62,9 @@ pub struct Exclusions {
 }
 
 impl Exclusions {
-    /// Loads the file; a missing or broken file is empty.
+    /// Loads the file; a missing or broken file is empty ([`crate::files::load`]).
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        crate::files::load_json(path)
     }
 
     /// Writes the file atomically ([`crate::files::write_atomic`]).

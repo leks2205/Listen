@@ -277,7 +277,7 @@ pub fn fallback_url(url: &str) -> Option<String> {
 pub fn expiry(url: &str) -> Option<SystemTime> {
     let query = url.split_once('?')?.1;
     let secs = query.split('&').find_map(|kv| kv.strip_prefix("expire="))?.parse::<u64>().ok()?;
-    Some(UNIX_EPOCH + Duration::from_secs(secs))
+    UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
 /// yt-dlp needs Deno or Node for YouTube's player JS; desktop launches may lack the shell's PATH (nvm),
@@ -401,5 +401,6 @@ mod tests {
         let t = expiry("https://rr5.googlevideo.com/videoplayback?expire=1790591014&ei=x").unwrap();
         assert_eq!(t.duration_since(UNIX_EPOCH).unwrap().as_secs(), 1_790_591_014);
         assert!(expiry("https://example.com/a").is_none());
+        assert!(expiry("https://rr5.googlevideo.com/videoplayback?expire=18446744073709551615").is_none());
     }
 }

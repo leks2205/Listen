@@ -44,7 +44,7 @@ pub fn to_txt(lyrics: &Lyrics) -> String {
     out
 }
 
-/// "Artist - Title.lrc" with path separators and other trouble removed.
+/// "Artist - Title.lrc" with path separators and other trouble removed, and no longer than a file name may be.
 pub fn file_name(artist: &str, title: &str, synced: bool) -> String {
     let clean = |s: &str| -> String {
         s.chars()
@@ -66,7 +66,7 @@ pub fn file_name(artist: &str, title: &str, synced: bool) -> String {
         (true, false) => title,
         (false, false) => format!("{artist} - {title}"),
     };
-    format!("{base}.{}", if synced { "lrc" } else { "txt" })
+    listen_core::files::fit_name(&format!("{base}.{}", if synced { "lrc" } else { "txt" }))
 }
 
 #[cfg(test)]
@@ -109,5 +109,8 @@ mod tests {
         assert_eq!(file_name("", "Solo", false), "Solo.txt");
         assert_eq!(file_name("A", "", true), "lyrics.lrc");
         assert_eq!(file_name("..", "..", true), "lyrics.lrc");
+        let long = file_name(&"가".repeat(300), "x", true);
+        assert!(long.len() <= 200 && long.ends_with("가.lrc"), "{long}");
+        assert_eq!(file_name("", "nul", false), "nul_.txt");
     }
 }

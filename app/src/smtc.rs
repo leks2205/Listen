@@ -89,7 +89,7 @@ pub enum MprisMsg {
 }
 
 fn duration(secs: f64) -> Duration {
-    Duration::from_secs_f64(secs.max(0.0))
+    Duration::try_from_secs_f64(secs).unwrap_or_default()
 }
 
 fn playback(state: &MprisState) -> MediaPlayback {

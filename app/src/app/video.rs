@@ -6,9 +6,10 @@
 mod demo;
 
 use super::{Listen, Message};
+use crate::logging::video_mpv_log;
 use iced::Task;
 use listen_core::model::{Song, SourceKind};
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
@@ -216,12 +217,6 @@ fn verdict(shown: Option<f64>, next: Option<f64>, target: f64, ended: bool) -> V
     Verdict::Fine
 }
 
-fn log_path() -> Option<PathBuf> {
-    let dir = listen_core::config::Paths::discover().ok()?.log_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    Some(dir.join("video-mpv.log"))
-}
-
 /// `listen-mpv-<pid>-v<n>.sock` next to the audio player's sockets (same stale-socket cleanup).
 /// Windows: the named pipe `\\.\pipe\listen-mpv-<pid>-v<n>`.
 fn socket_path() -> PathBuf {
@@ -252,6 +247,52 @@ fn send_ipc(socket: &std::path::Path, line: &str) -> bool {
     }
 }
 
+/// Gives mpv the address over its IPC (a command line is open to every program on the computer) and writes
+/// what mpv says to `log` until it ends. It is told to end after the file, not before it has said why.
+fn load(socket: &std::path::Path, url: &str, log: Option<PathBuf>) {
+    let mut log = log.as_deref().and_then(crate::logging::PlayerLog::open);
+    let connect = || {
+        #[cfg(unix)]
+        return std::os::unix::net::UnixStream::connect(socket);
+        #[cfg(windows)]
+        return std::fs::OpenOptions::new().read(true).write(true).open(socket);
+    };
+    let deadline = Instant::now() + NO_FRAME;
+    let mpv = loop {
+        match connect() {
+            Ok(mpv) => break mpv,
+            Err(e) if Instant::now() > deadline => {
+                return tracing::warn!("video: mpv cannot be reached: {e}");
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
+        }
+    };
+    let tell = |command: serde_json::Value| {
+        (&mpv).write_all(format!("{}\n", serde_json::json!({ "command": command })).as_bytes()).is_ok()
+    };
+    if !tell(serde_json::json!(["request_log_messages", listen_player::LOG_LEVEL]))
+        || !tell(serde_json::json!(["loadfile", url]))
+    {
+        return;
+    }
+    let (mut lines, mut line, mut file_ended) = (BufReader::new(&mpv), Vec::new(), false);
+    while matches!(lines.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+        let said = serde_json::from_slice::<serde_json::Value>(&line).unwrap_or_default();
+        line.clear();
+        match said["event"].as_str() {
+            Some("end-file") => file_ended = true,
+            Some("idle") if file_ended => {
+                tell(serde_json::json!(["quit"]));
+            }
+            _ => {
+                if let Some((log, line)) = log.as_mut().zip(listen_player::log_line(&said)) {
+                    log.line(&line);
+                }
+            }
+        }
+    }
+}
+
 /// The song time (ms) of a frame, from the marker row: bit k is the brightness of block k.
 fn frame_time(frame: &[u8]) -> f64 {
     let mut ms = 0u64;
@@ -264,8 +305,8 @@ fn frame_time(frame: &[u8]) -> f64 {
     ms as f64 / 1000.0
 }
 
-/// Starts mpv at `start` seconds. Its log stays in the app's log dir (`video-mpv.log`).
-fn spawn(url: &str, start: f64, song_id: &str) -> Result<Session, String> {
+/// Starts mpv at `start` seconds. What it says goes to `log` (`video-mpv.log`).
+fn spawn(url: &str, start: f64, song_id: &str, log: Option<PathBuf>) -> Result<Session, String> {
     // geq writes the frame time (T, ms) as bits into the two extra top lines, before the RGBA conversion.
     let filters = format!(
         "--vf=lavfi=[fps={FPS},scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=decrease,\
@@ -296,7 +337,7 @@ fn spawn(url: &str, start: f64, song_id: &str) -> Result<Session, String> {
         "--demuxer-max-bytes=25165824",
         "--network-timeout=10",
         "--stream-lavf-o=reconnect=1,reconnect_delay_max=5",
-        "--msg-level=all=v",
+        "--idle=yes",
         // Windows has no /dev/stdout; ffmpeg's `pipe:1` is the process's stdout on both.
         if cfg!(windows) { "--o=pipe:1" } else { "--o=/dev/stdout" },
         "--of=rawvideo",
@@ -308,17 +349,8 @@ fn spawn(url: &str, start: f64, song_id: &str) -> Result<Session, String> {
     .arg(filters)
     .arg("--hr-seek=yes")
     .arg(format!("--start={start:.2}"));
-    if let Some(log) = log_path() {
-        cmd.arg(format!("--log-file={}", log.display()));
-    }
-    let mut child = cmd
-        .arg("--")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|e| {
+    let mut child =
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| {
             if cfg!(windows) {
                 format!("could not start mpv ({e}); install it under Settings → Advanced → Helper programs")
             } else {
@@ -334,6 +366,10 @@ fn spawn(url: &str, start: f64, song_id: &str) -> Result<Session, String> {
                 break;
             }
         }
+    });
+    std::thread::spawn({
+        let (socket, url) = (socket.clone(), url.to_string());
+        move || load(&socket, &url, log)
     });
     tracing::info!("video: mpv started at {start:.2}s ({song_id})");
     Ok(Session {
@@ -700,7 +736,7 @@ impl Listen {
         stats.seeks = old.stats.seeks + 1;
         let had_picture = old.had_picture;
         drop(old);
-        match spawn(&url, target, &id) {
+        match spawn(&url, target, &id, video_mpv_log()) {
             Ok(mut new) => {
                 new.stats = stats;
                 new.had_picture = had_picture;
@@ -719,7 +755,7 @@ impl Listen {
             if let Ok(url) = url
                 && self.video.on
                 && self.queue.peek_next().is_some_and(|i| i.song.id == song_id)
-                && let Ok(session) = spawn(&url, 0.0, &song_id)
+                && let Ok(session) = spawn(&url, 0.0, &song_id, video_mpv_log())
             {
                 tracing::info!("video: pre-starting the video of {song_id}");
                 self.video.next = Some(session);
@@ -738,7 +774,7 @@ impl Listen {
             return Task::none();
         }
         let target = self.video_target();
-        match spawn(&url, target, &song_id) {
+        match spawn(&url, target, &song_id, video_mpv_log()) {
             Ok(session) => {
                 self.video.seeked = false;
                 self.video.seek_pending = None;
@@ -784,6 +820,28 @@ fn resync_reason(pending: &mut Option<Instant>, session: &Session, target: f64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// mpv says why an address does not open, and the log keeps that without the login in the address.
+    #[test]
+    fn the_log_of_the_video_has_no_address_with_a_login() {
+        if Command::new(listen_core::platform::tool("mpv")).arg("--version").output().is_err() {
+            return;
+        }
+        let log = std::env::temp_dir().join(format!("listen-video-log-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let url = "http://127.0.0.1:1/videoplayback?ip=198.51.100.7&sig=SECRET&itag=18";
+        let mut session = spawn(url, 0.0, "x", Some(log.clone())).unwrap();
+        let ended = session.frames.recv_timeout(Duration::from_secs(20));
+        assert_eq!(ended.err(), Some(std::sync::mpsc::RecvTimeoutError::Disconnected), "mpv ends by itself");
+        session.child.wait().unwrap();
+        for _ in 0..100 {
+            if std::fs::read_to_string(&log).unwrap_or_default().contains("Failed to open") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        crate::logging::assert_log_without_secrets(&log, "127.0.0.1:1/videoplayback");
+    }
 
     #[test]
     fn stats_line_has_the_agreed_format() {

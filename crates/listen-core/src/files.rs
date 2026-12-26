@@ -1,12 +1,102 @@
-//! Saving files so that a crash, a full disk or a killed process never leaves a half-written one.
+//! Listen's own files: saved so that a crash, a full disk or a killed process never leaves a half-written
+//! one, and read so that a damaged one is never replaced unseen.
 //!
 //! Every save of a whole file goes through [`write_atomic`] (or [`write_atomic_private`] for secrets)
-//! instead of a hand-written "write a temp file, rename it" (`source_rules.rs` in the app checks).
+//! instead of a hand-written "write a temp file, rename it" (`source_rules.rs` in the app checks). A file
+//! that is not made again by itself is read with [`load`] or [`load_json`].
 
+use std::fmt::Display;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Error, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// Reads the file at `path`. A missing one is the default. One that cannot be read, or holds something else
+/// than `parse` knows (damage, a slip in a hand edit, a value of a newer version), is the default as well, but
+/// it is set aside first ([`set_aside`]): the next save would replace it.
+pub fn load<T: Default, E: Display>(path: &Path, parse: impl FnOnce(&[u8]) -> Result<T, E>) -> T {
+    let why = match read(path) {
+        Ok(bytes) => match parse(&bytes) {
+            Ok(value) => return value,
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
+        Err(e) => e.to_string(),
+    };
+    set_aside(path, &why);
+    T::default()
+}
+
+/// [`load`] for a JSON file.
+pub fn load_json<T: Default + serde::de::DeserializeOwned>(path: &Path) -> T {
+    load(path, |bytes| serde_json::from_slice(bytes))
+}
+
+/// Reads a file. Another program can hold it for a moment (a backup, a virus scanner on Windows): a few tries.
+pub fn read(path: &Path) -> std::io::Result<Vec<u8>> {
+    patiently(|| std::fs::read(path))
+}
+
+fn patiently<T>(mut attempt: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 0..4 {
+        match attempt() {
+            Err(e) if e.kind() != ErrorKind::NotFound => std::thread::sleep(Duration::from_millis(50)),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+/// Files that could neither be read nor set aside: a save must not replace them.
+static UNREAD: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn unread() -> MutexGuard<'static, Vec<PathBuf>> {
+    UNREAD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Renames a file that could not be used to `<name>.unreadable-<unix time>`. False when that fails, too; then
+/// [`write_atomic`] and [`remove`] leave it alone for as long as it does.
+pub fn set_aside(path: &Path, why: &dyn Display) -> bool {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(format!(".unreadable-{secs}"));
+    let moved = std::fs::rename(path, &aside);
+    let mut unread = unread();
+    unread.retain(|p| p != path);
+    match moved {
+        Ok(()) => {
+            tracing::error!("{}: {why}; kept as {}", path.display(), Path::new(&aside).display());
+            true
+        }
+        // Somebody else took it away.
+        Err(e) if e.kind() == ErrorKind::NotFound => true,
+        Err(e) => {
+            tracing::error!(
+                "{}: {why}; it could not be set aside ({e}), so it is not saved until that works",
+                path.display()
+            );
+            unread.push(path.to_path_buf());
+            false
+        }
+    }
+}
+
+/// Whether the file at `path` may be replaced: not while its content is unknown and cannot be kept.
+fn replaceable(path: &Path) -> std::io::Result<()> {
+    let known = !unread().iter().any(|p| p == path);
+    if known || set_aside(path, &"was not read") {
+        return Ok(());
+    }
+    Err(Error::other(format!("{} could not be read and is kept", path.display())))
+}
+
+/// Deletes one of Listen's own files, unless [`load`] could neither read it nor set it aside.
+pub fn remove(path: &Path) -> std::io::Result<()> {
+    replaceable(path)?;
+    std::fs::remove_file(path)
+}
 
 /// Replaces the file at `path` with `bytes` atomically: the bytes go to a temporary file next to it
 /// (the full file name plus `.tmp-<process id>-<counter>`), are flushed to disk, and the temporary
@@ -19,7 +109,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 ///   filesystem; the folder must exist (create it first where the caller may write there first);
 /// - every call gets its own temporary file, so two threads or processes saving the same `path`
 ///   never write into each other's file: the last rename wins with a whole file;
-/// - when a step fails, the temporary file is removed and `path` is left as it was.
+/// - when a step fails, the temporary file is removed and `path` is left as it was;
+/// - a file that [`load`] could not read is set aside first; if that does not work, nothing is written.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write(path, bytes, Private::No)
 }
@@ -37,6 +128,7 @@ enum Private {
 }
 
 fn write(path: &Path, bytes: &[u8], private: Private) -> std::io::Result<()> {
+    replaceable(path)?;
     let tmp = temp_path(path)?;
     let result = create(&tmp, private)
         .and_then(|mut file| {
@@ -51,15 +143,31 @@ fn write(path: &Path, bytes: &[u8], private: Private) -> std::io::Result<()> {
     result
 }
 
+/// The longest file name [`fit_name`] gives: file systems allow 255 bytes, and " (2)" or the ending of a
+/// temporary file comes on top.
+const NAME_BYTES: usize = 180;
+
+/// A name for a new file or folder without what no system takes: one that is too long is cut before its
+/// ending (`.flac`), and one that Windows keeps for a device (`NUL`, `com1.flac`) gets a `_`.
+pub fn fit_name(name: &str) -> String {
+    let ending = name.rfind('.').filter(|&at| at > 0 && name.len() - at <= 12 && !name[at..].contains(' '));
+    let (stem, ending) = name.split_at(ending.unwrap_or(name.len()));
+    let cut = stem.floor_char_boundary(NAME_BYTES - ending.len());
+    let stem = if cut < stem.len() { stem[..cut].trim_end_matches(['.', ' ']) } else { stem };
+    let device = stem.split('.').next().unwrap_or(stem);
+    let upper = device.trim_end().to_ascii_uppercase();
+    let numbered =
+        |port: &str| upper.strip_prefix(port).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']));
+    let kept = matches!(&*upper, "CON" | "PRN" | "AUX" | "NUL") || numbered("COM") || numbered("LPT");
+    format!("{device}{}{}{ending}", if kept { "_" } else { "" }, &stem[device.len()..])
+}
+
 /// The temporary file for `path`: appended to the whole file name (never `with_extension`, which
 /// would give `x.json` and `x.toml` the same temporary file).
 fn temp_path(path: &Path) -> std::io::Result<PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let Some(name) = path.file_name() else {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{}: not a file path", path.display()),
-        ));
+        return Err(Error::new(ErrorKind::InvalidInput, format!("{}: not a file path", path.display())));
     };
     let mut tmp = name.to_os_string();
     tmp.push(format!(".tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -82,7 +190,7 @@ fn create(tmp: &Path, private: Private) -> std::io::Result<File> {
         opts.open(tmp)
     };
     match open() {
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
             std::fs::remove_file(tmp)?;
             open()
         }
@@ -109,6 +217,73 @@ mod tests {
             .collect();
         names.sort();
         names
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_used_is_set_aside() {
+        let dir = temp_dir("aside");
+        let path = dir.join("rips.json");
+        assert_eq!(load_json::<Vec<u8>>(&path), Vec::<u8>::new(), "a missing file is no trouble");
+        assert!(names(&dir).is_empty());
+        write_atomic(&path, b"[1,2]").unwrap();
+        assert_eq!(load_json::<Vec<u8>>(&path), [1, 2]);
+        write_atomic(&path, b"[1,").unwrap();
+        assert!(load_json::<Vec<u8>>(&path).is_empty());
+        write_atomic(&path, b"[3]").unwrap();
+        let names = names(&dir);
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(names[1].starts_with("rips.json.unreadable-"), "{names:?}");
+        assert_eq!(std::fs::read(dir.join(&names[1])).unwrap(), b"[1,");
+        assert_eq!(std::fs::read(&path).unwrap(), b"[3]");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_that_is_busy_for_a_moment_is_read() {
+        let mut busy = 2;
+        let read = patiently(|| {
+            busy -= 1;
+            if busy >= 0 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok("healthy") }
+        });
+        assert_eq!(read.unwrap(), "healthy");
+    }
+
+    /// Its content is unknown and may be fine: no save may take it away.
+    #[test]
+    fn a_file_that_can_neither_be_read_nor_set_aside_is_never_replaced() {
+        let dir = temp_dir("kept");
+        // So long that the name to set it aside under is too long.
+        let path = dir.join("x".repeat(236));
+        std::fs::write(&path, "healthy").unwrap();
+        assert!(!set_aside(&path, &"no permission"));
+        assert!(write_atomic(&path, b"new").is_err());
+        assert!(remove(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"healthy");
+
+        // Once it can be moved it is kept beside the new one.
+        let short = dir.join("queue.json");
+        std::fs::write(&short, "healthy").unwrap();
+        unread().push(short.clone());
+        write_atomic(&short, b"new").unwrap();
+        assert_eq!(std::fs::read(&short).unwrap(), b"new");
+        let aside = names(&dir).into_iter().find(|n| n.starts_with("queue.json.unreadable-")).unwrap();
+        assert_eq!(std::fs::read(dir.join(aside)).unwrap(), b"healthy");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_name_fits_every_file_system() {
+        for fine in
+            ["01 - Song.flac", "Vol. 2", "숨바꼭질 (Hush)", ".hidden", "Conny.flac", "COM10", "Aux - x.flac"]
+        {
+            assert_eq!(fit_name(fine), fine);
+        }
+        let long = "가".repeat(100);
+        assert_eq!(fit_name(&format!("{long}.flac")), format!("{}.flac", "가".repeat(58)));
+        assert_eq!(fit_name(&format!("{long}. No ending")), "가".repeat(60));
+        for (device, name) in [("nul", "nul_"), ("NUL.tar.gz", "NUL_.tar.gz"), ("lpt9.flac", "lpt9_.flac")] {
+            assert_eq!(fit_name(device), name);
+        }
     }
 
     #[test]

@@ -4,9 +4,8 @@
 use crate::types;
 use listen_core::model::{
     Album, AlbumInfo, Artist, ArtistRef, GainInfo, Genre, ImageRef, MbzIds, Playlist, ServerId, Song,
-    SongExtra, SourceKind,
+    SongExtra, SourceKind, length,
 };
-use std::time::Duration;
 
 fn refs(
     list: &[types::IdName],
@@ -48,7 +47,7 @@ pub fn song(server: &ServerId, c: &types::Child) -> Song {
         album: c.album.clone(),
         album_id: c.album_id.clone(),
         image: c.cover_art.clone().map(ImageRef::Id),
-        duration: Duration::from_secs(c.duration.unwrap_or(0)),
+        duration: length(c.duration.unwrap_or(0) as f64),
         track_number: c.track,
         disc_number: c.disc_number,
         year: c.year.filter(|y| *y > 0),
@@ -107,7 +106,7 @@ pub fn album(server: &ServerId, a: &types::AlbumId3) -> Album {
         release_types: a.release_types.clone(),
         genres: genres(&a.genres, a.genre.as_ref()),
         song_count: a.song_count,
-        duration: Duration::from_secs(a.duration.unwrap_or(0)),
+        duration: length(a.duration.unwrap_or(0) as f64),
         favorite: a.starred.is_some(),
         rating: a.user_rating.filter(|r| *r > 0),
         play_count: a.play_count,
@@ -221,7 +220,7 @@ pub fn playlist(server: &ServerId, p: &types::Playlist, username: &str) -> Playl
         owner: p.owner.clone(),
         image: p.cover_art.clone().map(ImageRef::Id),
         song_count: p.song_count,
-        duration: Duration::from_secs(p.duration.unwrap_or(0)),
+        duration: length(p.duration.unwrap_or(0) as f64),
         public: p.public.unwrap_or(false),
         editable,
     }
@@ -234,6 +233,20 @@ pub fn genre(g: &types::Genre) -> Genre {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
+
+    /// The total length of a list with two such songs was too long to add up and ended the app.
+    #[test]
+    fn an_impossible_length_is_unknown() {
+        let server = ServerId("s".into());
+        let raw = types::Child { duration: Some(u64::MAX), ..Default::default() };
+        let total: Duration = [&raw, &raw].map(|c| song(&server, c).duration).iter().sum();
+        assert_eq!(total, Duration::ZERO);
+        let raw = types::AlbumId3 { duration: Some(u64::MAX), ..Default::default() };
+        assert_eq!(album(&server, &raw).duration, Duration::ZERO);
+        let raw = types::Playlist { duration: Some(u64::MAX), ..Default::default() };
+        assert_eq!(playlist(&server, &raw, "me").duration, Duration::ZERO);
+    }
 
     #[test]
     fn song_keeps_the_musicbrainz_recording_id() {

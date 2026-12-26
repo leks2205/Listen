@@ -45,6 +45,8 @@ If `config.toml` cannot be read (damaged, a typo in a hand edit, or a value only
 | `lastfm/` | Last.fm scrobbles waiting to be sent (`lastfm-queue.json`) and remembered name corrections (`lastfm-names.json`). |
 | `models/` | The optional singing-voice detector (`djustify-svdnet.pt`, 2 MB) when you downloaded it in the analysis settings. |
 
+A file here that cannot be read (damaged, or a slip in a hand edit) is kept as `<name>.unreadable-<number>` like `config.toml`, and Listen starts it anew.
+
 ## Cache folder
 
 Everything here is created again when needed.

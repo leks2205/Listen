@@ -190,10 +190,18 @@ pub struct SavedQueue {
 }
 
 impl SavedQueue {
-    /// A missing or unreadable file gives `None` (a fresh start, never an error).
+    /// A missing or unreadable file gives `None` (a fresh start, never an error; see [`crate::files::load`]).
     pub fn load(path: &std::path::Path) -> Option<Self> {
-        let saved: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        saved.queue.is_consistent().then_some(saved)
+        crate::files::load(path, |bytes| {
+            let mut saved: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+            if !saved.queue.is_consistent() {
+                return Err("the order of the songs does not fit them".to_string());
+            }
+            if std::time::Duration::try_from_secs_f64(saved.position_secs).is_err() {
+                saved.position_secs = 0.0;
+            }
+            Ok(Some(saved))
+        })
     }
 
     /// Writes atomically ([`crate::files::write_atomic`]): readers see the old queue or the new one.

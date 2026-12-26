@@ -1710,6 +1710,26 @@ mod tests {
         assert_eq!(ids(1), vec!["a"]);
     }
 
+    /// The page showed an error and no song at all. Editing a playlist goes by position: no song may be missing.
+    #[test]
+    fn one_odd_value_costs_only_itself() {
+        let body = serde_json::json!({ "subsonic-response": { "status": "ok", "searchResult3": { "song": [
+            { "id": "a", "title": "A", "duration": 200 },
+            { "id": "b", "title": "B", "duration": -5, "genres": null, "playCount": "7", "userRating": 900,
+              "replayGain": "loud", "contributors": "" },
+            { "id": 3, "title": null, "duration": 200.4, "track": 2 },
+        ] } } });
+        let r: types::SearchResult3 = parse_response(body, "searchResult3").unwrap();
+        let songs: Vec<Song> = r.song.iter().map(|c| normalize::song(&ServerId("t".into()), c)).collect();
+        let got: Vec<_> =
+            songs.iter().map(|s| (s.id.as_str(), s.title.as_str(), s.duration.as_secs())).collect();
+        assert_eq!(got, [("a", "A", 200), ("b", "B", 0), ("3", "", 200)]);
+        assert_eq!(songs[2].track_number, Some(2));
+        // A list of something else is not an empty one.
+        let body = serde_json::json!({ "subsonic-response": { "status": "ok", "songs": { "song": ["x"] } } });
+        assert!(parse_response::<types::Songs>(body, "songs").is_err());
+    }
+
     #[test]
     fn normalizes_album_fixture() {
         let body: Value = serde_json::from_str(include_str!("../tests/fixtures/get_album.json")).unwrap();

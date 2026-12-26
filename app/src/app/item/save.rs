@@ -55,7 +55,7 @@ pub fn sanitize(name: &str) -> String {
     let cleaned: String =
         name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
     let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
-    if cleaned.is_empty() { "track".into() } else { cleaned }
+    if cleaned.is_empty() { "track".into() } else { listen_core::files::fit_name(&cleaned) }
 }
 
 /// The saved file's name: the server's own (the last part of its path), else "Artist - Title.ext".
@@ -390,6 +390,30 @@ mod tests {
         );
         assert_eq!(sanitize("..."), "track");
         assert_eq!(sanitize("a?b|c"), "a_b_c");
+    }
+
+    /// No file system takes a name of more than 255 bytes, and the file is `.part` while it is loaded.
+    #[test]
+    fn long_names_are_cut_before_their_ending() {
+        let long = "가".repeat(300);
+        for song in [song(&long, None), song("x", Some(&format!("Artist/Album/01 - {long}.flac")))] {
+            let name = file_name(&song);
+            assert!(name.len() <= 200 && name.ends_with("가.flac"), "{name}");
+        }
+        let mut songs = [song("a", None), song("b", None)];
+        songs.iter_mut().for_each(|s| s.album = Some(long.clone()));
+        let jobs = plan(&songs.map(|s| (s, String::new())), Path::new("/x"));
+        assert!(jobs[0].dest.parent().unwrap().file_name().unwrap().len() <= 200);
+    }
+
+    /// Windows opens a device under these names, with any ending.
+    #[test]
+    fn names_of_windows_devices_are_changed() {
+        let named = |path| file_name(&song("x", Some(path)));
+        assert_eq!(named("Con/NUL.flac"), "NUL_.flac");
+        assert_eq!(named("x/com1.live.flac"), "com1_.live.flac");
+        assert_eq!(sanitize("Aux"), "Aux_");
+        assert_eq!(sanitize("Auxiliary"), "Auxiliary");
     }
 
     #[test]

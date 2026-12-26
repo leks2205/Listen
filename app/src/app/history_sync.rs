@@ -230,8 +230,8 @@ impl Listen {
     }
 
     pub(super) fn history_sync_boot(&mut self) -> Task<Message> {
-        let text = self.history_sync_file().and_then(|p| std::fs::read_to_string(p).ok());
-        self.history_view.sync = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let file = self.history_sync_file();
+        self.history_view.sync = file.map(|p| listen_core::files::load_json(&p)).unwrap_or_default();
         self.history_view.sync_token_saved = self.history_sync_token().is_some();
         Task::done(Message::History(HistoryMsg::Sync))
     }

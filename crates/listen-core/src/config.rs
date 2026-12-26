@@ -160,7 +160,8 @@ impl Paths {
 impl Config {
     /// Loads the config, or returns defaults if the file does not exist yet.
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
-        match std::fs::read_to_string(path) {
+        let text = crate::files::read(path).and_then(|b| String::from_utf8(b).map_err(std::io::Error::other));
+        match text {
             Ok(text) => {
                 let mut cfg: Self = toml::from_str(&text)
                     .map_err(|source| ConfigError::Parse { path: path.into(), source })?;

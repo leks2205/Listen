@@ -159,7 +159,8 @@ const SECRET_KEYS: [&str; 24] = [
     "client_secret",
 ];
 /// Short names that are secrets only in a URL query (`?t=...&s=...`).
-const QUERY_KEYS: [&str; 10] = ["t", "s", "u", "p", "key", "sid", "auth", "sig", "user", "username"];
+const QUERY_KEYS: [&str; 13] =
+    ["t", "s", "u", "p", "key", "sid", "auth", "sig", "lsig", "pot", "ip", "user", "username"];
 const TOKEN_PREFIXES: [&str; 9] =
     ["ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "tskey-", "ya29.", "sk-", "AIza"];
 
@@ -182,11 +183,25 @@ pub fn redact_line(line: &str) -> String {
         if c == ':' && chars.get(i + 1) == Some(&'/') && chars.get(i + 2) == Some(&'/') {
             out.push_str("://");
             i += 3;
-            let end =
-                (i..n).find(|&j| matches!(chars[j], '/' | '?' | '#') || is_delim(chars[j])).unwrap_or(n);
+            // A password may hold any other character.
+            let ends = |c: char| c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '<' | '>');
+            let end = (i..n).find(|&j| ends(chars[j])).unwrap_or(n);
             if let Some(at) = (i..end).rev().find(|&j| chars[j] == '@') {
                 out.push_str("***@");
                 i = at + 1;
+            }
+            // A YouTube address is a login as a whole, in its query or in its path.
+            let host: String = chars[i..end].iter().collect();
+            if host.contains(".googlevideo.com") {
+                out.push_str(&host);
+                i = end;
+                let end = (i..n)
+                    .find(|&j| chars[j].is_whitespace() || matches!(chars[j], '"' | '\'' | '<' | '>'))
+                    .unwrap_or(n);
+                if end > i {
+                    out.push_str("/***");
+                    i = end;
+                }
             }
             continue;
         }
@@ -750,6 +765,31 @@ mod tests {
         );
         let r = redact_line("fetch https://host/x?api_key=KEY123&id=7 done");
         assert!(!r.contains("KEY123") && r.contains("id=7") && r.ends_with("done"), "{r}");
+    }
+
+    /// What a player says about a stream it opens: the address of every kind of source.
+    #[test]
+    fn redacts_stream_addresses() {
+        let secrets = ["SECRET", "SALT", "alex", "198.51.100.7"];
+        for (address, stays) in [
+            ("https://nd.example.com/rest/stream?u=alex&t=SECRET&s=SALT&id=7", "nd.example.com/rest/stream"),
+            ("https://jf.example.com/Audio/7/universal?UserId=1&ApiKey=SECRET", "jf.example.com/Audio/7"),
+            ("http://alex:SECRET@radio.example.com:8000/live", "radio.example.com:8000/live"),
+            ("http://alex:a,b;c'SECRET)@radio.example.com/live", "radio.example.com/live"),
+            (
+                "https://rr1.googlevideo.com/videoplayback?expire=1&ip=198.51.100.7&sig=SECRET%3D&lsig=SECRET&pot=SECRET",
+                "rr1.googlevideo.com",
+            ),
+            (
+                "https://m.googlevideo.com/api/hls/expire/1/ip/198.51.100.7/sig/SECRET/x.m3u8",
+                "m.googlevideo.com",
+            ),
+            ("http://127.0.0.1:1/videoplayback?ip=198.51.100.7&lsig=SECRET&pot=SECRET&id=7", "id=7"),
+        ] {
+            let line = redact_line(&format!("Failed to open {address}."));
+            assert!(!secrets.iter().any(|s| line.contains(s)), "{line}");
+            assert!(line.starts_with("Failed to open http") && line.contains(stays), "{line}");
+        }
     }
 
     #[test]

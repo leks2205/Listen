@@ -421,6 +421,11 @@ pub fn format_duration(d: Duration) -> String {
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m}:{s:02}") }
 }
 
+/// A length in seconds from outside. An impossible one is unknown (zero): two of them could not even be added.
+pub fn length(secs: f64) -> Duration {
+    Duration::try_from_secs_f64(secs).ok().filter(|d| d.as_secs() <= u32::MAX.into()).unwrap_or_default()
+}
+
 mod duration_secs {
     use serde::{Deserialize, Deserializer, Serializer};
     use std::time::Duration;
@@ -432,7 +437,7 @@ mod duration_secs {
     /// Stored and synced data is untrusted: a negative, NaN, infinite or overflowing value is an
     /// unknown length (zero), like a missing one, so one bad entry never panics or drops a whole queue.
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
-        Ok(Duration::try_from_secs_f64(f64::deserialize(d)?.max(0.0)).unwrap_or(Duration::ZERO))
+        Ok(super::length(f64::deserialize(d)?))
     }
 }
 

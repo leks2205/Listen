@@ -34,7 +34,7 @@ Listen plays through **mpv**.
 - If mpv is installed somewhere unusual, enter its path in **Settings → Playback → mpv → Executable path** and press **Reload**. The environment variable `LISTEN_MPV` does the same for one run.
 - Check the output device in **Settings → Playback** (the audio device list) and try **System default**.
 - **Extra parameters** you or an imported Feishin file added can break mpv. Clear them and press **Reload mpv**.
-- Look at `mpv.log` next to `listen.log`.
+- Look at `mpv.log` next to `listen.log`: it says which address did not open and why.
 
 ## Windows SmartScreen or antivirus warns about Listen
 
@@ -104,7 +104,7 @@ In the `logs` folder of Listen's data folder:
 | Linux | `~/.local/share/listen/logs/` |
 | Windows | `%APPDATA%\Listen\data\logs\` |
 
-**Settings → Advanced → Logging** shows the exact path. `listen.log` and `mpv.log` are rewritten at each start; the previous run is kept as `listen.log.1` and `mpv.log.1`. More in [Backup, logs and diagnostics](backup.md).
+**Settings → Advanced → Logging** shows the exact path. `listen.log` and `mpv.log` start anew with each start of Listen; the previous run is kept as `listen.log.1` and `mpv.log.1`. More in [Backup, logs and diagnostics](backup.md).
 
 ## How to report a bug
 

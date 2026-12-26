@@ -62,8 +62,12 @@ pub struct MpvOptions {
     pub extra_args: Vec<String>,
     /// Use `--ao=null` (tests, headless CI).
     pub null_audio: bool,
-    /// mpv's own detailed log (`--log-file`), for diagnosing failed streams.
+    /// mpv's own detailed log (`--log-file`). It holds the stream addresses with their logins as they are:
+    /// use `log` for a file that stays on the user's disk.
     pub log_file: Option<PathBuf>,
+    /// Gets what mpv says, line by line (`[level][module] text`), for diagnosing failed streams. The lines
+    /// carry stream addresses with their logins.
+    pub log: Option<mpsc::UnboundedSender<String>>,
     /// Name of the audio stream (PipeWire node); the visualizer looks for `Listen`.
     pub client_name: String,
     /// mpv `--audio-buffer` in seconds (mpv's default is 0.2). Decks that must line up use the same value so
@@ -80,6 +84,7 @@ impl Default for MpvOptions {
             extra_args: Vec::new(),
             null_audio: false,
             log_file: None,
+            log: None,
             client_name: "Listen".into(),
             audio_buffer: None,
             video: false,
@@ -239,7 +244,7 @@ impl Mpv {
         };
         let pending: Pending = Arc::default();
         let (events_tx, events_rx) = mpsc::unbounded_channel();
-        tokio::spawn(read_loop(reader, pending.clone(), events_tx));
+        tokio::spawn(read_loop(reader, pending.clone(), events_tx, opts.log.clone()));
 
         let mpv = Self {
             child: Some(child),
@@ -249,6 +254,14 @@ impl Mpv {
             next_id: AtomicU64::new(1),
             socket: Some(socket),
         };
+        if let Some(log) = &opts.log {
+            for version in ["mpv-version", "ffmpeg-version"] {
+                if let Ok(Value::String(v)) = mpv.get_property(version).await {
+                    let _ = log.send(format!("[v][cplayer] {version}: {v}"));
+                }
+            }
+            mpv.command(json!(["request_log_messages", LOG_LEVEL])).await?;
+        }
         for (i, name) in OBSERVED.iter().enumerate() {
             mpv.command(json!(["observe_property", i + 1, name])).await?;
         }
@@ -643,7 +656,12 @@ async fn connect(path: &std::path::Path, child: &mut Child) -> Result<(Reader, W
     Err(MpvError::Connect(last_err.unwrap_or_else(|| std::io::Error::other("timeout"))))
 }
 
-async fn read_loop(reader: Reader, pending: Pending, events: mpsc::UnboundedSender<MpvEvent>) {
+async fn read_loop(
+    reader: Reader,
+    pending: Pending,
+    events: mpsc::UnboundedSender<MpvEvent>,
+    log: Option<mpsc::UnboundedSender<String>>,
+) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
     loop {
@@ -673,6 +691,12 @@ async fn read_loop(reader: Reader, pending: Pending, events: mpsc::UnboundedSend
             }
             continue;
         }
+        if let Some(log) = &log
+            && let Some(line) = log_line(&msg)
+        {
+            let _ = log.send(line);
+            continue;
+        }
         if let Some(event) = parse_event(&msg)
             && events.send(event).is_err()
         {
@@ -684,6 +708,19 @@ async fn read_loop(reader: Reader, pending: Pending, events: mpsc::UnboundedSend
         let _ = tx.send(Err(MpvError::Closed));
     }
     let _ = events.send(MpvEvent::Shutdown);
+}
+
+/// For `request_log_messages`: says what mpv opens and why that fails, a few dozen lines per file and none
+/// while it only plays on.
+pub const LOG_LEVEL: &str = "v";
+
+/// The line of a `log-message` event, as mpv writes it into a log file: `[level][module] text`.
+pub fn log_line(msg: &Value) -> Option<String> {
+    if msg.get("event")? != "log-message" {
+        return None;
+    }
+    let level = msg["level"].as_str()?.get(..1)?;
+    Some(format!("[{level}][{}] {}", msg["prefix"].as_str()?, msg["text"].as_str()?.trim_end()))
 }
 
 pub fn parse_event(msg: &Value) -> Option<MpvEvent> {
@@ -871,7 +908,7 @@ mod tests {
     async fn reader_survives_invalid_utf8_and_split_lines() {
         let (mut tx, rx) = tokio::io::duplex(64);
         let (events, mut out) = mpsc::unbounded_channel();
-        tokio::spawn(read_loop(Box::new(rx), Pending::default(), events));
+        tokio::spawn(read_loop(Box::new(rx), Pending::default(), events, None));
         tx.write_all(b"{\"event\":\"idle\"}\r\n{\"event\":\"x\",\"t\":\"\xff\"}\n{\"even").await.unwrap();
         tx.write_all(b"t\":\"file-loaded\"}\n").await.unwrap();
         drop(tx);

@@ -690,11 +690,15 @@ pub struct Listen {
     away: std::collections::HashSet<ServerId>,
     /// The volume in the settings file: a change is written with the next `Message::SaveQueue`.
     volume_saved: std::cell::Cell<u8>,
+    /// The last save failed; it is tried again every few seconds and when Listen ends.
+    config_unsaved: std::cell::Cell<bool>,
     /// What was last written to queue.json (to skip identical saves).
     queue_saved: Option<(usize, u64, Option<u64>, u64, bool, listen_core::queue::Repeat)>,
     /// Held by every queue write: background writes and the blocking one at quit share
     /// `SavedQueue::save`'s temp file, so they must never overlap.
     queue_write: std::sync::Arc<std::sync::Mutex<()>>,
+    /// The last write failed: the next save writes, changed or not.
+    queue_unsaved: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Stop mpv before resolving the next stream (after a failure, so nothing
     /// keeps playing from mpv's own playlist).
     stop_first: bool,
@@ -1093,6 +1097,8 @@ pub enum Message {
     /// The playlist / favorites list scrolled.
     ListScrolled(scrollable::Viewport),
     ImageLoaded(images::Key, Option<Arc<Vec<u8>>>),
+    /// The server of a cover could not be asked or was too busy.
+    ImageLater(images::Key),
     BlurLoaded(images::Key, Option<iced::widget::image::Handle>),
     /// The lookup for an own copy of this YouTube Music song finished.
     Substituted(String),
@@ -1167,30 +1173,12 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// Reads config.toml. A file that exists but does not load (a typo, or a value only a newer version knows)
-/// is renamed to `config.toml.unreadable-<unix time>` before the defaults are used: every save rewrites the
-/// whole file, so it must never replace the user's settings unseen. The bool is false when the file could
-/// not be moved aside either; then nothing may be saved over it.
+/// is set aside before the defaults are used: every save rewrites the whole file, so it must never replace the
+/// user's settings unseen. The bool is false when that did not work either; then nothing may be saved over it.
 fn load_config(path: &std::path::Path) -> (Config, bool) {
-    let e = match Config::load(path) {
-        Ok(cfg) => return (cfg, true),
-        Err(e) => e,
-    };
-    let secs =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(format!(".unreadable-{secs}"));
-    let aside = std::path::PathBuf::from(aside);
-    match std::fs::rename(path, &aside) {
-        Ok(()) => {
-            tracing::error!("{e}; kept it as {} and started with the default settings", aside.display());
-            (Config::default(), true)
-        }
-        Err(moved) => {
-            tracing::error!(
-                "{e}; could not keep it aside ({moved}), so settings changes are not saved until it is fixed"
-            );
-            (Config::default(), false)
-        }
+    match Config::load(path) {
+        Ok(cfg) => (cfg, true),
+        Err(e) => (Config::default(), listen_core::files::set_aside(path, &e)),
     }
 }
 
@@ -1267,6 +1255,7 @@ impl Listen {
             images: Images::new(paths.as_ref().map(|p| p.cache_dir.clone())),
             paths,
             volume_saved: std::cell::Cell::new(config.settings.playback.volume),
+            config_unsaved: Default::default(),
             config,
             tokens: Tokens::from_palette(&theme::resolve("defaultDark", None, true)),
             theme: Theme::Dark,
@@ -1358,6 +1347,7 @@ impl Listen {
             away: Default::default(),
             queue_saved: None,
             queue_write: Default::default(),
+            queue_unsaved: Default::default(),
             stop_first: false,
             overlay: overlay::OverlayState::default(),
             fullscreen: false,
@@ -1721,8 +1711,15 @@ impl Listen {
         }
         let Some(paths) = &self.paths else { return };
         match self.config.save(&paths.config_file()) {
-            Ok(()) => self.volume_saved.set(self.config.settings.playback.volume),
-            Err(e) => tracing::error!("saving config: {e}"),
+            Ok(()) => {
+                self.volume_saved.set(self.config.settings.playback.volume);
+                self.config_unsaved.set(false);
+            }
+            Err(e) => {
+                if !self.config_unsaved.replace(true) {
+                    tracing::error!("saving config: {e}");
+                }
+            }
         }
     }
 
@@ -1783,7 +1780,8 @@ impl Listen {
             self.queue.shuffle(),
             self.queue.repeat,
         );
-        if !blocking && self.queue_saved == Some(key) {
+        let failed = self.queue_unsaved.clone();
+        if !blocking && self.queue_saved == Some(key) && !failed.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         self.queue_saved = Some(key);
@@ -1793,7 +1791,11 @@ impl Listen {
         let path = paths.queue_file();
         let write = move || {
             let _held = one_at_a_time.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(e) = saved.save(&path) {
+            let result = saved.save(&path);
+            let failed_before = failed.swap(result.is_err(), std::sync::atomic::Ordering::Relaxed);
+            if let Err(e) = result
+                && !failed_before
+            {
                 tracing::error!("saving queue: {e}");
             }
         };
@@ -2245,7 +2247,11 @@ impl Listen {
         let Some(url) = url else { return Task::none() };
         let http =
             if self.config.options_of(server).ignore_ssl { &self.insecure_http } else { &self.http }.clone();
-        Task::perform(images::fetch(http, url, disk), move |bytes| Message::ImageLoaded(key.clone(), bytes))
+        let turn = self.images.turn(&key);
+        Task::perform(images::fetch_in_turn(http, url, disk, turn), move |cover| match cover {
+            Err(images::NoCover::Later) => Message::ImageLater(key.clone()),
+            cover => Message::ImageLoaded(key.clone(), cover.ok()),
+        })
     }
 
     /// Cache key of an image on the active server.
@@ -3552,6 +3558,7 @@ impl Listen {
     }
 
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        self.images.next_turn();
         let task = self.update_message(message);
         self.stream_settings_sync();
         // The queue panel's search result and selection follow the queue.
@@ -3794,11 +3801,13 @@ impl Listen {
     }
 
     /// "Playing" only once mpv has opened the file: clients like Music Presence treat "playing at 0:00" as a
-    /// broken player. It reports the length then; a station has none, and a DJ clip's is not the song's.
+    /// broken player. It reports the length then, but only one that differs from the last song's; a station
+    /// has none, and a DJ clip's is not the song's.
     #[cfg(any(target_os = "linux", windows))]
     fn audible(&self) -> bool {
         let no_length = self.radio_active() || self.dj_airing();
         self.playback.duration.is_some()
+            || self.fader.pos_at.is_some()
             || self.mock_playback()
             || (no_length && self.playback.position > Duration::ZERO)
     }
@@ -4709,6 +4718,7 @@ impl Listen {
                 self.images.loaded(key, bytes);
                 return explicit;
             }
+            Message::ImageLater(key) => self.images.later(key),
             Message::BlurLoaded(key, handle) => self.images.blur_loaded(key, handle),
             Message::StreamsResolved { token, current, next } => {
                 if token != self.play_token {
@@ -5687,13 +5697,17 @@ mod restore_queue_tests {
 
     /// The app after a restart with `queue` saved.
     fn restarted_with(name: &str, queue: Queue) -> Listen {
+        restarted_at(name, queue, 12.0)
+    }
+
+    fn restarted_at(name: &str, queue: Queue, position_secs: f64) -> Listen {
         let dir = std::env::temp_dir().join(format!("listen-restore-{name}-{}", std::process::id()));
         let paths = listen_core::config::Paths {
             config_dir: dir.join("config"),
             cache_dir: dir.join("cache"),
             data_dir: dir.join("data"),
         };
-        SavedQueue { queue, position_secs: 12.0 }.save(&paths.queue_file()).expect("saved");
+        SavedQueue { queue, position_secs }.save(&paths.queue_file()).expect("saved");
         let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..crate::Args::default() });
         s.ephemeral = false;
         s.paths = Some(paths);
@@ -5742,6 +5756,16 @@ mod restore_queue_tests {
         let s = restarted_with("empty", queue);
         assert!(s.queue.shuffle());
         assert_eq!(s.queue.repeat, Repeat::All);
+    }
+
+    /// Every start crashed until the file was deleted.
+    #[test]
+    fn an_impossible_position_starts_the_song_over() {
+        for secs in [-5.0, 1e300] {
+            let mut queue = Queue::new();
+            queue.set(crate::demo::album_songs(0), 1);
+            assert_eq!(restarted_at("impossible", queue, secs).restored, Some(Duration::ZERO), "{secs}");
+        }
     }
 
     #[test]

@@ -35,7 +35,7 @@ pub fn unix_now() -> u64 {
 
 impl Quota {
     pub fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        listen_core::files::load_json(path)
     }
 
     pub fn save(&self, path: &Path) {
