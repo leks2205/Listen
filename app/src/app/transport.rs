@@ -189,8 +189,8 @@ impl Listen {
         Task::none()
     }
 
-    /// Keeps the music going when mpv went idle while songs are still queued: after a
-    /// between-songs DJ clip that had nothing loaded behind it, or a next song whose
+    /// Keeps the music going when mpv (or the device cast to) went idle while songs are still queued:
+    /// after a between-songs DJ clip that had nothing loaded behind it, or a next song whose
     /// stream could not be prepared in time (mpv's next slot stayed empty). Nothing else
     /// would start them — the AI DJ plans only when the queue is empty and the Auto-DJ
     /// fills only on a track change — so playback would stand still until someone
@@ -213,12 +213,7 @@ impl Listen {
             }
             return Some(self.ask_server(source, None));
         }
-        if !self.playback.idle
-            || self.playback.playing
-            || self.dj_airing()
-            || self.dlna_casting()
-            || self.jukebox_active()
-        {
+        if !self.playback.idle || self.playback.playing || self.dj_airing() || self.jukebox_active() {
             return None;
         }
         // Nothing queued: the queue is finished (the AI DJ plans the next set, the

@@ -18,7 +18,7 @@ While a station plays:
 
 - The player bar, the window title and the tray icon show the station and the stream title. Only **Stop** and **Play / Pause** are available. There is no next, previous or seek, because a stream has no tracks, and the heart and the stars are switched off, because a station cannot be rated.
 - Your queue is left untouched and waits. Stop the station and press Play to go on with the song where it was, or start something else.
-- Starting a station ends [casting](casting.md) to a device; the station plays on this computer.
+- Starting a station ends [casting](casting.md) to a device; the station plays on this computer. The other way round, casting to a device ends the station.
 - If the stream fails, Listen shows a message with the station name and the reason.
 - If a station that was playing is cut off, Listen opens it again, up to three times with a short pause in between. If that does not help, it says "Could not reach …" and the station stays, stopped; **Play** opens it again.
 

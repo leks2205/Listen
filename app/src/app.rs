@@ -3059,6 +3059,25 @@ impl Listen {
         self.restored = Some(at);
     }
 
+    /// The current song ended and mpv or the device has nothing else: what is queued from now on starts by
+    /// itself (`keep_going`), unless the sleep timer waited for this end (`Some`).
+    fn queue_ran_out(&mut self) -> Option<Task<Message>> {
+        self.playback.idle = true;
+        self.playback.cut_short = self.queue.peek_next().is_some();
+        self.wait_at(Duration::ZERO);
+        // The song ended on its own: starting another one later is not a skip.
+        self.playback.halt();
+        if let Some(slept) = self.sleep_ended() {
+            self.playback.idle = false; // what a DJ queues from now on waits for Play
+            return Some(slept);
+        }
+        self.dj_queue_ended();
+        // Without its songs the music ends here: they are asked for at once, and a failure is told.
+        self.autodj_fails = 0;
+        self.autodj_again = self.autodj_again.map(|_| std::time::Instant::now());
+        None
+    }
+
     /// Whether `DjCheck` runs. Both refill modes promise that the music never stops: the check keeps the
     /// queue fed. In every mode it goes on with a queue that stopped in the middle, and starts the song that
     /// waits for its server.
@@ -3559,20 +3578,7 @@ impl Listen {
             }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
-                // Nothing plays any more; queued songs are started by `keep_going`.
-                self.playback.idle = true;
-                self.playback.cut_short = self.queue.peek_next().is_some();
-                self.wait_at(Duration::ZERO);
-                // The song ended on its own: starting another one later is not a skip.
-                self.playback.halt();
-                if let Some(slept) = self.sleep_ended() {
-                    self.playback.idle = false; // what a DJ queues from now on waits for Play
-                    return slept;
-                }
-                self.dj_queue_ended();
-                // Without its songs the music ends here: they are asked for at once, and a failure is told.
-                self.autodj_fails = 0;
-                self.autodj_again = self.autodj_again.map(|_| std::time::Instant::now());
+                return self.queue_ran_out().unwrap_or_else(Task::none);
             }
             PlayerEvent::Error(e) => {
                 if let Some(task) = self.dj_clip_failed() {

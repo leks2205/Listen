@@ -256,6 +256,62 @@ fn the_end_of_the_queue_stops_the_device() {
 }
 
 #[test]
+fn songs_that_arrive_after_the_end_of_the_queue_start_on_the_device() {
+    let (mut s, fake) = connected(plain());
+    let load = |f: &FakeRenderer| f.actions().iter().filter(|a| *a == "SetAVTransportURI").count();
+    let all = songs(SourceKind::Subsonic);
+    let end = |s: &mut Listen| {
+        common::settle(s, Message::Dlna(DlnaMsg::Poll), 4, run);
+        s.dlna_settle_for_test();
+        fake.state().state = "STOPPED";
+        common::settle(s, Message::Dlna(DlnaMsg::Poll), 4, run);
+    };
+    s.queue.set(all[..1].to_vec(), 0);
+    end(&mut s);
+    assert!(!s.playback.playing);
+    s.queue.enqueue(all[1..2].to_vec());
+    common::settle(&mut s, Message::DjCheck, 4, run);
+    assert_eq!(s.queue.current().map(|i| i.song.id.clone()), Some(all[1].id.clone()));
+    assert_eq!((s.playback.playing, fake.state().state), (true, "PLAYING"));
+    // After Stop nothing starts by itself.
+    end(&mut s);
+    common::settle(&mut s, Message::Stop, 4, run);
+    s.queue.enqueue(all[2..].to_vec());
+    let loads = load(&fake);
+    common::settle(&mut s, Message::DjCheck, 4, run);
+    assert_eq!((s.playback.playing, load(&fake)), (false, loads));
+}
+
+#[test]
+fn a_station_ends_when_a_device_is_connected() {
+    for with_queue in [true, false] {
+        let mut s = app(plain());
+        if !with_queue {
+            s.queue.clear();
+        }
+        let (fake, r) = rt().block_on(fake_and_renderer());
+        s.dlna_found_for_test(vec![r]);
+        s.playback.position = Duration::from_secs(40);
+        s.radio.stations = vec![listen_source::InternetRadio {
+            id: "r".into(),
+            name: "Test FM".into(),
+            stream_url: "http://radio.example/live".into(),
+            home_page_url: None,
+            image_id: None,
+        }];
+        let _ = s.update(Message::Radio(listen::app::radio::RadioMsg::Play("r".into())));
+        s.playback.playing = true;
+        s.playback.position = Duration::from_secs(300);
+        common::settle(&mut s, Message::Dlna(DlnaMsg::Connect(0)), 4, run);
+        assert!(s.dlna_casting() && s.radio.active.is_none(), "stations play on this computer only");
+        let loaded = fake.actions().contains(&"SetAVTransportURI".to_string());
+        assert_eq!((s.playback.playing, loaded), (with_queue, with_queue));
+        let position = fake.state().position;
+        assert_eq!(position, if with_queue { 40 } else { 0 }, "the waiting song goes on where it was");
+    }
+}
+
+#[test]
 fn pausing_or_stopping_while_the_device_loads_holds() {
     for (message, at) in [(Message::TogglePlay, 40), (Message::Stop, 0)] {
         let (mut s, fake) = connected(plain());
