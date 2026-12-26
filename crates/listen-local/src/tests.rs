@@ -245,7 +245,12 @@ use std::time::Duration;
 fn folder(files: Vec<Scanned>) -> LocalFolder {
     let server_id = ServerId("local-test".into());
     let index = Index::build(&server_id, files);
-    LocalFolder { server_id, root: PathBuf::from("/music"), index: Arc::new(index) }
+    LocalFolder {
+        server_id,
+        root: PathBuf::from("/music"),
+        index: Arc::new(index),
+        orders: Default::default(),
+    }
 }
 
 #[tokio::test]
@@ -634,4 +639,30 @@ async fn a_song_brings_the_lyrics_beside_it() {
     let gone = Song { id: "gone".into(), ..song };
     assert!(src.lyrics(&gone).await.is_err());
     crate::tags::fixtures::cleanup(&dir);
+}
+
+/// The pages of a random list belong together: every song and album once. A new list has a new order.
+#[tokio::test]
+async fn a_random_list_has_every_song_once() {
+    let name = |i: u32| format!("{i:02}");
+    let folder =
+        folder((0..30).map(|i| file(&format!("{i}/1.mp3"), &name(i), "A", &name(i), Some("A"), 1)).collect());
+    let mut orders = HashSet::new();
+    for _ in 0..3 {
+        let (mut songs, mut albums) = (Vec::new(), Vec::new());
+        for start in (0..30).step_by(7) {
+            let q = SongQuery { sort: SongSort::Random, start, limit: 7, ..Default::default() };
+            songs.extend(folder.songs(&q).await.unwrap().items.into_iter().map(|s| s.title));
+            let q = AlbumQuery { sort: AlbumSort::Random, start, limit: 7, ..Default::default() };
+            albums.extend(folder.albums(&q).await.unwrap().items.into_iter().map(|a| a.name));
+            // Another random list in between.
+            folder.random_songs(10, None).await.unwrap();
+        }
+        orders.insert(songs.clone());
+        for mut list in [songs, albums] {
+            list.sort();
+            assert_eq!(list, (0..30).map(name).collect::<Vec<_>>());
+        }
+    }
+    assert!(orders.len() > 1);
 }

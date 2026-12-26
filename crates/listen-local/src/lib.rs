@@ -18,9 +18,12 @@ use listen_source::{
     AlbumQuery, AlbumSort, Capabilities, ItemDetails, ItemKind, ListQuery, MusicSource, Result, SongQuery,
     SongSort, SortOrder, SourceError, StreamSource,
 };
+use rand::SeedableRng;
+use rand::rngs::StdRng;
+use rand::seq::SliceRandom;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 const UNKNOWN_ARTIST: &str = "Unknown Artist";
@@ -370,9 +373,24 @@ pub struct LocalFolder {
     server_id: ServerId,
     root: PathBuf,
     index: Arc<Index>,
+    /// The order of each random list, by its query: the pages after the first go on with it.
+    orders: Arc<Mutex<HashMap<String, u64>>>,
 }
 
 impl LocalFolder {
+    /// The random numbers for a list's `query` (written without its start): the same for every page of it, new
+    /// ones for its first page.
+    fn order_of(&self, query: String, start: usize) -> StdRng {
+        let mut orders = self.orders.lock().unwrap_or_else(|e| e.into_inner());
+        if start == 0 {
+            if orders.len() > 50 {
+                orders.clear();
+            }
+            orders.insert(query.clone(), rand::random());
+        }
+        StdRng::seed_from_u64(*orders.entry(query).or_insert_with(rand::random))
+    }
+
     /// Scans `root` (off the async executor); fails if it is not a folder.
     pub async fn connect(server_id: ServerId, root: &str) -> Result<Self> {
         Self::connect_with(server_id, root, false).await
@@ -415,7 +433,7 @@ impl LocalFolder {
         })
         .await
         .map_err(|e| SourceError::Other(e.to_string()))?;
-        Ok(Self { server_id, root, index: Arc::new(index) })
+        Ok(Self { server_id, root, index: Arc::new(index), orders: Default::default() })
     }
 
     pub fn server_id(&self) -> &ServerId {
@@ -451,8 +469,8 @@ impl LocalFolder {
             SongSort::Year => tracks.sort_by_key(|t| t.song.year.unwrap_or(0)),
             SongSort::RecentlyAdded => tracks.sort_by_key(|t| std::cmp::Reverse(t.added)),
             SongSort::Random => {
-                use rand::seq::SliceRandom;
-                tracks.shuffle(&mut rand::rng());
+                let list = format!("{:?}", SongQuery { start: 0, ..query.clone() });
+                tracks.shuffle(&mut self.order_of(list, query.start));
             }
             // The rest has no data in a folder.
             _ => {}
@@ -491,8 +509,8 @@ impl LocalFolder {
             AlbumSort::Year => albums.sort_by_key(|e| e.album.year.unwrap_or(0)),
             AlbumSort::RecentlyAdded => albums.sort_by_key(|e| std::cmp::Reverse(e.added)),
             AlbumSort::Random => {
-                use rand::seq::SliceRandom;
-                albums.shuffle(&mut rand::rng());
+                let list = format!("{:?}", AlbumQuery { start: 0, ..query.clone() });
+                albums.shuffle(&mut self.order_of(list, query.start));
             }
             _ => {}
         }
