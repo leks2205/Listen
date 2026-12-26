@@ -325,7 +325,7 @@ fn b(v: &Value, k: &str) -> bool {
 
 /// Seconds from the server; zero when missing, negative or out of range (never a panic).
 fn secs(v: &Value, k: &str) -> Duration {
-    v.get(k).and_then(Value::as_f64).and_then(|s| Duration::try_from_secs_f64(s).ok()).unwrap_or_default()
+    listen_core::model::length(v.get(k).and_then(Value::as_f64).unwrap_or_default())
 }
 
 fn genres(v: &Value) -> Vec<String> {

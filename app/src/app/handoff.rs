@@ -644,8 +644,10 @@ impl Listen {
         // A record from an older app has no modes: the ones here stay.
         let modes_task = modes.map_or_else(Task::none, |m| self.handoff_apply_modes(&m));
         let task = self.start_current();
-        if at > 1.0 {
-            self.resume_from(Duration::from_secs_f64(at));
+        if at > 1.0
+            && let Ok(at) = Duration::try_from_secs_f64(at)
+        {
+            self.resume_from(at);
         }
         if !device.is_empty() {
             self.handoff.took_from = Some(device);
