@@ -74,7 +74,7 @@ async fn fake(navidrome: bool, reject_first_token: bool) -> Fake {
                 method: method.clone(),
                 path: path.clone(),
                 auth: auth.clone(),
-                body,
+                body: body.clone(),
             });
             let (status, reply) = match (method.as_str(), path.as_str()) {
                 (_, "/rest/ping") => (
@@ -87,6 +87,9 @@ async fn fake(navidrome: bool, reject_first_token: bool) -> Fake {
                     (200, json!({"token": format!("tok{logins}")}))
                 }
                 _ if reject_first_token && auth.as_deref() == Some("Bearer tok1") => (401, json!({})),
+                ("POST", "/api/playlist") if body["name"] == "bad" => {
+                    (422, json!({"error": "Invalid request payload"}))
+                }
                 ("POST", "/api/playlist") => (200, json!({"id": "new-pl"})),
                 ("PUT", "/api/playlist/pl-9") => (200, json!({"id": "pl-9"})),
                 ("GET", "/api/playlist/pl-9") => (
@@ -195,6 +198,13 @@ async fn lists_the_playlists_with_an_uploaded_cover() {
         let asked = f.seen.lock().unwrap().iter().filter(|r| r.path == "/api/playlist").count();
         assert_eq!(asked, uploaded.len(), "one list tells both");
     }
+}
+
+#[tokio::test]
+async fn a_refusal_says_the_servers_reason() {
+    let s = connect(&fake(true, false).await).await;
+    let refused = s.create_smart_playlist(&SmartPlaylistDef { name: "bad".into(), ..def() }).await;
+    assert_eq!(refused.unwrap_err().to_string(), "server error 422: Invalid request payload");
 }
 
 #[tokio::test]

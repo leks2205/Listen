@@ -378,17 +378,7 @@ impl Subsonic {
                 continue;
             }
             if !resp.status().is_success() {
-                let code = resp.status().as_u16() as i32;
-                let message = resp.text().await.unwrap_or_default();
-                let message = message.trim();
-                return Err(SourceError::Server {
-                    code,
-                    message: if message.is_empty() {
-                        path.into()
-                    } else {
-                        message.chars().take(300).collect()
-                    },
-                });
+                return Err(playlists::refused(resp, path).await);
             }
             let text = resp.text().await.map_err(net)?;
             if text.trim().is_empty() {

@@ -26,6 +26,8 @@ use std::time::Duration;
 struct Calls {
     created: Vec<SmartPlaylistDef>,
     updated: Vec<(String, SmartPlaylistDef)>,
+    /// Why the server refuses to create one.
+    refuses: Option<String>,
 }
 
 /// A Navidrome-like source: smart playlists work when `caps` says so.
@@ -82,7 +84,11 @@ impl MusicSource for Fake {
         Ok(vec!["smart-1".into(), "pl-7".into()])
     }
     async fn create_smart_playlist(&self, def: &SmartPlaylistDef) -> Result<Playlist> {
-        self.1.lock().unwrap().created.push(def.clone());
+        let mut calls = self.1.lock().unwrap();
+        if let Some(message) = calls.refuses.clone() {
+            return Err(SourceError::Server { code: 422, message });
+        }
+        calls.created.push(def.clone());
         Ok(Playlist {
             id: "smart-1".into(),
             server_id: ServerId("srv".into()),
@@ -389,6 +395,29 @@ fn editing_loads_the_rules_and_saves_an_update() {
             {"all": [{"gt": {"rating": 3}}, {"contains": {"title": "x"}}]}], "sort": "-year", "limit": 10})
     );
     assert_eq!(s.route, Route::Playlist("pl-7".into()));
+}
+
+#[test]
+fn a_refused_save_shows_why_and_keeps_the_rules() {
+    let (mut s, calls) = app(navidrome(), None);
+    calls.lock().unwrap().refuses = Some("rules are required".into());
+    send(&mut s, SmartMsg::Create);
+    send(&mut s, SmartMsg::Name("Nineties".into()));
+    send(&mut s, SmartMsg::Rule(vec![], 0, RuleEdit::Field(year())));
+    let gt = operators(year().kind).iter().find(|o| o.id == "gt").copied().unwrap();
+    send(&mut s, SmartMsg::Rule(vec![], 0, RuleEdit::Op(gt)));
+    send(&mut s, SmartMsg::Rule(vec![], 0, RuleEdit::A("1990".into())));
+    send(&mut s, SmartMsg::Save);
+    let e = editor(&s);
+    assert!(!e.saving && e.error.as_deref().unwrap().contains("rules are required"), "{}", editor_state(&s));
+    assert_eq!(e.query.root.rules[0].a, "1990");
+    // It can be changed and saved again.
+    calls.lock().unwrap().refuses = None;
+    send(&mut s, SmartMsg::Name("The nineties".into()));
+    assert!(editor(&s).error.is_none());
+    send(&mut s, SmartMsg::Save);
+    assert_eq!(calls.lock().unwrap().created[0].name, "The nineties");
+    assert!(s.smart.editor.is_none());
 }
 
 #[test]

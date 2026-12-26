@@ -62,6 +62,16 @@ pub fn multipart_image(boundary: &str, image: &[u8], mime: &str) -> Vec<u8> {
     body
 }
 
+/// Why Navidrome's own API refused `what`: its text, or the `error` in its JSON.
+pub(super) async fn refused(resp: reqwest::Response, what: &str) -> SourceError {
+    let code = resp.status().as_u16() as i32;
+    let text = resp.text().await.unwrap_or_default();
+    let json = serde_json::from_str::<Value>(&text).ok();
+    let error = json.as_ref().and_then(|v| v["error"].as_str()).unwrap_or(&text).trim();
+    let message = if error.is_empty() { what.into() } else { error.chars().take(300).collect() };
+    SourceError::Server { code, message }
+}
+
 /// Whether something in front of Navidrome (a proxy) keeps its own API away: a refusal, or a page that is
 /// not JSON. Anything else (no answer, 5xx, too many logins, an answer that broke off) can be better the
 /// next time.
@@ -108,10 +118,7 @@ impl Subsonic {
             return if resp.status().is_success() {
                 Ok(())
             } else {
-                Err(SourceError::Server {
-                    code: resp.status().as_u16() as i32,
-                    message: "playlist image".into(),
-                })
+                Err(refused(resp, "playlist image").await)
             };
         }
         Err(SourceError::Auth("native login refused".into()))

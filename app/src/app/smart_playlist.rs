@@ -294,10 +294,11 @@ impl Listen {
                 return Task::batch([self.load_playlists(), self.navigate(Route::Playlist(id))]);
             }
             SmartMsg::Saved(Err(e)) => {
-                self.edit(|ed| {
+                // Not `edit`, which leaves an editor that saves alone.
+                if let Some(ed) = self.smart.editor.as_mut() {
                     ed.saving = false;
                     ed.error = Some(format!("Could not save: {e}"));
-                });
+                }
             }
             SmartMsg::Marks(Ok(marks)) => {
                 self.smart.ids = marks.smart.into_iter().collect();
