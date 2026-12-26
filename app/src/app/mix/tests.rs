@@ -335,6 +335,19 @@ fn assert_cancelled(s: &mut Listen, pair: (u64, u64)) {
 }
 
 #[test]
+fn the_end_of_song_sleep_timer_also_pauses_when_the_song_ends_before_its_transition() {
+    let mut s = auto_rig();
+    plan(&mut s);
+    assert!(s.mix.owns_next());
+    let next = uid(&s, 1);
+    s.playback.playing = true;
+    s.sleep_timer = Some(crate::app::sleep_timer::SleepTimer::end_of_song());
+    event(&mut s, 0, PlayerEvent::Ended);
+    assert_eq!(s.queue.current().map(|i| i.uid), Some(next));
+    assert!(!s.playback.playing && s.sleep_timer.is_none());
+}
+
+#[test]
 fn plans_auto_dj_picks() {
     let mut s = auto_rig();
     plan(&mut s);

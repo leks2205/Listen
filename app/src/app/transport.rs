@@ -18,12 +18,21 @@ use std::time::Duration;
 const SHUFFLE_ALL_COUNT: usize = 100;
 
 /// A song that waits for its server (see [`Listen::song_given_up`]).
-#[derive(Debug)]
 pub(super) struct ServerWait {
     /// The queue item.
     uid: u64,
     /// The server is being asked.
     asking: bool,
+    /// It refuses the sign-in, so it is not asked again: only another server can help.
+    refused: bool,
+    /// The server's stored password once it was looked up (`Some(None)`: there is none).
+    secret: Option<Option<String>>,
+}
+
+impl ServerWait {
+    fn new(uid: u64, refused: bool) -> Self {
+        Self { uid, asking: false, refused, secret: None }
+    }
 }
 
 /// The song that plays next in `queue` when only songs that `plays` picks can play: in play order after the
@@ -57,6 +66,9 @@ pub(super) async fn end_old_song_if_slow<T>(
     lookup.await
 }
 
+/// How much of a song may be missing at its end: lengths are rounded, and conversion changes them a little.
+const END_TOLERANCE: Duration = Duration::from_secs(5);
+
 /// What a server says when it is asked for a sign of life.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -69,6 +81,9 @@ pub enum Answer {
 
 /// How long a server that did not answer the last time may take now, while the music waits.
 const AWAY_PING_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A song that fails after this long without a sound ran into mpv's time limit for the network (10 s).
+const SLOW_FAILURE: Duration = Duration::from_secs(8);
 
 async fn ask(source: Arc<dyn MusicSource>, patience: Duration) -> Answer {
     match tokio::time::timeout(patience, source.ping()).await {
@@ -140,6 +155,9 @@ impl Listen {
     /// A song that waits for its server is started when the server answers again.
     pub(super) fn keep_going(&mut self) -> Option<Task<Message>> {
         if let Some(wait) = &mut self.waiting {
+            if wait.refused {
+                return None;
+            }
             let id = self.queue.current().filter(|i| i.uid == wait.uid)?.song.server_id.clone();
             let Some(source) = self.sources.get(&id).cloned() else { return self.connect_again(id) };
             if std::mem::replace(&mut wait.asking, true) {
@@ -164,6 +182,55 @@ impl Listen {
         Some(self.start_current())
     }
 
+    /// The current song's stream is over clearly before the song is: the connection broke. When it ends a
+    /// second time at the same place, that is where the song ends, whatever its tags say, unless next to
+    /// nothing of it came.
+    pub(super) fn broke_off(&self) -> bool {
+        let Some(item) = self.queue.current().filter(|i| i.bridge.is_none()) else { return false };
+        let Some((at, real)) = self.playback.finished else { return false };
+        let length = real.map_or(item.song.duration, |l| l.min(item.song.duration));
+        if at + END_TOLERANCE >= length || self.dlna_casting() || self.dj_airing() {
+            return false;
+        }
+        let again = self
+            .retried
+            .is_some_and(|(uid, _, from)| uid == item.uid && at.abs_diff(from) <= Duration::from_secs(2));
+        !again || at < Duration::from_secs(10)
+    }
+
+    /// The current song's stream ended early: goes on where it was.
+    pub(super) fn go_on_after_break(&mut self) -> Task<Message> {
+        // Not the last report: that may be the next song's.
+        self.playback.position = self.playback.finished.take().unwrap_or_default().0;
+        // An earlier lap can have failed further on.
+        if let Some((_, _, from)) = &mut self.retried {
+            *from = self.playback.position;
+        }
+        let uid = self.queue.current().map(|i| i.uid);
+        let task = self.playback_failed("the stream ended early".into());
+        self.broken_off = (self.queue.current().map(|i| i.uid) == uid).then_some(self.play_token);
+        task
+    }
+
+    /// The song that ended early was started again, and there is nothing left of it to play: it is over
+    /// (a file shorter than its tags say, left behind by a seek).
+    pub(super) fn over_after_break(&self, error: &str) -> bool {
+        self.broken_off == Some(self.play_token)
+            && self.fader.pos_at.is_none()
+            && error == listen_player::NOTHING_TO_PLAY
+    }
+
+    /// The current song is over, and mpv does not move on by itself: starts the next one.
+    pub(super) fn start_following(&mut self) -> Task<Message> {
+        let finished = self.queue.current().map(|i| i.song.title.clone());
+        self.queue.advance();
+        let sleep = self.sleep_due();
+        let start = self.start_current();
+        // The next song waits, paused.
+        let pause = if sleep { self.sleep_fire(finished) } else { Task::none() };
+        Task::batch([start, pause])
+    }
+
     /// `song`, the current one, failed on every retry. If its server works, the song is what is broken: it
     /// is skipped. If the server is gone or refuses, its other songs would fail like it and the whole queue would run
     /// through in moments ([`Self::server_away`]).
@@ -183,16 +250,44 @@ impl Listen {
         if source.kind() == SourceKind::YouTubeMusic && !reason.starts_with("network error") {
             return self.skip_failed(reason);
         }
+        self.ask_after_failure(source, reason)
+    }
+
+    /// The current song failed because nothing came for so long that each retry would take as long again: its
+    /// server is asked first ([`Self::server_answered`]).
+    pub(super) fn ask_if_it_hangs(
+        &mut self,
+        song: &Song,
+        resume: Duration,
+        reason: &str,
+    ) -> Option<Task<Message>> {
+        let uid = self.queue.current()?.uid;
+        let slow = self.load_began.is_some_and(|began| began.elapsed() >= SLOW_FAILURE);
+        let first = self.retried.is_none_or(|(of, ..)| of != uid);
+        if !slow || !first || self.fader.pos_at.is_some() || super::offline::local_track(song).is_some() {
+            return None;
+        }
+        let source = self.sources.get(&song.server_id).filter(|s| s.kind() != SourceKind::YouTubeMusic)?;
+        self.retried = Some((uid, 0, resume));
+        Some(self.ask_after_failure(source.clone(), reason.into()))
+    }
+
+    fn ask_after_failure(&mut self, source: Arc<dyn MusicSource>, reason: String) -> Task<Message> {
         self.load_begins();
         // mpv may already have moved on to the entry behind the failed one.
         let stop = self.player_task(|p| async move { p.stop().await });
         Task::batch([stop, self.ask_server(source, Some(reason))])
     }
 
+    /// The song has retries left: the server was asked before them.
+    fn retries_left(&self) -> bool {
+        self.retried.zip(self.queue.current()).is_some_and(|((uid, n, _), i)| uid == i.uid && n < 3)
+    }
+
     fn ask_server(&self, source: Arc<dyn MusicSource>, failed: Option<String>) -> Task<Message> {
         let token = self.play_token;
-        let away = failed.is_some() && self.queue.current().is_some_and(|i| self.known_away(&i.song));
-        let patience = if away { AWAY_PING_TIMEOUT } else { PING_TIMEOUT };
+        let away = self.queue.current().is_some_and(|i| self.known_away(&i.song)) || self.retries_left();
+        let patience = if failed.is_some() && away { AWAY_PING_TIMEOUT } else { PING_TIMEOUT };
         Task::perform(ask(source, patience), move |answer| Message::ServerAnswered { token, answer, failed })
     }
 
@@ -233,6 +328,7 @@ impl Listen {
                 self.stop_first = true;
                 self.start_current_at(self.playback.position)
             }
+            (Answer::Works, Some(_)) if self.retries_left() => self.playback_failed(reason),
             (Answer::Works, _) => self.skip_failed(reason),
             (_, Some(song)) => self.server_away(&song, answer == Answer::SignIn),
             (_, None) => Task::none(),
@@ -242,6 +338,11 @@ impl Listen {
     fn still_connecting(&self, id: &ServerId) -> bool {
         self.connecting_behind.contains(id)
             || (self.connecting && self.config.active_server.as_ref() == Some(id))
+    }
+
+    /// Some server is still being connected.
+    fn any_connecting(&self) -> bool {
+        self.connecting || !self.connecting_behind.is_empty()
     }
 
     /// `song` needs a server that did not answer when it was last asked.
@@ -277,21 +378,30 @@ impl Listen {
             self.tell_away(id, refused);
         }
         if refused {
-            self.waiting = None; // asking again would not help
+            self.leave_alone();
         }
         self.go_on_without().unwrap_or_else(Task::none)
     }
 
+    /// The current song's server refuses the sign-in: asking again would not help. The song still gives way when
+    /// a server that is being connected has something to play.
+    fn leave_alone(&mut self) {
+        let uid = self.queue.current().map(|i| i.uid).filter(|_| self.any_connecting());
+        self.waiting = uid.map(|uid| ServerWait::new(uid, true));
+    }
+
     /// `id` is not connected, and a song waits for it: tries again. YouTube Music is left alone.
     fn connect_again(&mut self, id: ServerId) -> Option<Task<Message>> {
-        let server = self.config.servers.iter().find(|s| s.id == id)?;
+        let server = self.config.servers.iter().find(|s| s.id == id)?.clone();
         // While another server is browsed, a failure of the one chosen is reported each time.
         let reported = self.config.active_server.as_ref() == Some(&id) && self.source.is_some();
         if server.kind == SourceKind::YouTubeMusic || reported || self.still_connecting(&id) {
             return None;
         }
-        self.secret_of(server)?;
-        Some(self.connect_background(id))
+        let known = self.waiting.as_mut().and_then(|w| w.secret.take());
+        let secret = known.unwrap_or_else(|| self.secret_of(&server));
+        self.waiting.as_mut()?.secret = Some(secret.clone());
+        Some(self.connect_behind(server, secret?, false))
     }
 
     /// The server of `song`, the current one, is gone (or `refused` the sign-in). The music goes on with the
@@ -316,8 +426,10 @@ impl Listen {
         tracing::warn!("“{}” waits for its server", song.title);
         self.stop_first = false;
         let stop = self.stop_player();
-        if !refused {
-            self.waiting = self.queue.current().map(|i| ServerWait { uid: i.uid, asking: false });
+        if refused {
+            self.leave_alone();
+        } else {
+            self.waiting = self.queue.current().map(|i| ServerWait::new(i.uid, false));
         }
         stop
     }
@@ -375,6 +487,7 @@ mod tests {
     use crate::playback::PlayerMsg;
     use crate::{Args, demo};
     use listen_player::PlayerEvent;
+    use std::time::Instant;
 
     fn boot() -> Listen {
         let (mut s, _) = Listen::boot(&Args { demo: true, ..Args::default() });
@@ -1146,6 +1259,7 @@ mod tests {
         assert_eq!(s.queue.current_position(), Some(1));
         assert!(s.waiting.is_some() && !s.playback.playing);
         assert_eq!(messages(&s), ["Could not reach NAS"]);
+        s.connecting_behind.insert(id.clone());
         let _ = s.update(failed(&id));
         assert_eq!(messages(&s).len(), 1, "said once, however often it is tried");
         // With songs of the other server in it, those go on.
@@ -1284,6 +1398,133 @@ mod tests {
     }
 
     #[test]
+    fn a_song_whose_server_refuses_gives_way_when_another_server_connects() {
+        for told_by_the_song in [false, true] {
+            let (mut s, theirs) = live_on_two_servers();
+            let id = s.queue.current().unwrap().song.server_id.clone();
+            let other = s.sources.remove(&ServerId("other".into())).unwrap();
+            s.config.active_server = Some(ServerId("other".into()));
+            s.connecting = true;
+            if told_by_the_song {
+                fail_ladder(&mut s);
+                let (failed, answer) = (Some("mpv: loading failed".into()), Answer::SignIn);
+                let _ = s.update(Message::ServerAnswered { token: s.play_token, answer, failed });
+            } else {
+                s.sources.clear();
+                s.config.servers.push(server_config(&id));
+                s.connecting_behind.insert(id.clone());
+                fail_ladder(&mut s);
+                let _ = s.update(Message::Connected(id, Err("Wrong username or password".into())));
+            }
+            assert!(!s.playback.playing);
+            assert!(s.keep_going().is_none(), "a server that refuses is not asked again");
+            let connected = Message::Connected(ServerId("other".into()), Ok(crate::app::SourceHandle(other)));
+            let _ = s.update(connected);
+            assert_eq!(s.queue.current().map(|i| i.uid), Some(theirs[0]));
+            assert!(s.waiting.is_none() && s.playback.playing);
+        }
+    }
+
+    fn server_config(id: &ServerId) -> listen_core::config::ServerConfig {
+        listen_core::config::ServerConfig {
+            id: id.clone(),
+            name: "NAS".into(),
+            kind: SourceKind::Subsonic,
+            url: "http://127.0.0.1:1".into(),
+            username: "me".into(),
+        }
+    }
+
+    /// The current song waits for a server that is not connected; no other is there either.
+    fn waiting_for_an_unknown_server() -> (Listen, ServerId) {
+        let mut s = live_on_a_dead_server();
+        let id = s.queue.current().unwrap().song.server_id.clone();
+        s.sources.clear();
+        s.config.servers.push(server_config(&id));
+        s.config.active_server = Some(ServerId("other".into()));
+        fail_ladder(&mut s);
+        assert!(s.waiting.is_some());
+        (s, id)
+    }
+
+    #[test]
+    fn the_server_page_names_the_chosen_server_not_the_one_a_song_waits_for() {
+        let (mut s, id) = waiting_for_an_unknown_server();
+        let failed = |id: &ServerId| Message::Connected(id.clone(), Err("no answer".into()));
+        s.config.servers.push(server_config(&ServerId("other".into())));
+        s.connecting = true;
+        let _ = s.update(failed(&ServerId("other".into())));
+        let named = |s: &Listen| s.servers.failure.as_ref().map(|f| f.id().0.clone());
+        assert_eq!(named(&s).as_deref(), Some("other"));
+        s.connecting_behind.insert(id.clone());
+        let _ = s.update(failed(&id));
+        assert_eq!(named(&s).as_deref(), Some("other"), "a song waits for that one, nobody chose it");
+        // Chosen by hand: now it is that one.
+        s.connecting = true;
+        let _ = s.update(failed(&id));
+        assert_eq!((named(&s).as_deref(), s.connecting), (Some("nd"), false));
+    }
+
+    #[test]
+    fn the_password_is_read_once_while_a_song_waits() {
+        let dir = std::env::temp_dir().join(format!("listen-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for stored in [true, false] {
+            let (mut s, id) = waiting_for_an_unknown_server();
+            let secrets = crate::secrets::Secrets::with_store(&dir, listen_core::config::SecretStore::File);
+            if stored {
+                assert!(secrets.set(&id, "pw"));
+            }
+            s.secrets = Some(secrets);
+            assert_eq!(s.keep_going().is_some(), stored);
+            assert_eq!(s.connecting_behind.remove(&id), stored);
+            let secrets = s.secrets.as_ref().unwrap();
+            if stored {
+                secrets.delete(&id);
+            } else {
+                assert!(secrets.set(&id, "pw"));
+            }
+            assert_eq!(s.keep_going().is_some(), stored, "not asked for again");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_server_that_hangs_is_asked_after_the_first_wait() {
+        let hangs = || {
+            let mut s = live_on_a_dead_server();
+            let _ = s.start_current();
+            resolved(&mut s);
+            let told = record(&mut s);
+            s.load_began = Instant::now().checked_sub(Duration::from_secs(10));
+            let task = s.update(Message::Deck(0, PlayerMsg::Event(PlayerEvent::Error("timeout".into()))));
+            settle(&mut s, task);
+            assert_eq!(told(), ["stop"], "no second wait before the server was asked");
+            s
+        };
+        let s = hangs();
+        assert_eq!(messages(&s), ["Could not reach "], "it does not answer: {:?}", s.away);
+        assert!(s.waiting.is_some() && !s.playback.playing);
+        // It answers: the song gets its retries.
+        let mut s = live_on_a_dead_server();
+        let _ = s.start_current();
+        resolved(&mut s);
+        s.load_began = Instant::now().checked_sub(Duration::from_secs(10));
+        fail(&mut s);
+        assert!(s.playback.playing);
+        for _ in 0..4 {
+            assert_eq!((s.queue.current_position(), messages(&s).len()), (Some(1), 0));
+            if s.retried.is_some_and(|(_, n, _)| n == 0) {
+                answered(&mut s, true, Some("mpv: timeout"));
+            } else {
+                fail(&mut s);
+            }
+        }
+        answered(&mut s, true, Some("mpv: timeout"));
+        assert_eq!((s.queue.current_position(), messages(&s).len()), (Some(2), 1), "then it is skipped");
+    }
+
+    #[test]
     fn a_refused_sign_in_goes_on_with_the_songs_of_another_server() {
         let (mut s, theirs) = live_on_two_servers();
         fail_ladder(&mut s);
@@ -1322,6 +1563,353 @@ mod tests {
         ] {
             assert_eq!(answer(kind, &ping), Answer::Works, "{kind:?} {ping:?}");
         }
+    }
+
+    /// The current song starts, plays up to `secs`, and its stream is over; mpv goes on if it can.
+    fn heard_until(s: &mut Listen, secs: u64) {
+        resolved(s);
+        stream_event(s, PlayerEvent::Restarted);
+        stream_event(s, PlayerEvent::Position(Duration::from_secs(secs)));
+        stream_event(s, PlayerEvent::Finished { at: Duration::from_secs(secs), length: None });
+        let more = s.queue.peek_next().is_some();
+        stream_event(s, if more { PlayerEvent::Advanced } else { PlayerEvent::Ended });
+    }
+
+    /// [`live`] with a queue of `count` songs of five minutes, the first one started.
+    fn live_on_long_songs(count: usize) -> Listen {
+        let mut s = live();
+        let mut songs = demo::album_songs(0);
+        songs.truncate(count);
+        songs.iter_mut().for_each(|song| song.duration = Duration::from_secs(300));
+        s.queue.set(songs, 0);
+        let _ = s.start_current();
+        s
+    }
+
+    #[test]
+    fn a_song_whose_stream_breaks_off_goes_on_where_it_was() {
+        for count in [3, 1] {
+            let mut s = live_on_long_songs(count);
+            let commands = record(&mut s);
+            let first = title(&s);
+            heard_until(&mut s, 100);
+            assert_eq!((title(&s), s.playback.playing), (first.clone(), true), "{count} songs");
+            assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(100))));
+            assert!(commands().iter().all(|c| c != "loadfile"));
+            // And again further on.
+            heard_until(&mut s, 200);
+            assert_eq!((title(&s), s.resume_at), (first, Some((s.play_token, Duration::from_secs(200)))));
+            assert!(messages(&s).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_song_shorter_than_its_tags_say_is_over_when_it_ends_twice_at_the_same_place() {
+        let mut s = live_on_long_songs(2);
+        s.queue.repeat = Repeat::All;
+        let titles: Vec<_> = s.queue.iter().map(|i| i.song.title.clone()).collect();
+        heard_until(&mut s, 100);
+        assert_eq!(title(&s), titles[0], "tried again there once");
+        heard_until(&mut s, 100);
+        assert_eq!((title(&s), s.playback.position), (titles[1].clone(), Duration::ZERO));
+        assert!(s.playback.playing && messages(&s).is_empty());
+    }
+
+    #[test]
+    fn a_whole_file_ends_where_it_ends_whatever_its_tags_say() {
+        let mut s = live_on_long_songs(2);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        let (at, length) = (Duration::from_secs(100), Some(Duration::from_millis(100_400)));
+        stream_event(&mut s, PlayerEvent::Finished { at, length });
+        // The next song's first report can come before the move to it.
+        stream_event(&mut s, PlayerEvent::Position(Duration::ZERO));
+        stream_event(&mut s, PlayerEvent::Advanced);
+        assert_eq!(title(&s), next);
+        // The connection breaks: the file is longer than what came.
+        let (at, length) = (Duration::from_secs(50), Some(Duration::from_secs(310)));
+        stream_event(&mut s, PlayerEvent::Finished { at, length });
+        stream_event(&mut s, PlayerEvent::Ended);
+        assert_eq!((title(&s), s.playback.playing), (next, true));
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(50))));
+    }
+
+    #[test]
+    fn songs_that_break_off_at_once_do_not_use_up_the_queue() {
+        let mut s = live_on_long_songs(3);
+        let titles: Vec<_> = s.queue.iter().map(|i| i.song.title.clone()).collect();
+        for title_now in &titles {
+            assert_eq!(&title(&s), title_now);
+            for _ in 0..4 {
+                heard_until(&mut s, 0);
+            }
+        }
+        assert_eq!((title(&s), s.playback.playing), (titles[2].clone(), false), "stops on the third");
+        assert_eq!(messages(&s).len(), 1);
+    }
+
+    /// A server that writes down which plays it is told of: `true` for a scrobble, `false` for "now playing".
+    fn listening_server(s: &mut Listen) -> std::sync::Arc<std::sync::Mutex<Vec<bool>>> {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let told = std::sync::Arc::<std::sync::Mutex<Vec<bool>>>::default();
+        let log = told.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                if line.contains("/scrobble") {
+                    log.lock().unwrap().push(line.contains("submission=true"));
+                }
+                let _ =
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}");
+            }
+        });
+        let id = listen_core::model::ServerId("nd".into());
+        let source = listen_subsonic::Subsonic::new(id.clone(), &url, "me", "pw").expect("client");
+        s.sources.insert(id.clone(), std::sync::Arc::new(source));
+        s.queue.for_each_song_mut(|song| song.server_id = id.clone());
+        told
+    }
+
+    /// Events of the song that plays; what the app does about them is done, too.
+    fn heard_through(s: &mut Listen, seconds: std::ops::RangeInclusive<u64>, events: Vec<PlayerEvent>) {
+        let positions = seconds.map(|at| PlayerEvent::Position(Duration::from_secs(at)));
+        for event in [PlayerEvent::Restarted].into_iter().chain(positions).chain(events) {
+            let task = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+            settle(s, task);
+        }
+    }
+
+    #[test]
+    fn a_play_that_goes_on_after_a_failure_counts_once() {
+        let cut = |at| {
+            vec![PlayerEvent::Finished { at: Duration::from_secs(at), length: None }, PlayerEvent::Ended]
+        };
+        let failed = |_| vec![PlayerEvent::Error("loading failed".into())];
+        for (way, events) in [("cut", &cut as &dyn Fn(u64) -> Vec<PlayerEvent>), ("failed", &failed)] {
+            // Scrobbled after 30 s of 40: the break comes before or after that.
+            for at in [20, 34] {
+                let mut s = live();
+                s.config.settings.integrations.scrobble_mode =
+                    listen_core::settings::ScrobbleMode::Percentage;
+                let mut song = demo::album_songs(0).remove(0);
+                song.duration = Duration::from_secs(40);
+                s.queue.set(vec![song], 0);
+                s.config.settings.lyrics.sources.clear(); // nothing is asked for on the internet
+                let told = listening_server(&mut s);
+                let start = s.start_current();
+                settle(&mut s, start);
+                heard_through(&mut s, 0..=at, events(at));
+                assert_eq!(s.playback.position, Duration::from_secs(at), "{way} at {at}: goes on there");
+                heard_through(&mut s, at..=40, vec![]);
+                assert_eq!(*told.lock().unwrap(), [false, true], "{way} at {at}");
+                assert_eq!(s.history.entries.len(), 1, "{way} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_that_goes_on_after_a_wait_or_from_its_other_copy_counts_once() {
+        let mut s = live_on_long_songs(1);
+        s.config.settings.playback.scrobble_at_secs = 10;
+        stream_event(&mut s, PlayerEvent::Position(Duration::ZERO));
+        let counted = |s: &mut Listen, from: u64| {
+            resolved(s);
+            stream_event(s, PlayerEvent::Restarted);
+            for at in from..=from + 20 {
+                stream_event(s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+            s.history.entries.len()
+        };
+        assert_eq!(counted(&mut s, 0), 1);
+        // mpv was loaded anew: Play goes on at the place.
+        s.wait_at(Duration::from_secs(20));
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(20)));
+        assert_eq!(counted(&mut s, 20), 1);
+        // Started again by hand: another play.
+        let _ = s.start_current();
+        assert_eq!(counted(&mut s, 0), 2);
+        // A finished song played again as well.
+        stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+        ended(&mut s);
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        assert_eq!(counted(&mut s, 0), 3);
+    }
+
+    #[test]
+    fn a_finished_or_stopped_song_played_from_the_middle_is_a_new_play() {
+        let heard = |s: &mut Listen, from: u64| {
+            for at in from..=from + 20 {
+                stream_event(s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+        };
+        for end in
+            ["alone", "with the sleep timer", "with a late report", "past the end by Next", "on a device"]
+        {
+            let mut s = live_on_long_songs(1);
+            s.config.settings.playback.scrobble_at_secs = 10;
+            if end == "with the sleep timer" {
+                s.sleep_timer = Some(crate::app::sleep_timer::SleepTimer::end_of_song());
+            }
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Restarted);
+            heard(&mut s, 0);
+            assert_eq!(s.history.entries.len(), 1, "{end}");
+            stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+            match end {
+                "past the end by Next" => drop(s.update(Message::Next)),
+                "on a device" => {
+                    let _ = s.dlna_song_ended();
+                    s.wait_at(Duration::ZERO); // and back to this computer
+                }
+                _ => ended(&mut s),
+            }
+            if end == "with a late report" {
+                stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+            }
+            let _ = s.update(Message::Seek(5.0));
+            assert!(press_play(&mut s).is_some(), "{end}");
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Restarted);
+            heard(&mut s, 5);
+            assert_eq!(s.history.entries.len(), 2, "{end}");
+        }
+        // Stop rewinds the song, which stays loaded: Play goes on with the play that was counted.
+        let mut s = live_on_long_songs(1);
+        s.config.settings.playback.scrobble_at_secs = 10;
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        heard(&mut s, 0);
+        let _ = s.update(Message::Stop);
+        assert_eq!(press_play(&mut s), None);
+        heard(&mut s, 0);
+        assert_eq!(s.history.entries.len(), 1);
+    }
+
+    #[test]
+    fn each_lap_of_repeat_one_counts() {
+        let mut s = live_on_long_songs(1);
+        s.queue.repeat = Repeat::One;
+        s.config.settings.playback.scrobble_at_secs = 10;
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        for lap in 1..=3 {
+            for at in 0..=20 {
+                stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+            assert_eq!(s.history.entries.len(), lap);
+            let end = Duration::from_secs(300);
+            stream_event(&mut s, PlayerEvent::Finished { at: end, length: None });
+            stream_event(&mut s, PlayerEvent::Advanced);
+        }
+    }
+
+    #[test]
+    fn a_seek_behind_the_real_end_of_a_song_ends_it() {
+        for (count, repeat) in [(2, Repeat::Off), (1, Repeat::Off), (2, Repeat::All)] {
+            let mut s = live_on_long_songs(count);
+            s.queue.repeat = repeat;
+            let last = s.queue.iter().last().map(|i| i.song.title.clone()).unwrap();
+            heard_until(&mut s, 200);
+            // Nothing is there to go on with.
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Error(listen_player::NOTHING_TO_PLAY.into()));
+            assert_eq!((title(&s), s.playback.position), (last, Duration::ZERO), "{count} songs");
+            assert_eq!((s.playback.playing, s.playback.idle), (count == 2, count == 1));
+            assert_eq!((s.failures, messages(&s).len()), (0, 0));
+        }
+    }
+
+    #[test]
+    fn a_connection_that_breaks_for_good_is_not_the_songs_end() {
+        let mut s = live_on_long_songs(2);
+        let first = title(&s);
+        heard_until(&mut s, 100);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Error("loading failed".into()));
+        assert_eq!((title(&s), s.resume_at), (first, Some((s.play_token, Duration::from_secs(100)))));
+    }
+
+    #[test]
+    fn the_end_of_song_sleep_timer_pauses_after_a_song_that_was_shorter_than_its_tags_say() {
+        use crate::app::sleep_timer::SleepTimer;
+        let mut s = live_on_long_songs(2);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        s.sleep_timer = Some(SleepTimer::end_of_song());
+        heard_until(&mut s, 200);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Error(listen_player::NOTHING_TO_PLAY.into()));
+        assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (next, false, true));
+        resolved(&mut s);
+        assert_eq!((s.playback.playing, s.restored), (false, Some(Duration::ZERO)));
+    }
+
+    #[test]
+    fn a_song_that_is_cut_on_a_later_lap_goes_on_where_it_was() {
+        let mut s = live_on_long_songs(1);
+        s.queue.repeat = Repeat::One;
+        heard_until(&mut s, 100);
+        heard_until(&mut s, 100); // that is its end
+        heard_until(&mut s, 50);
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(50))));
+    }
+
+    #[test]
+    fn a_song_that_does_not_play_does_not_get_the_length_of_the_next() {
+        let mut s = live_on_long_songs(6);
+        for _ in 0..3 {
+            resolved(&mut s);
+            stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(55)));
+            fail_ladder(&mut s);
+            // mpv has moved on to the entry behind it.
+            stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(55)));
+            assert_eq!(s.duration(), Duration::from_secs(300));
+        }
+        assert!(!s.playback.playing);
+        // The next start gets its own length.
+        press_play(&mut s);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Duration(Duration::from_secs(301)));
+        assert_eq!(s.duration(), Duration::from_secs(301));
+    }
+
+    #[test]
+    fn the_heart_and_the_stars_leave_the_song_under_a_station_alone() {
+        use crate::app::fullscreen_state::FullscreenMsg;
+        use crate::app::hotkeys::{FavoriteMode, HotkeysMsg, SongRef};
+        use crate::app::integrations::IntegrationsMsg;
+        use crate::remote::Command;
+        let mut s = live_on_a_dead_server();
+        let song = s.queue.current().map(|i| i.song.clone()).unwrap();
+        assert!(song.rating != Some(2));
+        let remote = |cmd| Message::Integrations(IntegrationsMsg::Remote(cmd));
+        let press = |s: &mut Listen| {
+            let mut changed = Vec::new();
+            let likes = [
+                Message::ToggleFavorite,
+                Message::Hotkeys(HotkeysMsg::Favorite(SongRef::Current, FavoriteMode::Toggle)),
+                remote(Command::Favorite { id: song.id.clone(), favorite: !song.favorite }),
+            ];
+            let stars = [
+                Message::Hotkeys(HotkeysMsg::Rate(2)),
+                Message::Fullscreen(FullscreenMsg::Rate(2)),
+                remote(Command::Rating { id: song.id.clone(), rating: 2 }),
+            ];
+            for message in likes.into_iter().chain(stars) {
+                s.queue.for_each_song_mut(|q| (q.favorite, q.rating) = (song.favorite, song.rating));
+                let _ = s.update(message);
+                let now = &s.queue.current().unwrap().song;
+                changed.push((now.favorite, now.rating) != (song.favorite, song.rating));
+            }
+            changed
+        };
+        assert_eq!(press(&mut s), [true; 6], "they rate the song that plays");
+        play_station(&mut s);
+        assert_eq!(press(&mut s), [false; 6]);
     }
 
     #[test]

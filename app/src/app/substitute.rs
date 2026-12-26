@@ -355,11 +355,7 @@ impl Listen {
         pos = if alt.active { pos + shift } else { pos - shift }.max(0.0);
         self.substitutes.set_denied(&song, alt.active);
         self.stop_first = true;
-        let task = self.start_current();
-        if pos > 3.0 {
-            self.resume_from(Duration::from_secs_f64(pos));
-        }
-        task
+        self.start_current_at(Duration::from_secs_f64(pos))
     }
 
     /// `ytm time = own time + shift` from the two analyses; 0 when either is missing.

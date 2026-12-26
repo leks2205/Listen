@@ -205,6 +205,8 @@ impl Listen {
                 self.waiting = None;
             }
             HotkeysMsg::Rate(stars) => return self.rate_current(stars),
+            // A station plays: neither the song under it nor the one before was meant.
+            HotkeysMsg::Favorite(..) if self.radio_active() => {}
             HotkeysMsg::Favorite(which, mode) => {
                 let song = match which {
                     SongRef::Current => self.queue.current().map(|i| i.song.clone()),
@@ -228,7 +230,7 @@ impl Listen {
 
     /// Rates the playing song; sources without ratings (YouTube Music) ignore it.
     fn rate_current(&mut self, stars: u8) -> Task<Message> {
-        let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
+        let Some(song) = self.song_to_rate() else { return Task::none() };
         self.rate_song(&song, stars)
     }
 

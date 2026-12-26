@@ -2,7 +2,11 @@
 //! Without an mpv binary each test prints `SKIPPED <test>` and passes (`LISTEN_MPV` overrides the path).
 
 use listen_player::{MpvOptions, Player, PlayerEvent, Track};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -76,7 +80,10 @@ async fn two_slot_gapless_playback() {
     wait_for(&mut rx, &PlayerEvent::Paused(false)).await;
 
     // mpv moves to the prefetched second file on its own…
-    wait_for(&mut rx, &PlayerEvent::Advanced).await;
+    let seen = wait_for(&mut rx, &PlayerEvent::Advanced).await;
+    let whole =
+        |e: &PlayerEvent| matches!(e, PlayerEvent::Finished { length: Some(l), .. } if l.as_secs() == 1);
+    assert!(seen.iter().any(whole), "{seen:?}");
     // …and the app then rotates the slots, queueing the third file.
     player.advanced(Some(&track(2))).await.unwrap();
     wait_for(&mut rx, &PlayerEvent::Advanced).await;
@@ -233,5 +240,75 @@ async fn audio_devices_come_from_mpv() {
     let devices = player.audio_devices().await.expect("the list is readable");
     eprintln!("devices: {devices:?}");
     assert!(devices.iter().any(|(n, _)| n == "auto"), "auto is always listed: {devices:?}");
+    player.mpv().command(serde_json::json!(["quit"])).await.ok();
+}
+
+/// How a [`server`] answers its first requests.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// The audio stops in the middle and the connection is closed. No length was given.
+    Audio,
+    /// Text comes instead of audio.
+    Text,
+}
+
+/// A server that sends no length, as for a transcoded song: the first `cuts` answers are cut, the rest is
+/// complete. Returns its address and how often it was asked.
+fn server(audio: Vec<u8>, cut: Cut, cuts: usize) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/song", listener.local_addr().unwrap());
+    let requests = Arc::new(AtomicUsize::new(0));
+    let asked = requests.clone();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let Ok(mut client) = client else { return };
+            let n = asked.fetch_add(1, Ordering::SeqCst);
+            let mut lines = BufReader::new(client.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let body: &[u8] = match cut {
+                _ if n >= cuts => &audio,
+                Cut::Audio => &audio[..audio.len() / 2],
+                Cut::Text => b"no such song",
+            };
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nAccept-Ranges: none\r\nConnection: close\r\n\r\n";
+            let _ = client.write_all(head.as_bytes()).and_then(|()| client.write_all(body));
+        }
+    });
+    (url, requests)
+}
+
+/// An answer without a length that ends early must not be asked for again and again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stream_without_a_length_is_asked_for_once() {
+    let Some(binary) = mpv_binary() else {
+        eprintln!("SKIPPED a_stream_without_a_length_is_asked_for_once: mpv not found");
+        return;
+    };
+    let wav = std::env::temp_dir().join(format!("listen-player-cut-{}.wav", std::process::id()));
+    write_wav(&wav, 4.0, 440.0);
+    let audio = std::fs::read(&wav).unwrap();
+    std::fs::remove_file(&wav).ok();
+    let opts = MpvOptions { binary, null_audio: true, ..Default::default() };
+    let (player, mut rx) = Player::spawn(&opts).await.expect("mpv starts");
+
+    let (url, requests) = server(audio.clone(), Cut::Text, usize::MAX);
+    player.play(&Track::url(&url), None).await.unwrap();
+    let error = async { while !matches!(rx.recv().await, Some(PlayerEvent::Error(_))) {} };
+    tokio::time::timeout(Duration::from_secs(10), error).await.expect("reported as a failure");
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+
+    let (url, requests) = server(audio, Cut::Audio, 1);
+    player.play(&Track::url(&url), None).await.unwrap();
+    let seen = wait_for(&mut rx, &PlayerEvent::Ended).await;
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    let guessed =
+        |e: &PlayerEvent| matches!(e, PlayerEvent::Finished { at, length: None } if at.as_secs() < 3);
+    assert!(seen.iter().any(guessed), "its length is a guess: {seen:?}");
+
+    // Asked again from there, it goes on there although the server cannot start in the middle.
+    player.play_from(&Track::url(&url), None, Some(Duration::from_secs(2))).await.unwrap();
+    let seen = wait_for(&mut rx, &PlayerEvent::Ended).await;
+    let first = seen.iter().find_map(|e| if let PlayerEvent::Position(p) = e { Some(*p) } else { None });
+    assert!(first.is_some_and(|p| p >= Duration::from_millis(1900)), "{seen:?}");
     player.mpv().command(serde_json::json!(["quit"])).await.ok();
 }

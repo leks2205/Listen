@@ -205,6 +205,9 @@ pub struct Playback {
     pub position: Duration,
     /// Duration reported by mpv, if any (more precise than the tag).
     pub duration: Option<Duration>,
+    /// Where the current song's stream was over, and the file's real length if known
+    /// ([`PlayerEvent::Finished`]).
+    finished: Option<(Duration, Option<Duration>)>,
     pub volume: u8,
     pub muted: bool,
     /// mpv has run out of entries (`idle-active`) since the last start: songs can still
@@ -219,6 +222,8 @@ pub struct Playback {
     played: Duration,
     /// Last reported position, to measure the step to the next report.
     last_pos: Option<Duration>,
+    /// The queue item that `scrobbled` and `played` are about; `None` until it is heard.
+    heard: Option<u64>,
     /// Stopped by hand or ended on its own: late position events (the rewind after Stop, a seek
     /// while stopped) must not re-arm the skip until the track plays again or another one starts.
     halted: bool,
@@ -229,12 +234,14 @@ impl Playback {
     pub(crate) fn reset_scrobble(&mut self) {
         self.scrobbled = false;
         self.played = Duration::ZERO;
+        self.heard = None;
         self.last_pos = None;
         self.halted = false;
     }
 
-    /// Stopped or ended: leaving the track now is not a skip (see `halted`).
+    /// Stopped or ended: leaving the track now is not a skip (see `halted`), and starting it again is a new play.
     pub(crate) fn halt(&mut self) {
+        self.heard = None;
         self.last_pos = None;
         self.halted = true;
     }
@@ -604,6 +611,8 @@ pub struct Listen {
     /// Retries so far for a queue entry that failed to play: (uid, attempts,
     /// position to resume at).
     retried: Option<(u64, u8, Duration)>,
+    /// The start (`play_token`) with which a song whose stream ended early goes on.
+    broken_off: Option<u64>,
     /// The first of the songs skipped in a row because they failed to play (cleared once a song
     /// plays): with repeat on, a queue where nothing plays would otherwise be retried lap after lap.
     failed_from: Option<u64>,
@@ -621,6 +630,8 @@ pub struct Listen {
     restored: Option<Duration>,
     /// The start (`play_token`) whose stream is still being looked up: mpv has nothing of the song yet.
     loading: Option<u64>,
+    /// When that began.
+    load_began: Option<std::time::Instant>,
     /// Paused or stopped while it loads: the song waits when its stream arrives.
     held: bool,
     /// mpv got the song but has not opened it: positions are still those of the song before it.
@@ -1229,6 +1240,7 @@ impl Listen {
                 playing: false,
                 position: Duration::ZERO,
                 duration: None,
+                finished: None,
                 volume,
                 muted: false,
                 idle: false,
@@ -1236,6 +1248,7 @@ impl Listen {
                 scrobbled: false,
                 played: Duration::ZERO,
                 last_pos: None,
+                heard: None,
                 halted: false,
             },
             show_queue: false,
@@ -1275,6 +1288,7 @@ impl Listen {
             live_token: Arc::default(),
             substitutes,
             retried: None,
+            broken_off: None,
             failed_from: None,
             failures: 0,
             failure_toast: None,
@@ -1282,6 +1296,7 @@ impl Listen {
             resume_at: None,
             restored: None,
             loading: None,
+            load_began: None,
             held: false,
             opening: false,
             waiting: None,
@@ -1901,6 +1916,11 @@ impl Listen {
             return Task::none();
         };
         let Some(secret) = self.secret_of(&server) else { return Task::none() };
+        self.connect_behind(server, secret, full_scan)
+    }
+
+    fn connect_behind(&mut self, server: ServerConfig, secret: String, full_scan: bool) -> Task<Message> {
+        let id = server.id.clone();
         let options = self.config.options_of(&id);
         self.connecting_behind.insert(id.clone());
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
@@ -1927,6 +1947,7 @@ impl Listen {
             return Task::none();
         };
         self.connecting = true;
+        self.connecting_behind.remove(&id);
         let options = self.config.options_of(&id);
         Task::perform(Self::connect_source(server, secret, options, full_scan), move |r| {
             Message::Connected(id.clone(), r)
@@ -2769,14 +2790,21 @@ impl Listen {
     /// Plays the queue's current item from its start, replacing what mpv plays: a running mix is
     /// cancelled and only this item's stream is resolved (the next one is prefetched later).
     fn start_current(&mut self) -> Task<Message> {
+        self.playback.reset_scrobble();
+        self.start_again()
+    }
+
+    /// [`Self::start_current`] for a song that may have been heard already: that play goes on, it is not
+    /// counted or reported a second time.
+    fn start_again(&mut self) -> Task<Message> {
         // A mix in progress stops; the new song plays on the active deck.
         let cancel = self.mix_cancel("another song was started");
         Task::batch([cancel, self.start_current_track()])
     }
 
-    /// [`Self::start_current`] at `at`.
+    /// The current song goes on at `at`.
     fn start_current_at(&mut self, at: Duration) -> Task<Message> {
-        let task = self.start_current();
+        let task = self.start_again();
         // The first seconds are played again rather than starting just after the beginning.
         if at > Duration::from_secs(3) {
             self.resume_from(at);
@@ -2798,6 +2826,7 @@ impl Listen {
     /// The song starts loading; it counts as playing from now on.
     fn load_begins(&mut self) {
         self.loading = Some(self.play_token);
+        self.load_began = Some(std::time::Instant::now());
         self.held = false;
         self.opening = false;
         self.playback.playing = true;
@@ -2838,7 +2867,14 @@ impl Listen {
         self.playback.idle = false;
         self.playback.position = Duration::ZERO;
         self.playback.duration = None;
-        self.playback.reset_scrobble();
+        self.playback.finished = None;
+        let again = self.playback.heard.is_some_and(|uid| self.queue.current().is_some_and(|i| i.uid == uid));
+        if again {
+            self.playback.last_pos = None;
+            self.playback.halted = false;
+        } else {
+            self.playback.reset_scrobble();
+        }
         self.seek_preview = None;
         self.fader.pos_at = None;
         let Some(current) = self.queue.current().map(|i| i.song.clone()) else {
@@ -2848,8 +2884,9 @@ impl Listen {
             self.request_image_on(&current.server_id, current.image.as_ref()),
             self.on_track_changed(),
         ]);
+        let now_playing = if again { Task::none() } else { self.scrobble(ScrobbleEvent::NowPlaying) };
         if self.dlna_casting() {
-            return Task::batch([image_task, self.dlna_load(), self.scrobble(ScrobbleEvent::NowPlaying)]);
+            return Task::batch([image_task, self.dlna_load(), now_playing]);
         }
         if self.jukebox_active() {
             return Task::batch([image_task, self.jukebox_start()]);
@@ -2894,7 +2931,7 @@ impl Listen {
             },
             move |current| Message::StreamsResolved { token, current, next: None },
         );
-        Task::batch([resolve, image_task, self.scrobble(ScrobbleEvent::NowPlaying), self.substitute_warm()])
+        Task::batch([resolve, image_task, now_playing, self.substitute_warm()])
     }
 
     /// The current track couldn't be resolved or played: retry it up to three times (backup server,
@@ -2925,6 +2962,9 @@ impl Listen {
             Some((u, n, at)) if u == uid => (n, at.max(self.playback.position)),
             _ => (0, self.playback.position),
         };
+        if let Some(asked) = self.ask_if_it_hangs(&song, self.playback.position, &reason) {
+            return asked;
+        }
         // Retry ladder: backup server → fresh URL → its backup server → skip. Not on a server known to be
         // away: each step can take seconds of silence.
         if attempts < 3 && !self.known_away(&song) {
@@ -2992,6 +3032,7 @@ impl Listen {
     fn stop_at_failed(&mut self) -> Task<Message> {
         self.stop_first = false;
         self.playback.position = Duration::ZERO;
+        self.playback.duration = None;
         self.playback.halt();
         self.stop_player()
     }
@@ -3119,6 +3160,10 @@ impl Listen {
         if self.dlna_casting() {
             return Task::none();
         }
+        // The entry behind a song that failed or was replaced, not the song shown.
+        if matches!(event, PlayerEvent::Duration(_)) && (self.is_loading() || self.restored.is_some()) {
+            return Task::none();
+        }
         self.apply_player_event(event)
     }
 
@@ -3134,6 +3179,9 @@ impl Listen {
             | PlayerEvent::Advanced
             | PlayerEvent::Ended
                 if self.is_loading() => {}
+            PlayerEvent::Advanced | PlayerEvent::Ended if self.broke_off() => {
+                return self.go_on_after_break();
+            }
             PlayerEvent::Position(_) if self.opening => {}
             PlayerEvent::Position(pos) => {
                 self.playback.position = pos;
@@ -3165,6 +3213,9 @@ impl Listen {
                 let (s, mode) = (&settings.playback, settings.integrations.scrobble_mode);
                 let total = self.duration();
                 self.playback.track_played(pos);
+                if !self.playback.halted {
+                    self.playback.heard = self.queue.current().map(|i| i.uid);
+                }
                 if !self.playback.scrobbled
                     && total > Duration::ZERO
                     && mode.reached(s.scrobble_at_percent, s.scrobble_at_secs, self.playback.played, total)
@@ -3175,6 +3226,7 @@ impl Listen {
                 }
             }
             PlayerEvent::Duration(d) => self.playback.duration = Some(d),
+            PlayerEvent::Finished { at, length } => self.playback.finished = Some((at, length)),
             PlayerEvent::Paused(paused) => {
                 // A fresh mpv reports "not paused" while idle, and with nothing loaded (`restored`)
                 // nothing plays until the user presses play.
@@ -3203,6 +3255,8 @@ impl Listen {
                 );
                 self.bump_token();
                 self.playback.idle = false;
+                self.playback.finished = None;
+                self.load_began = Some(std::time::Instant::now());
                 self.playback.position = Duration::ZERO;
                 // Keep the old duration: mpv only reports a change, so a next song of
                 // the same length would leave it unset and MPRIS stuck on Paused.
@@ -3244,8 +3298,7 @@ impl Listen {
             }
             PlayerEvent::Ended if self.mix.owns_next() => {
                 let cancel = self.mix_cancel("the song ended before the transition");
-                self.queue.advance();
-                return Task::batch([cancel, self.start_current()]);
+                return Task::batch([cancel, self.start_following()]);
             }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
@@ -3260,6 +3313,14 @@ impl Listen {
             PlayerEvent::Error(e) => {
                 if let Some(task) = self.dj_clip_failed() {
                     return task;
+                }
+                if self.over_after_break(&e) {
+                    self.stop_first = true;
+                    return if self.queue.peek_next().is_some() {
+                        self.start_following()
+                    } else {
+                        self.apply_player_event(PlayerEvent::Ended)
+                    };
                 }
                 return self.playback_failed(format!("mpv: {e}"));
             }
@@ -3812,7 +3873,8 @@ impl Listen {
                     return task;
                 }
                 if let Some(at) = self.restored.take() {
-                    return self.start_current_at(at);
+                    // From the start it is a new play.
+                    return if at.is_zero() { self.start_current() } else { self.start_current_at(at) };
                 }
                 if self.demo_audio && !self.demo_started && !self.playback.playing {
                     return self.start_current();
@@ -4231,10 +4293,9 @@ impl Listen {
                 return Task::batch([task, self.server_connected(&id)]);
             }
             Message::Connected(id, Err(e)) => {
-                self.connecting_behind.remove(&id);
-                let active = self.config.active_server.as_ref();
+                // Not the server the user chose: only a song may have waited for it.
                 let behind =
-                    active != Some(&id) && (self.source.is_some() || (active.is_some() && self.connecting));
+                    self.connecting_behind.remove(&id) && self.config.active_server.as_ref() != Some(&id);
                 if !behind {
                     self.connecting = false;
                 }
@@ -4678,7 +4739,7 @@ impl Listen {
                 return self.play_picked(songs, i);
             }
             Message::ToggleFavorite => {
-                let Some(song) = self.queue.current().map(|i| i.song.clone()) else { return Task::none() };
+                let Some(song) = self.song_to_rate() else { return Task::none() };
                 return self.set_song_favorite(&song, !song.favorite);
             }
             Message::RightClickAt(at) => {

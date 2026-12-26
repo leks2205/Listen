@@ -661,6 +661,7 @@ impl Listen {
             C::ToggleShuffle => return self.handle(Message::ToggleShuffle),
             C::Seek(secs) => return self.handle(Message::Seek(secs as f32)),
             C::Volume(v) => return self.handle(Message::Volume(f32::from(v))),
+            C::Favorite { .. } | C::Rating { .. } if self.radio_active() => {}
             C::Favorite { id, favorite } => {
                 if let Some(song) = self.current_song_is(&id)
                     && song.favorite != favorite

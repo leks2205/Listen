@@ -511,7 +511,7 @@ impl Listen {
         if self.queue.current().is_some() && was_playing {
             // The song goes on where it was.
             self.dlna.resume = Some(at).filter(|a| *a >= MIN_RESUME);
-            tasks.push(self.start_current());
+            tasks.push(self.start_again());
         } else {
             self.playback.playing = false;
             self.playback.position = at;
@@ -577,10 +577,7 @@ impl Listen {
             return stop;
         }
         if was_playing {
-            let start = self.start_current();
-            if position >= MIN_RESUME {
-                self.resume_from(position);
-            }
+            let start = self.start_current_at(position);
             return Task::batch([stop, start]);
         }
         // Paused: it waits here, and the next Play starts it at that position.
@@ -646,7 +643,7 @@ impl Listen {
     }
 
     /// The renderer finished the song: the next one, or the end of the queue.
-    fn dlna_song_ended(&mut self) -> Task<Message> {
+    pub(super) fn dlna_song_ended(&mut self) -> Task<Message> {
         if let Some(cast) = self.dlna.cast.as_mut() {
             cast.seen_playing = false;
             cast.loaded = false;
@@ -654,6 +651,7 @@ impl Listen {
         if self.queue.peek_next().is_none() {
             self.playback.playing = false;
             self.playback.position = Duration::ZERO;
+            self.playback.halt();
             return Task::none();
         }
         let finished = self.queue.current().map(|i| i.song.title.clone());
@@ -697,6 +695,7 @@ impl Listen {
             Message::Stop => {
                 self.playback.playing = false;
                 self.playback.position = Duration::ZERO;
+                self.playback.halt();
                 self.waiting = None;
                 self.held = loading;
                 if let Some(c) = self.dlna.cast.as_mut() {

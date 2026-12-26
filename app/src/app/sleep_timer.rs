@@ -193,7 +193,7 @@ impl Listen {
     }
 
     /// Time is up (or the song / album ended): pause and clear the timer.
-    fn sleep_fire(&mut self, finished: Option<String>) -> Task<Message> {
+    pub(super) fn sleep_fire(&mut self, finished: Option<String>) -> Task<Message> {
         self.sleep_timer = None;
         self.fs.sleep_tick = None;
         // At the end of a song the queue has moved on already: say which song it stopped after.
@@ -213,11 +213,13 @@ impl Listen {
 
     /// The previous song ended on its own and the next one has started.
     pub(super) fn sleep_advanced(&mut self, finished: Option<String>) -> Task<Message> {
-        let verdict = {
-            let next = self.queue.current().map(|i| &i.song);
-            self.sleep_timer.as_ref().map(|t| t.on_advance(next))
-        };
-        if verdict == Some(Verdict::Pause) { self.sleep_fire(finished) } else { Task::none() }
+        if self.sleep_due() { self.sleep_fire(finished) } else { Task::none() }
+    }
+
+    /// The song before the current one ended: whether the timer waited for that.
+    pub(super) fn sleep_due(&self) -> bool {
+        let next = self.queue.current().map(|i| &i.song);
+        self.sleep_timer.as_ref().is_some_and(|t| t.on_advance(next) == Verdict::Pause)
     }
 
     /// A song was started by the listener (not by the previous one ending).
