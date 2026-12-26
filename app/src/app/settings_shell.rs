@@ -189,6 +189,9 @@ impl Listen {
         self.substitutes.set_enabled(new.playback.prefer_own_servers);
 
         let mut tasks = vec![self.apply_audio(), self.appearance_replaced(&old.appearance)];
+        if new.playback.audio_device != old.playback.audio_device {
+            tasks.push(self.voice_device());
+        }
         if new.window.custom_title_bar != old.window.custom_title_bar
             && let Some(id) = self.main_window
         {
