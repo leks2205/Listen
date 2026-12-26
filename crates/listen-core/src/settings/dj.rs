@@ -12,6 +12,7 @@ pub struct AutoDj {
     pub timing: u32,
     pub allow_duplicates: bool,
     /// `similar` or `random`.
+    #[serde(deserialize_with = "strategy")]
     pub strategy: String,
     /// One pick in [`FAMILIAR_EVERY`] is a forgotten favourite from the history (`listen_core::memory`).
     pub forgotten_favourites: bool,
@@ -21,6 +22,12 @@ pub struct AutoDj {
     /// The flow scorer's weights learnt from early skips after automatic handovers (`listen_mix::learn`,
     /// blended with the defaults until 300 labelled transitions); off = the hand-set defaults.
     pub learned_weights: bool,
+}
+
+/// Feishin says `library_random`; earlier versions took that over as it is.
+fn strategy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let s = String::deserialize(d)?;
+    Ok(if s == "library_random" { "random".into() } else { s })
 }
 
 /// The Auto-DJ's forgotten-favourite slot: one pick in this many.

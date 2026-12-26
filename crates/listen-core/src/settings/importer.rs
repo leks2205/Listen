@@ -3,7 +3,7 @@
 use super::*;
 
 /// Applies a Feishin settings export on top of `base`. Unknown or missing
-/// fields keep their current value; secrets (remote password) are ignored. The lyrics translation key is
+/// fields keep their current value, a number out of range becomes the nearest allowed one; secrets (remote password) are ignored. The lyrics translation key is
 /// taken into `lyrics.translation_api_key`, from where the app moves it into its secret store.
 pub fn import_feishin(base: &Settings, json: &str) -> Result<Settings, serde_json::Error> {
     let v: Value = serde_json::from_str(json)?;
@@ -258,7 +258,10 @@ pub fn import_feishin(base: &Settings, json: &str) -> Result<Settings, serde_jso
         s.window.custom_title_bar = style != "native";
     }
 
-    Ok(s)
+    let old = serde_json::to_value(base)?;
+    let mut new = serde_json::to_value(&s)?;
+    limits::keep_within(&mut Vec::new(), &mut new, Some(&old));
+    serde_json::from_value(new)
 }
 
 fn set_bool(dst: &mut bool, v: &Value) {
@@ -360,5 +363,98 @@ fn p_scrobble_mode(v: &Value) -> Option<ScrobbleMode> {
         "percentage" => Some(ScrobbleMode::Percentage),
         "seconds" => Some(ScrobbleMode::Seconds),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Settings from Feishin, exported here and imported on another computer: the same ones.
+    fn moved(json: Value) -> Settings {
+        let mut s = import_feishin(&Settings::default(), &json.to_string()).unwrap();
+        // As when the app starts the next time.
+        s.sidebar.add_missing_items();
+        s.playback.normalize_equalizer();
+        let r = import_json(&Settings::default(), &export_json(&s, "1")).unwrap();
+        assert_eq!(r.issues, Vec::<String>::new());
+        assert!(r.settings == s, "something is different");
+        s
+    }
+
+    #[test]
+    fn what_feishin_allows_is_kept_by_an_export() {
+        let s = moved(serde_json::json!({
+            "general": {
+                "skipButtons": { "enabled": true, "skipBackwardSeconds": 600, "skipForwardSeconds": 3600 },
+                "playerbarSlider": { "type": "waveform", "barWidth": 0, "barGap": 10, "barRadius": 20,
+                                     "loadingDelay": 30 },
+            },
+            "autoDJ": { "itemCount": 50, "songStrategy": "library_random" },
+            "lyrics": { "translationTargetLanguage": "pt-BR" },
+        }));
+        let pb = &s.player_bar;
+        assert_eq!((pb.skip_backward_secs, pb.skip_forward_secs), (600, 3600));
+        assert_eq!((pb.waveform_bar_width, pb.waveform_delay_secs), (0, 30));
+        assert_eq!((s.auto_dj.item_count, s.auto_dj.strategy.as_str()), (50, "random"));
+        assert_eq!(s.lyrics.translation_target_language, "pt-BR");
+        for code in ["nb-NO", "ca", "fa", "zh-Hant-HK", "es-419"] {
+            let s = moved(serde_json::json!({ "lyrics": { "translationTargetLanguage": code } }));
+            assert_eq!(s.lyrics.translation_target_language, code);
+        }
+    }
+
+    /// A number out of range becomes the nearest one in it; another unknown choice keeps the setting as it was,
+    /// and an unknown entry of a list is left out.
+    #[test]
+    fn a_feishin_file_cannot_make_the_app_unusable() {
+        let s = moved(serde_json::json!({
+            "general": {
+                "theme": "nope", "themeDark": "nord", "zoomFactor": 9999, "volumeWidth": 60000, "buttonSize": 0,
+                "sidebarPanelOrder": ["lyrics", "nope", "queue"],
+                "homeItems": [{ "id": "nope" }, { "id": "genres" }],
+                "playerItems": [{ "id": "nope" }],
+                "sidebarItems": [{ "id": "nope" }, { "id": "Home", "disabled": true }],
+                "skipButtons": { "skipForwardSeconds": 4_000_000_000u32 },
+                "playerbarSlider": { "barWidth": 500, "loadingDelay": 100_000 },
+            },
+            "playback": {
+                "mpvProperties": { "gaplessAudio": "maybe", "replayGainPreampDB": -99.5 },
+                "equalizer": { "preamp": 40, "bands": [{ "freq": 100, "gain": 99 }, { "freq": 1000, "gain": 1.5 }] },
+            },
+            "autoDJ": { "itemCount": 0, "songStrategy": "nope" },
+            "lyrics": { "translationTargetLanguage": "", "sources": ["Musixmatch", "NetEase"] },
+        }));
+        let old = Settings::default();
+        assert_eq!((s.appearance.theme, s.appearance.theme_dark.as_str()), (old.appearance.theme, "nord"));
+        assert_eq!((s.appearance.zoom, s.player_bar.volume_width, s.player_bar.button_size), (300, 300, 15));
+        assert_eq!(s.sidebar.panel_order, ["lyrics", "queue"]);
+        assert_eq!(s.home.sections, ["genres"]);
+        assert_eq!(s.player_bar.info_items, old.player_bar.info_items, "none of them is known");
+        assert!(!s.sidebar.items.iter().any(|i| i.id == "nope"));
+        assert_eq!((s.player_bar.waveform_bar_width, s.player_bar.waveform_delay_secs), (20, 60));
+        assert_eq!((s.playback.gapless, s.playback.replay_gain_preamp_db), (old.playback.gapless, -15.0));
+        assert_eq!(s.playback.equalizer_preamp, 12.0);
+        assert_eq!((s.auto_dj.item_count, s.auto_dj.strategy), (1, old.auto_dj.strategy));
+        assert_eq!(s.lyrics.sources, ["NetEase"]);
+        assert_eq!(s.lyrics.translation_target_language, old.lyrics.translation_target_language);
+    }
+
+    /// Only what the file changes is looked at.
+    #[test]
+    fn an_own_theme_stays_with_a_feishin_import() {
+        let mut base = Settings::default();
+        base.appearance.theme = "my-theme".into();
+        let s = import_feishin(&base, r#"{"general":{"volumeWheelStep":2}}"#).unwrap();
+        assert_eq!((s.appearance.theme.as_str(), s.player_bar.volume_wheel_step), ("my-theme", 2));
+        let s = import_feishin(&base, r#"{"general":{"theme":"nope"}}"#).unwrap();
+        assert_eq!(s.appearance.theme, "my-theme");
+    }
+
+    /// Earlier versions kept Feishin's own word for it.
+    #[test]
+    fn the_old_word_for_random_is_taken_over() {
+        let r = import_json(&Settings::default(), r#"{"auto_dj":{"strategy":"library_random"}}"#).unwrap();
+        assert_eq!((r.issues.len(), r.settings.auto_dj.strategy.as_str()), (0, "random"));
     }
 }
