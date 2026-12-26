@@ -96,3 +96,62 @@ fn a_button_without_effect_is_dimmed() {
         assert!(busy < ready - 40, "the sign-in while it connects: {busy} against {ready}");
     }
 }
+
+/// Where in the player bar a press sends `wanted`.
+fn glyph_at(s: &Listen, wanted: fn(&Message) -> bool) -> (f32, f32) {
+    use iced::mouse::{Button, Event};
+    let size = s.window_size;
+    let _gpu = common::gpu();
+    for y in [size.height - 40.0, size.height - 65.0] {
+        for x in (10..size.width as u32).step_by(18) {
+            let at = (x as f32, y);
+            let mut ui = Simulator::with_size(common::iced_settings(), size, s.view());
+            ui.point_at(at);
+            let _ = ui.simulate(
+                [Event::ButtonPressed(Button::Left), Event::ButtonReleased(Button::Left)]
+                    .map(iced::Event::Mouse),
+            );
+            if ui.into_messages().any(|m| wanted(&m)) {
+                return at;
+            }
+        }
+    }
+    panic!("no such button");
+}
+
+#[test]
+fn a_station_dims_the_buttons_that_do_nothing_with_it() {
+    for (width, name) in [(1400.0, "disabled-station-wide"), (600.0, "disabled-station-narrow")] {
+        let (mut s, _) =
+            Listen::boot(&Args { demo: true, theme: Some("tokyoNight".into()), ..Args::default() });
+        let size = iced::Size::new(width, 700.0);
+        s.queue.set(listen::demo::album_songs(0), 1);
+        let _ = s.update(Message::WindowResized(size));
+        let at = glyph_at(&s, |m| matches!(m, Message::Next | Message::NextClick));
+        let brightest = |s: &Listen| {
+            let _gpu = common::gpu();
+            let mut ui = Simulator::with_size(common::iced_settings(), size, s.view());
+            let img = common::pixels(&ui.snapshot(&iced::Theme::Dark).unwrap(), name);
+            let scale = img.width() as f32 / size.width;
+            let around = |c: f32| ((c - 12.0) * scale) as u32..((c + 12.0) * scale) as u32;
+            around(at.0)
+                .flat_map(|x| around(at.1).map(move |y| (x, y)))
+                .map(|(x, y)| img.get_pixel(x, y)[1])
+                .max()
+                .unwrap()
+        };
+        let song = brightest(&s);
+        s.radio.active = Some(listen::app::radio::ActiveStation {
+            station: listen_source::InternetRadio {
+                id: "r".into(),
+                name: "Station".into(),
+                stream_url: "https://radio.example/live".into(),
+                home_page_url: None,
+                image_id: None,
+            },
+            title: None,
+        });
+        let station = brightest(&s);
+        assert!(station.saturating_add(60) < song, "{name}: {station} against {song}");
+    }
+}

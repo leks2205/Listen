@@ -93,7 +93,7 @@ pub(super) fn view(state: &Listen, width: f32) -> Element<'_, Message> {
                     label: &str,
                     action: Option<&str>| {
         let color = match (enabled, active) {
-            (false, _) => t.muted,
+            (false, _) => style::dimmed(t),
             (_, true) => t.primary,
             _ => t.foreground,
         };
