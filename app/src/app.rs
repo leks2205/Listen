@@ -3454,6 +3454,10 @@ impl Listen {
                 self.wait_at(Duration::ZERO);
                 // The song ended on its own: starting another one later is not a skip.
                 self.playback.halt();
+                if let Some(slept) = self.sleep_ended() {
+                    self.playback.idle = false; // what a DJ queues from now on waits for Play
+                    return slept;
+                }
                 self.dj_queue_ended();
             }
             PlayerEvent::Error(e) => {

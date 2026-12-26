@@ -1869,17 +1869,44 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_song_sleep_timer_leaves_the_last_song_and_a_queue_without_a_timer_as_they_are() {
+    fn the_end_of_song_sleep_timer_holds_after_the_last_song() {
         use crate::app::sleep_timer::SleepTimer;
-        for (count, timer) in [(1, true), (2, false)] {
-            let mut s = live_on_long_songs(count);
+        for ai_dj in [false, true] {
+            let mut s = live_on_long_songs(1);
+            s.paths = None;
+            s.config.settings.ai_dj.enabled = ai_dj;
             let song = title(&s);
-            s.sleep_timer = timer.then(SleepTimer::end_of_song);
+            s.sleep_timer = Some(SleepTimer::end_of_song());
             resolved(&mut s);
             stream_event(&mut s, PlayerEvent::Restarted);
             ended(&mut s);
-            assert_eq!((title(&s), s.playback.idle), (song, true), "{count} songs");
+            assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (song.clone(), false, true));
+            assert!(messages(&s)[0].contains(&song), "{:?}", messages(&s));
+            // What a DJ was still looking for arrives.
+            let _ = s.autodj_queue(vec![(demo::album_songs(1)[0].clone(), dj_why())], false);
+            assert_eq!((title(&s), s.playback.playing), (song.clone(), false), "AI DJ: {ai_dj}");
+            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+            assert_eq!(title(&s), song);
         }
+    }
+
+    #[test]
+    fn the_end_of_song_sleep_timer_is_used_up_by_the_last_song_on_a_device() {
+        let mut s = live_on_long_songs(1);
+        s.sleep_timer = Some(crate::app::sleep_timer::SleepTimer::end_of_song());
+        let _ = s.dlna_song_ended();
+        assert!(s.sleep_timer.is_none() && !s.playback.playing);
+        assert_eq!(messages(&s).len(), 1);
+    }
+
+    #[test]
+    fn a_queue_that_stops_without_a_timer_goes_on_when_songs_come() {
+        let mut s = live_on_long_songs(2);
+        let song = title(&s);
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        ended(&mut s);
+        assert_eq!((title(&s), s.playback.idle), (song, true));
     }
 
     #[test]
