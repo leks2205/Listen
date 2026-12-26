@@ -1224,14 +1224,12 @@ impl Listen {
         if self.dj.seed_context.is_empty() {
             self.dj.seed_context = planned.seed_context.clone();
         }
-        if let Some(e) = &planned.tts_error {
-            if matches!(e, DjError::Quota { daily: true, .. }) {
-                tracing::info!(
-                    "AI DJ: the speech quota is used up; lines are shown as text (speech retried in an hour)"
-                );
-                self.dj.quota.mark_exhausted(quota::unix_now());
-                self.save_quota();
-            }
+        if let Some(DjError::Quota { daily: true, .. }) = &planned.tts_error {
+            tracing::info!(
+                "AI DJ: the speech quota is used up; lines are shown as text (speech retried in an hour)"
+            );
+            self.dj.quota.mark_exhausted(quota::unix_now());
+            self.save_quota();
         }
         if planned.clip.is_some() {
             self.roll_quota();
@@ -1730,6 +1728,7 @@ mod tests {
     fn a_library_without_songs_for_the_dj_is_not_reported_as_a_gemini_error() {
         use crate::app::test_server::{connected, notices, run, song};
         let (mut s, _) = connected(&[]);
+        s.paths = None; // the count of today's breaks is not saved
         s.config.settings.ai_dj.enabled = true;
         s.dj.key = Some("test".into());
         s.queue.set(vec![song("a")], 0);
