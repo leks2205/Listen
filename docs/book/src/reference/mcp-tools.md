@@ -134,7 +134,7 @@ Remember that the AI DJ sends song titles, artists, the DJ's lines and your "Det
 | Tool | Description | Arguments |
 |---|---|---|
 | `get_settings` | All of Listen's settings as JSON, with passwords and keys left out. | none |
-| `set_settings` | Change settings with a partial object that is merged key by key, for example `{"playback":{"gapless":"yes"}}`. Values that are out of range or not among the choices, and settings that do not exist, are refused and listed with what is allowed; the rest is applied. Returns `applied` and `refused`. | `settings` (object, required): the same shape `get_settings` returns |
+| `set_settings` | Change settings with a partial object that is merged key by key, for example `{"playback":{"gapless":"yes"}}`. Values that are out of range or not among the choices, and settings that do not exist, are refused and listed with what is allowed; the rest is applied. `playback.mpv_path`, `playback.mpv_extra_args` and `history.sync_server` can be changed only in Listen's own settings and are always refused. Returns `applied` and `refused`. | `settings` (object, required): the same shape `get_settings` returns |
 | `get_analysis_status` | How far the song analysis for DJ transitions is: whether analysis and DJ transitions are on, songs analysed, songs waiting, the current song and any error. | none |
 
 `set_settings` also applies changes that need work, such as audio settings and the remote and MCP servers.

@@ -70,7 +70,7 @@ Streamable HTTP with JSON answers. Only `POST /mcp` is offered: there are no ses
 | Playlists | Create, fill, trim, rename and delete playlists on your servers. |
 | Favourites | Like or unlike, and rate, songs, albums and artists. |
 | AI DJ | Read and change the persona, voice model, language, location, notes and set size; store or remove the Gemini key. |
-| Settings | Read all settings and change any of them with a partial JSON object. |
+| Settings | Read all settings and change them with a partial JSON object, except the few under [Security](#security). |
 | Analysis | Check the progress of the song analysis for DJ transitions. |
 
 The complete list with every argument is in [MCP tools](../reference/mcp-tools.md).
@@ -93,6 +93,7 @@ The assistant first searches, which returns references to songs, albums and so o
 - Only programs on this computer can connect, unless you switch on **Allow other computers**. Even then every request needs the token. Listen shows a red warning while the server is open to the network.
 - Web pages in your browser cannot talk to the server: requests that come from a web page on another site (an `Origin` that is not `localhost`) are refused.
 - Whatever has the token can control Listen fully: change settings, edit or delete playlists on your servers, and use your Gemini quota through the AI DJ. Treat the token like a password and do not paste it into shared places.
+- Which program plays the music (**Executable path** and the extra mpv parameters) and the server your listening history goes to can be changed only in Listen itself. A tool call that tries changes nothing there, and its answer says so.
 - No tool ever returns a password, cookie, API key or the token. `get_settings` leaves them out, and `get_ai_dj` only says whether a Gemini key is stored.
 - The connection is plain HTTP. On your own computer that is fine; over a network, anyone who can see the traffic can read the token. Prefer keeping **Allow other computers** off and using an SSH tunnel or similar if you need access from elsewhere.
 - Destructive tools (`clear_queue`, `delete_playlist`) run without asking Listen's confirmation dialog. Most MCP clients ask you before they run a tool; keep that on for these.
