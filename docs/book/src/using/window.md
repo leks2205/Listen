@@ -179,7 +179,7 @@ In the compact layout:
 - The sidebar and the side panels are gone. The page fills the window above a 90 px player bar.
 - A floating **Menu** button at the bottom left of the page opens the sidebar as a 320 px drawer over the page. Click outside the drawer or press `Esc` to close it. The button is hidden when the window is less than 192 px high.
 - The player bar shows the cover, the title with a three-dots song menu, and previous, play and next. The speaker button opens a vertical volume slider.
-- The full-screen player switches to a phone-style layout with shuffle, repeat, queue, lyrics and video buttons.
+- There is no full-screen player. One that was open is back once the window is wider.
 
 At the smallest size, 480 x 120 px, little more than the player bar fits, which makes a compact strip for keeping music controls beside other windows.
 

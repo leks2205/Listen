@@ -699,8 +699,6 @@ pub struct Listen {
     pub drawer_open: bool,
     /// The vertical volume slider above the compact bar's speaker is open.
     pub volume_popup: bool,
-    /// Compact full-screen player: the panel shown instead of the cover.
-    pub mobile_panel: Option<FullscreenTab>,
     pub lyrics: Option<listen_core::model::Lyrics>,
     lyrics_song: Option<String>,
     pub lyrics_loading: bool,
@@ -1025,8 +1023,6 @@ pub enum Message {
     CloseVolumePopup,
     /// Mouse wheel over a volume control: positive scroll = louder, by `volume_wheel_step`.
     VolumeWheel(f32),
-    /// Compact full-screen player: toggle the queue / lyrics panel.
-    MobilePanel(FullscreenTab),
     FullscreenTab(FullscreenTab),
     /// Opens the fullscreen player on a tab, or closes it if already there.
     OpenFullscreenTab(FullscreenTab),
@@ -1351,7 +1347,6 @@ impl Listen {
             fullscreen_visualizer_too: false,
             drawer_open: false,
             volume_popup: false,
-            mobile_panel: None,
             lyrics: None,
             lyrics_song: None,
             lyrics_loading: false,
@@ -3885,7 +3880,6 @@ impl Listen {
                 if self.layout_mode() == ui::LayoutMode::Full {
                     self.drawer_open = false;
                     self.volume_popup = false;
-                    self.mobile_panel = None;
                 }
             }
             Message::WindowFocused(true) => {
@@ -5004,14 +4998,6 @@ impl Listen {
                 let delta = if dy > 0.0 { step } else { -step };
                 let v = (i16::from(self.playback.volume) + delta).clamp(0, 100);
                 return self.handle(Message::Volume(f32::from(v)));
-            }
-            Message::MobilePanel(tab) => {
-                self.mobile_panel = if self.mobile_panel == Some(tab) { None } else { Some(tab) };
-                if self.mobile_panel.is_some() {
-                    self.queue_scroll.offset = 0.0;
-                    let lyrics = self.load_lyrics();
-                    return Task::batch([lyrics, self.handle(Message::FullscreenTab(tab))]);
-                }
             }
             Message::OpenFullscreenTab(tab) => {
                 // Closed: opens on the tab. Open: the button toggles the panel, the player stays.
