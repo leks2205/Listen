@@ -159,13 +159,31 @@ const SECRET_KEYS: [&str; 24] = [
     "client_secret",
 ];
 /// Short names that are secrets only in a URL query (`?t=...&s=...`).
-const QUERY_KEYS: [&str; 13] =
-    ["t", "s", "u", "p", "key", "sid", "auth", "sig", "lsig", "pot", "ip", "user", "username"];
+const QUERY_KEYS: [&str; 16] = [
+    "t", "s", "u", "p", "k", "key", "sid", "auth", "sig", "lsig", "pot", "ip", "user", "username", "pass",
+    "pw",
+];
 const TOKEN_PREFIXES: [&str; 9] =
     ["ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "tskey-", "ya29.", "sk-", "AIza"];
 
 fn is_delim(c: char) -> bool {
     c.is_whitespace() || matches!(c, '"' | '\'' | '&' | ',' | ';' | ')' | '}' | ']' | '>' | '<' | '\\')
+}
+
+/// Whether the value of `key` is a secret.
+fn is_secret(key: &str, in_query: bool) -> bool {
+    SECRET_KEYS.contains(&key)
+        || (in_query && QUERY_KEYS.contains(&key))
+        || SECRET_KEYS.iter().any(|s| key.ends_with(&format!("_{s}")) || key.ends_with(&format!("-{s}")))
+}
+
+/// The length of the percent-encoded character `hex` at the start of `text`, also when encoded again (`%252F`).
+fn encoded(text: &[char], hex: [char; 2]) -> Option<usize> {
+    let mut code = text.strip_prefix(&['%'])?;
+    while let Some(rest) = code.strip_prefix(&['2', '5']) {
+        code = rest;
+    }
+    Some(text.len() - code.strip_prefix(&hex)?.len())
 }
 
 /// Hides what must not leave this computer in a line of log text: credentials in URLs,
@@ -205,6 +223,33 @@ pub fn redact_line(line: &str) -> String {
             }
             continue;
         }
+        // An address inside an address: hidden from its server on.
+        if let Some(first) = encoded(&lower[i..], ['2', 'f'])
+            && let Some(second) = encoded(&lower[i + first..], ['2', 'f'])
+        {
+            out.extend(&chars[i..i + first + second]);
+            out.push_str("***");
+            i = (i..n).find(|&j| is_delim(chars[j])).unwrap_or(n);
+            continue;
+        }
+        // key%3Dvalue
+        if let Some(equals) = encoded(&lower[i..], ['3', 'd']) {
+            let sign = (0..i).rev().find(|&j| !lower[j].is_ascii_alphanumeric() && !"_-.".contains(lower[j]));
+            // `?` or `&` before it, encoded or not.
+            let start = sign.map_or(0, |sign| {
+                let code = [['3', 'f'], ['2', '6']].iter().find_map(|hex| encoded(&lower[sign..i], *hex));
+                sign + code.unwrap_or(1)
+            });
+            let key: String = lower[start..i].iter().collect();
+            if is_secret(&key, true) {
+                out.extend(&chars[i..i + equals]);
+                out.push_str("***");
+                i += equals;
+                let ends = |j: &usize| is_delim(chars[*j]) || encoded(&lower[*j..], ['2', '6']).is_some();
+                i = (i..n).find(ends).unwrap_or(n);
+                continue;
+            }
+        }
         // key=value / key: value
         if (c == '=' || c == ':') && i > 0 {
             let mut k_end = i;
@@ -218,12 +263,7 @@ pub fn redact_line(line: &str) -> String {
                 .unwrap_or(k_end);
             let key: String = lower[k_start..k_end].iter().collect();
             let in_query = k_start > 0 && matches!(chars[k_start - 1], '?' | '&');
-            let secret = SECRET_KEYS.contains(&key.as_str())
-                || (in_query && QUERY_KEYS.contains(&key.as_str()))
-                || SECRET_KEYS
-                    .iter()
-                    .any(|s| key.ends_with(&format!("_{s}")) || key.ends_with(&format!("-{s}")));
-            if secret && k_end > k_start {
+            if is_secret(&key, in_query) && k_end > k_start {
                 let mut v = i + 1;
                 while v < n && (chars[v] == ' ' || matches!(chars[v], '"' | '\'')) {
                     v += 1;
@@ -785,6 +825,11 @@ mod tests {
                 "m.googlevideo.com",
             ),
             ("http://127.0.0.1:1/videoplayback?ip=198.51.100.7&lsig=SECRET&pot=SECRET&id=7", "id=7"),
+            ("http://radio.example.com/live?user=alex&pass=SECRET&pw=SECRET&k=SECRET&br=320", "br=320"),
+            ("http://radio.example.com/get?url=http%3A%2F%2Falex%3ASECRET%40inner%2Flive&br=320", "br=320"),
+            ("http://radio.example.com/get/https%3a%2f%2finner%3ft%3dSECRET", "radio.example.com/get/https"),
+            ("http://radio.example.com/get?url=http%253A%252F%252Finner%253Fp%253DSECRET", "get?url=http"),
+            ("http://radio.example.com/get?next=%2Flive%3Fpass%3DSECRET%26br%3D320", "get?next=%2Flive"),
         ] {
             let line = redact_line(&format!("Failed to open {address}."));
             assert!(!secrets.iter().any(|s| line.contains(s)), "{line}");
@@ -811,6 +856,9 @@ mod tests {
             "ordinary: nothing to hide here, 12:30:01"
         );
         assert_eq!(redact_line("no token found"), "no token found");
+        assert_eq!(redact_line("%3D %3Dx pass%3DSECRET pw%3d"), "%3D %3Dx pass%3D*** pw%3d***");
+        let harmless = "http://h/a%20b%3D1/x?q=50%25&url=%2Flive%3Fbr%3D320";
+        assert_eq!(redact_line(harmless), harmless);
         assert_eq!(redact_line("naïve é ünïcode https://a:b@h/"), "naïve é ünïcode https://***@h/");
     }
 

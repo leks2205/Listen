@@ -245,12 +245,31 @@ impl Listen {
         )
     }
 
-    /// Blurs a freshly loaded cover when explicit covers are hidden.
-    pub(super) fn explicit_blur_job(&mut self, key: &str, bytes: Option<&Arc<Vec<u8>>>) -> Task<Message> {
-        let (true, Some(bytes)) = (self.config.settings.appearance.blur_explicit_images, bytes) else {
-            return Task::none();
-        };
-        self.explicit_job(key.to_string(), bytes.to_vec())
+    /// Blurs a freshly loaded cover: for explicit songs when their covers are hidden, and for what failed
+    /// while its server was away, the header of a page and the fullscreen player's background.
+    pub(super) fn blur_jobs(&mut self, key: &str, bytes: Option<&Arc<Vec<u8>>>) -> Task<Message> {
+        let Some(bytes) = bytes else { return Task::none() };
+        let mut tasks = Vec::new();
+        if self.config.settings.appearance.blur_explicit_images {
+            tasks.push(self.explicit_job(key.to_string(), bytes.to_vec()));
+        }
+        for (blur_key, kind) in
+            [(key.to_string(), BlurKind::Album), (format!("{key}#artist"), BlurKind::Artist)]
+        {
+            if self.images.blur_again(&blur_key) {
+                let (bytes, sigma) = (bytes.clone(), self.blur_sigma(kind));
+                tasks.push(Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || images::blur(&bytes, sigma)).await.ok().flatten()
+                    },
+                    move |h| Message::BlurLoaded(blur_key.clone(), h),
+                ));
+            }
+        }
+        if self.fs.backdrop_missed(key) {
+            tasks.push(self.fs_backdrop());
+        }
+        Task::batch(tasks)
     }
 
     fn explicit_job(&mut self, key: images::Key, bytes: Vec<u8>) -> Task<Message> {
@@ -466,6 +485,78 @@ fn hsl(h: f32, s: f32, l: f32) -> iced::Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server that drops every connection until `back`, then has a cover for all.
+    fn dropping_server(back: Arc<std::sync::atomic::AtomicBool>) -> String {
+        use std::io::{Read, Write};
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let png = png.into_inner();
+        std::thread::spawn(move || {
+            for mut stream in server.incoming().flatten() {
+                if back.load(std::sync::atomic::Ordering::SeqCst) {
+                    let _ = stream.read(&mut [0; 4096]);
+                    let head = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        png.len()
+                    );
+                    let _ = stream.write_all(&[head.as_bytes(), &png].concat());
+                }
+            }
+        });
+        url
+    }
+
+    /// Only opening the page again brought them, and those of the sidebar nothing at all.
+    #[test]
+    fn every_cover_on_the_screen_comes_after_an_outage() {
+        use crate::app::test_server::{ID, connected, playlist, run, song};
+        use listen_core::model::ServerId;
+        let (mut s, _server) = connected(&[]);
+        s.images = images::Images::default(); // no covers of an earlier run
+        let back = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let source =
+            listen_subsonic::Subsonic::new(ServerId(ID.into()), &dropping_server(back.clone()), "me", "pw");
+        let source: Arc<dyn listen_source::MusicSource> = Arc::new(source.unwrap());
+        s.sources.insert(ServerId(ID.into()), source.clone());
+        s.source = Some(source);
+        s.config.active_server = Some(ServerId(ID.into()));
+        s.config.settings.fullscreen.dynamic_background = true;
+        let image = |id: &str| Some(ImageRef::Id(id.into()));
+        let mut current = song("playing");
+        current.image = image("playing");
+        s.queue.set(vec![current], 0);
+        let playlists = (0..20).map(|n| {
+            let mut p = playlist(&format!("p{n}"));
+            p.image = image(&p.id);
+            p
+        });
+        let task = s.update(Message::PlaylistsLoaded(Ok(playlists.collect())));
+        run(&mut s, task);
+        let mut album = crate::demo::albums().remove(0);
+        album.image = image("album");
+        let _ = s.update(Message::Navigate(crate::app::Route::Album(album.id.clone())));
+        let task = s.update(Message::AlbumLoaded(Ok(album)));
+        run(&mut s, task);
+        let task = Task::batch([s.fs_backdrop(), s.request_image(image("playing").as_ref())]);
+        run(&mut s, task);
+        let keys: Vec<_> =
+            (0..20).map(|n| format!("p{n}")).chain(["album", "playing"].map(String::from)).collect();
+        let keys: Vec<_> = keys.iter().map(|id| s.image_key(&ImageRef::Id(id.clone()))).collect();
+        let there = |s: &Listen| keys.iter().filter(|k| s.images.get(k).is_some()).count();
+        assert_eq!(there(&s), 0);
+
+        back.store(true, std::sync::atomic::Ordering::SeqCst);
+        s.images.hurry();
+        drop(s.view());
+        let task = s.update(Message::ImagesAgain);
+        run(&mut s, task);
+        assert_eq!(there(&s), keys.len());
+        assert!(s.images.blurred(&s.blur_key(&ImageRef::Id("album".into()), BlurKind::Album)).is_some());
+        assert!(s.fs.backdrop.is_some());
+    }
 
     #[test]
     fn placeholder_tint_is_stable_and_muted() {

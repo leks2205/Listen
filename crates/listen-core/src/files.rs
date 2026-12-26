@@ -64,7 +64,7 @@ pub fn set_aside(path: &Path, why: &dyn Display) -> bool {
     aside.push(format!(".unreadable-{secs}"));
     let moved = std::fs::rename(path, &aside);
     let mut unread = unread();
-    unread.retain(|p| p != path);
+    let known = unread.extract_if(.., |p| p == path).count() > 0;
     match moved {
         Ok(()) => {
             tracing::error!("{}: {why}; kept as {}", path.display(), Path::new(&aside).display());
@@ -73,10 +73,13 @@ pub fn set_aside(path: &Path, why: &dyn Display) -> bool {
         // Somebody else took it away.
         Err(e) if e.kind() == ErrorKind::NotFound => true,
         Err(e) => {
-            tracing::error!(
-                "{}: {why}; it could not be set aside ({e}), so it is not saved until that works",
-                path.display()
-            );
+            // Said once, not at every save.
+            if !known {
+                tracing::error!(
+                    "{}: {why}; it could not be set aside ({e}), so it is not saved until that works",
+                    path.display()
+                );
+            }
             unread.push(path.to_path_buf());
             false
         }
@@ -246,6 +249,40 @@ mod tests {
             if busy >= 0 { Err(Error::from(ErrorKind::PermissionDenied)) } else { Ok("healthy") }
         });
         assert_eq!(read.unwrap(), "healthy");
+    }
+
+    /// Counts what is logged.
+    struct Lines(std::sync::Arc<AtomicU64>);
+
+    impl tracing::Subscriber for Lines {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The queue is saved every 5 seconds.
+    #[test]
+    fn a_file_that_cannot_be_set_aside_is_reported_once() {
+        let dir = temp_dir("once");
+        let path = dir.join("y".repeat(236));
+        std::fs::write(&path, "healthy").unwrap();
+        let lines = std::sync::Arc::new(AtomicU64::new(0));
+        tracing::subscriber::with_default(Lines(lines.clone()), || {
+            assert!(!set_aside(&path, &"no permission"));
+            (0..3).for_each(|_| assert!(write_atomic(&path, b"new").is_err()));
+        });
+        assert_eq!(lines.load(Ordering::Relaxed), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Its content is unknown and may be fine: no save may take it away.

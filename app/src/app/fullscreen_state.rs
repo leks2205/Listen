@@ -36,6 +36,8 @@ pub struct FullscreenState {
     pub backdrop: Option<Backdrop>,
     /// Key of the backdrop job in flight.
     backdrop_pending: Option<String>,
+    /// The backdrop that could not be made.
+    backdrop_failed: Option<String>,
     /// Last mouse / key activity, for the auto-open timeout.
     pub last_input: Instant,
     pub sleep_ui: SleepUi,
@@ -54,11 +56,19 @@ impl Default for FullscreenState {
             related_loading: false,
             backdrop: None,
             backdrop_pending: None,
+            backdrop_failed: None,
             last_input: Instant::now(),
             sleep_ui: SleepUi::default(),
             sleep_tick: None,
             marquee: None,
         }
+    }
+}
+
+impl FullscreenState {
+    /// Whether this cover was missing for the backdrop, which may be made now.
+    pub fn backdrop_missed(&mut self, cover: &str) -> bool {
+        self.backdrop_failed.take_if(|b| b.rsplit_once('|').is_some_and(|(key, _)| key == cover)).is_some()
     }
 }
 
@@ -200,8 +210,9 @@ impl Listen {
                 if self.fs.backdrop_pending.as_deref() == Some(key.as_str()) {
                     self.fs.backdrop_pending = None;
                 }
-                if let Some((color, image)) = result {
-                    self.fs.backdrop = Some(Backdrop { key, color, image });
+                match result {
+                    Some((color, image)) => self.fs.backdrop = Some(Backdrop { key, color, image }),
+                    None => self.fs.backdrop_failed = Some(key),
                 }
             }
             FullscreenMsg::SetRelated(song, songs) => {

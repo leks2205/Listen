@@ -233,7 +233,7 @@ fn video_stack<'a>(state: &'a Listen, song: &'a Song) -> Element<'a, Message> {
         };
         let info = row![
             data_label_w(
-                super::ellipsize_px(&song.title, w * 0.6, metrics::font_xl()),
+                super::ellipsize_bold_px(&song.title, w * 0.6, metrics::font_xl()),
                 metrics::font_xl(),
                 t.foreground,
                 Weight::Bold
