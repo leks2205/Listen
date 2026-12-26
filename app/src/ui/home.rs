@@ -304,10 +304,9 @@ fn feature_single<'a>(state: &'a Listen, album: &'a Album) -> Element<'a, Messag
     .padding(Padding::from([9.0, 24.0]))
     .style(style::wide_play_button(state.tokens))
     .on_press(Message::PlayAlbumWith(Box::new(album.clone()), state.play_behavior()));
-    // The page's column minus the arrows' room, the cover, the gaps and the backdrop's padding. The text keeps
+    // Page width minus the arrows' room, the cover, the gaps and the backdrop's padding. The text keeps
     // room for the Play button (about 170 px): a narrow window gets a smaller cover instead.
-    let page = state.page_width() - 2.0 * metrics::PAGE_PADDING_X;
-    let room = page - 2.0 * ARROW_ROOM - metrics::space_md() * 2.0 - 2.0 * FEATURE_PAD;
+    let room = state.page_width() - 2.0 * ARROW_ROOM - metrics::space_md() * 2.0 - 2.0 * FEATURE_PAD;
     let cover = (room - FEATURE_TEXT_MIN).clamp(80.0, FEATURE_COVER);
     let text_w = (room - cover).max(120.0);
     let content = row![
