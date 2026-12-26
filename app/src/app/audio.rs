@@ -115,6 +115,12 @@ impl AudioState {
             comp_preset_name: String::new(),
         }
     }
+
+    /// The text fields show the settings again.
+    pub fn reset_fields(&mut self, p: &Playback) {
+        self.args = text_editor::Content::with_text(&p.mpv_extra_args.join("\n"));
+        self.sample_rate_input = None;
+    }
 }
 
 pub const SPEED_MIN: f32 = 0.5;

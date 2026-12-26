@@ -132,6 +132,14 @@ pub struct McpState {
     items: HashMap<String, Item>,
 }
 
+#[cfg(test)]
+impl McpState {
+    /// The server runs or starts.
+    pub(super) fn on(&self) -> bool {
+        self.runtime.running.is_some() || self.runtime.starting.is_some()
+    }
+}
+
 impl std::fmt::Debug for McpState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("mcp::State")
@@ -1243,11 +1251,11 @@ impl Listen {
                 let partial =
                     args.get("settings").filter(|v| v.is_object()).ok_or("settings must be an object")?;
                 let report = listen_core::settings::import_json(&self.config.settings, &partial.to_string())?;
-                let tab = self.config.settings.settings_tab;
-                self.config.settings =
-                    listen_core::settings::Settings { settings_tab: tab, ..report.settings };
-                self.after_settings_replaced();
-                let tasks = Task::batch([self.apply_audio(), self.remote_apply(), self.mcp_apply()]);
+                let volume = report.settings.playback.volume;
+                let mut tasks = self.replace_settings(report.settings);
+                if partial.pointer("/playback/volume").is_some() {
+                    tasks = Task::batch([tasks, msg(self, Message::Volume(f32::from(volume)))]);
+                }
                 done(&reply, tasks, json!({ "applied": report.applied, "refused": report.issues }))
             }
             "get_analysis_status" => {

@@ -780,6 +780,30 @@ impl Listen {
         self.list_queries.genre_gen += 1;
     }
 
+    /// The saved sort, order and filters were replaced with all settings: the lists take them over. The
+    /// other servers' libraries were loaded in the old order, so they are loaded anew when shown again.
+    pub(super) fn queries_replaced(&mut self) -> Task<Message> {
+        let new = ListQueries::from_settings(&self.config.settings.lists);
+        let q = &mut self.list_queries;
+        (q.albums, q.songs) = (new.albums, new.songs);
+        (q.genre_albums, q.genre_songs) = (new.genre_albums, new.genre_songs);
+        q.popup = None;
+        q.parked.clear();
+        self.library_cache.clear();
+        let mut tasks = Vec::new();
+        if !self.library.albums.is_empty() || self.library.albums_loading {
+            tasks.push(self.reload_list(&ListId::Albums));
+        }
+        if !self.library.songs.is_empty() || self.library.songs_loading {
+            tasks.push(self.reload_list(&ListId::Songs));
+        }
+        if let Some(name) = self.extra.genre.as_ref().map(|g| g.name.clone()) {
+            tasks.push(self.reload_list(&ListId::Genre(name.clone())));
+            tasks.push(self.reload_list(&ListId::GenreSongs(name)));
+        }
+        Task::batch(tasks)
+    }
+
     /// Remembers the sort, order and filters of the lists across restarts.
     pub(super) fn save_queries(&mut self) {
         if self.list_queries.store(&mut self.config.settings.lists) {
