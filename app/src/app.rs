@@ -3425,6 +3425,12 @@ impl Listen {
                 let cancel = self.mix_cancel("the song ended before the transition");
                 return Task::batch([cancel, self.start_following()]);
             }
+            // mpv had no next song (its server is not connected, its address came too late): it waits, paused.
+            PlayerEvent::Ended
+                if self.queue.peek_next().is_some_and(|next| self.sleep_stops_before(Some(&next.song))) =>
+            {
+                return self.start_following();
+            }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
                 // Nothing plays any more; queued songs are started by `keep_going`.
