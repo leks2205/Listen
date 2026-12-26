@@ -92,8 +92,11 @@ impl Listen {
         self.set_mark(item, Mark::Heart(favorite))
     }
 
-    /// Rates a song (0 clears); sources without ratings ignore it.
+    /// Rates a song (0 clears); sources without ratings (YouTube Music) ignore it.
     pub(super) fn rate_song(&mut self, song: &Song, stars: u8) -> Task<Message> {
+        if song.source == SourceKind::YouTubeMusic {
+            return Task::none();
+        }
         self.set_item_rating(ItemKind::Song, &song.server_id, &song.id, stars)
     }
 
@@ -111,7 +114,7 @@ impl Listen {
         self.set_mark(Item { kind, server: server.clone(), id: id.into() }, Mark::Heart(favorite))
     }
 
-    /// Rates an item (0 clears); sources without ratings (YouTube Music) ignore it.
+    /// Rates an item (0 clears); sources without ratings ignore it.
     pub fn set_item_rating(
         &mut self,
         kind: ItemKind,
