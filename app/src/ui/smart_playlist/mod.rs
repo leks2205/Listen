@@ -7,7 +7,7 @@ mod builder;
 use crate::app::smart_playlist::{Editor, SmartMsg};
 use crate::app::{Listen, Message, overlay::OverlayMsg};
 use crate::style::{self, Tokens, metrics};
-use crate::ui::{label, label_w};
+use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, button, checkbox, column, container, row, scrollable, space, text_input};
 use iced::{Alignment, Color, Element, Length, Padding};
@@ -104,7 +104,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
     } else {
         "Create"
     };
-    let save = button(label(save_label, metrics::font_md(), Color::WHITE))
+    let save = button(button_label(save_label, metrics::font_md(), Weight::Normal))
         .padding(Padding::from([6.0, 16.0]))
         .style(style::primary_button(t))
         .on_press_maybe((!e.saving && !e.loading).then_some(Message::Smart(SmartMsg::Save)));

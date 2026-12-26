@@ -4,7 +4,7 @@
 //! station plays.
 
 use super::overlay::ModalParts;
-use super::{icon, label, label_w, plural};
+use super::{button_label, icon, label, label_w, plural};
 use crate::app::overlay::OverlayMsg;
 use crate::app::radio::{RadioMsg as R, RadioSort};
 use crate::app::{Listen, Message};
@@ -203,7 +203,7 @@ pub fn form_modal(state: &Listen) -> Option<ModalParts<'_>> {
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press(Message::Overlay(OverlayMsg::CloseModal));
-    let submit = button(label(
+    let submit = button(button_label(
         if form.busy {
             "Saving…"
         } else if form.is_create() {
@@ -212,7 +212,7 @@ pub fn form_modal(state: &Listen) -> Option<ModalParts<'_>> {
             "Save"
         },
         metrics::font_md(),
-        Color::WHITE,
+        Weight::Normal,
     ))
     .padding(Padding::from([6.0, 16.0]))
     .style(style::primary_button(t))

@@ -82,7 +82,7 @@ fn plain<'a>(t: Tokens, text: &'a str, msg: Option<Message>) -> Element<'a, Mess
 }
 
 fn primary<'a>(t: Tokens, text: &'a str, msg: Option<Message>) -> Element<'a, Message> {
-    button(label(text, metrics::font_md(), iced::Color::WHITE))
+    button(button_label(text, metrics::font_md(), Weight::Normal))
         .padding(Padding::from([6.0, 16.0]))
         .style(style::primary_button(t))
         .on_press_maybe(msg)

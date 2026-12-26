@@ -155,9 +155,8 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
 pub fn quick_connect<'a>(state: &'a Listen) -> Element<'a, Message> {
     let t = state.tokens;
     let wide = |title: &'static str, primary: bool, msg: Option<Message>| {
-        let color = if primary { iced::Color::WHITE } else { t.foreground };
         let b = button(
-            container(label_w(title, metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill),
+            container(button_label(title, metrics::font_md(), Weight::Semibold)).center_x(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::CONTROL)
@@ -345,11 +344,14 @@ pub fn edit_modal(state: &Listen) -> Option<ModalParts<'_>> {
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press(Message::Overlay(crate::app::overlay::OverlayMsg::CloseModal));
-    let save =
-        button(label(if form.busy { "Checking…" } else { "Save" }, metrics::font_md(), iced::Color::WHITE))
-            .padding(Padding::from([6.0, 16.0]))
-            .style(style::primary_button(t))
-            .on_press_maybe((!form.busy).then_some(Message::Servers(S::EditSave)));
+    let save = button(button_label(
+        if form.busy { "Checking…" } else { "Save" },
+        metrics::font_md(),
+        Weight::Normal,
+    ))
+    .padding(Padding::from([6.0, 16.0]))
+    .style(style::primary_button(t))
+    .on_press_maybe((!form.busy).then_some(Message::Servers(S::EditSave)));
     // Room for the scrollbar beside the switches.
     let body = scrollable(body.padding(Padding { right: 12.0, ..Padding::ZERO })).style(style::scrollbar(t));
     Some(("Edit server", body.into(), vec![cancel.into(), save.into()]))
@@ -366,9 +368,8 @@ pub fn action_required<'a>(state: &'a Listen, failure: &'a Failure) -> Element<'
         .map_or_else(|| crate::i18n::tr("this server").to_string(), |s| s.name.clone());
     let (title, message) = failure_text(failure, &name);
     let wide = |title: &'static str, primary: bool, msg: Message| {
-        let color = if primary { iced::Color::WHITE } else { t.foreground };
         let b = button(
-            container(label_w(title, metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill),
+            container(button_label(title, metrics::font_md(), Weight::Semibold)).center_x(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::CONTROL)

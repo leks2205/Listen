@@ -64,7 +64,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `rank::synced_first` | `crates/listen-lyrics/src/rank.rs` | ordering lyric search results (synced lyrics first) |
 | `providers::lrclib` | `crates/listen-lyrics/src/providers.rs` | parsing lrclib answers (`listen_lyrics::lrclib` uses it) |
 | `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
-| `ui::button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
+| `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
 | `overlay::fit_body` | `app/src/ui/overlay.rs` | the body of a dialog that is not built through `Modal`: keeps the buttons inside a low window |
 | `field_width` | `app/src/ui/settings/mod.rs` | a settings text field with buttons beside it |
 | `gpu()`, `iced_settings()`, `save_png()`, `layout` | `app/tests/common/` | app tests: hold `gpu()` while a `Simulator` lives, the app's iced settings, render-check PNGs (they compare nothing), `settle()` to feed produced messages back, click points from the app's layout constants (`shared_test_helpers.rs` checks) |

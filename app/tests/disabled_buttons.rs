@@ -69,4 +69,30 @@ fn a_button_without_effect_is_dimmed() {
     let _ = s.update(Message::Shell(listen::app::settings_shell::ShellMsg::Search("Import settings".into())));
     let row = brightness(&s, "disabled-settings", ["Reset to default", "Import"]);
     assert!(row[1] + 40 < row[0], "Import has no file yet: {row:?}");
+
+    // While YouTube Music connects, neither the browser found first nor another one can be pressed.
+    use listen_ytmusic::browser::{Engine, Profile};
+    let profile = |browser: &str| Profile {
+        browser: browser.into(),
+        profile: "Default".into(),
+        engine: Engine::Chromium,
+        cookies: Default::default(),
+        keyring_apps: Vec::new(),
+        page_id: None,
+        channel: None,
+    };
+    let (mut s, _) =
+        Listen::boot(&Args { ephemeral: true, theme: Some("tokyoNight".into()), ..Args::default() });
+    let _ = s.update(Message::WindowResized(SIZE));
+    let _ = s.update(Message::AddServer);
+    s.login.kind = listen_core::model::SourceKind::YouTubeMusic;
+    s.login.browser = Some(Ok(profile("Brave")));
+    s.login.browsers = vec![(profile("Brave"), Ok(())), (profile("Vivaldi"), Ok(()))];
+    s.login.show_browsers = true;
+    let ready = brightness(&s, "disabled-login-ready", ["Sign in with Brave", "Vivaldi"]);
+    s.login.busy = true;
+    let busy = brightness(&s, "disabled-login-busy", ["Connecting…", "Vivaldi"]);
+    for (ready, busy) in ready.into_iter().zip(busy) {
+        assert!(busy < ready - 40, "the sign-in while it connects: {busy} against {ready}");
+    }
 }

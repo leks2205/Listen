@@ -133,7 +133,7 @@ pub fn panel(state: &Listen) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
                 row![
                     button(
-                        container(label_w("Set", metrics::font_md(), iced::Color::WHITE, Weight::Medium))
+                        container(super::button_label("Set", metrics::font_md(), Weight::Medium))
                             .center_x(Length::Fill)
                     )
                     .width(Length::Fill)

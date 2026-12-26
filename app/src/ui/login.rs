@@ -1,6 +1,6 @@
 //! Sign-in page: Navidrome (OpenSubsonic), Jellyfin, YouTube Music or a local folder.
 
-use super::{data_label_w, icon, label, label_w};
+use super::{button_label, data_button_label, data_label_w, icon, label, label_w};
 use crate::app::{Listen, LoginMsg, Message};
 use crate::icons::Icon;
 use crate::style::{self, metrics};
@@ -40,9 +40,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let caption = |s: &'static str| label_w(s, metrics::font_sm(), t.muted, Weight::Medium);
     // Full-width button (primary or default style).
     let wide = |title: &'static str, primary: bool, msg: Option<Message>| {
-        let color = if primary { iced::Color::WHITE } else { t.foreground };
         let b = button(
-            container(label_w(title, metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill),
+            container(button_label(title, metrics::font_md(), Weight::Semibold)).center_x(Length::Fill),
         )
         .width(Length::Fill)
         .height(metrics::CONTROL)
@@ -104,8 +103,8 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
                         Weight::Semibold,
                     ));
                     for (i, channel) in f.channels.iter().enumerate() {
-                        let (color, style_primary) = if i == 0 { (iced::Color::WHITE, true) } else { (t.foreground, false) };
-                        let b = button(container(data_label_w(channel.label(), metrics::font_md(), color, Weight::Semibold)).center_x(Length::Fill))
+                        let style_primary = i == 0;
+                        let b = button(container(data_button_label(channel.label(), metrics::font_md(), Weight::Semibold)).center_x(Length::Fill))
                             .width(Length::Fill)
                             .height(metrics::CONTROL)
                             .padding(Padding::from([9.0, 18.0]))
@@ -121,7 +120,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
                     };
                     c = c.push(
                         button(
-                            container(label_w(title, metrics::font_md(), iced::Color::WHITE, Weight::Semibold))
+                            container(button_label(title, metrics::font_md(), Weight::Semibold))
                                 .center_x(Length::Fill),
                         )
                         .width(Length::Fill)
@@ -176,7 +175,7 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
                     c = c.push(
                         button(
                             column![
-                                data_label_w(name, metrics::font_md(), t.foreground, Weight::Semibold),
+                                data_button_label(name, metrics::font_md(), Weight::Semibold),
                                 label(status, metrics::font_sm(), status_color)
                                     .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
                                     .width(Length::Fill),

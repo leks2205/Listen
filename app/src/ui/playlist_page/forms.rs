@@ -10,7 +10,7 @@ use crate::ui::overlay::ModalParts;
 use crate::ui::{button_label, label, label_w};
 use iced::font::Weight;
 use iced::widget::{Column, button, checkbox, column, row, text_input};
-use iced::{Alignment, Color, Padding};
+use iced::{Alignment, Padding};
 
 fn msg(m: P) -> Message {
     Message::PlaylistPage(m)
@@ -82,7 +82,7 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
         .padding(Padding::from([6.0, 16.0]))
         .style(style::default_button(t))
         .on_press(Message::Overlay(OverlayMsg::CloseModal));
-    let submit = button(label(
+    let submit = button(button_label(
         if form.busy {
             "Saving…"
         } else if form.is_create() {
@@ -91,7 +91,7 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
             "Save"
         },
         metrics::font_md(),
-        Color::WHITE,
+        Weight::Normal,
     ))
     .padding(Padding::from([6.0, 16.0]))
     .style(style::primary_button(t))

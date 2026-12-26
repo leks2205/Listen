@@ -403,15 +403,10 @@ fn toolbar<'a>(state: &'a Listen, detail: &'a PlaylistDetail) -> Element<'a, Mes
             Some(edit) => {
                 r = r
                     .push(
-                        button(label_w(
-                            "Save and replace",
-                            metrics::font_md(),
-                            Color::WHITE,
-                            Weight::Semibold,
-                        ))
-                        .padding(Padding::from([8.0, 12.0]))
-                        .style(style::primary_button(t))
-                        .on_press_maybe((!edit.saving).then(|| msg(P::EditSave))),
+                        button(button_label("Save and replace", metrics::font_md(), Weight::Semibold))
+                            .padding(Padding::from([8.0, 12.0]))
+                            .style(style::primary_button(t))
+                            .on_press_maybe((!edit.saving).then(|| msg(P::EditSave))),
                     )
                     .push(
                         button(button_label("Order for smooth mixing", metrics::font_md(), Weight::Medium))
