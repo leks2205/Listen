@@ -97,11 +97,13 @@ fn rail_item<'a>(
     button(
         column![
             icon(glyph, metrics::font_lg() + 4.0, color),
-            super::verbatim(label, super::font(Weight::Medium))
-                .size(metrics::font_xs())
-                .color(color)
-                .align_x(iced::alignment::Horizontal::Center)
-                .width(Length::Fill),
+            super::aligned::aligned(
+                &label,
+                super::verbatim(label.clone(), super::font(Weight::Medium))
+                    .size(metrics::font_xs())
+                    .color(color),
+                iced::alignment::Horizontal::Center,
+            ),
         ]
         .spacing(4)
         .align_x(Alignment::Center),
@@ -245,14 +247,14 @@ fn rail_playlists(state: &Listen) -> Element<'_, Message> {
         container(super::divider_h(t)).padding(Padding::from([metrics::space_xs(), metrics::space_md()])),
     );
     col = col.push(
-        button(
+        button(super::aligned::aligned(
+            crate::i18n::tr("Playlists"),
             crate::ui::t_text("Playlists")
                 .font(super::font(Weight::Semibold))
                 .size(metrics::font_xs())
-                .color(t.muted)
-                .width(Length::Fill)
-                .align_x(iced::alignment::Horizontal::Center),
-        )
+                .color(t.muted),
+            iced::alignment::Horizontal::Center,
+        ))
         .width(Length::Fill)
         .padding(2)
         .style(style::nav_item(t, false))

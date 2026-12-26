@@ -128,14 +128,14 @@ pub fn view<'a>(state: &'a Listen, song: &'a Song, width: f32, align: Horizontal
                 line.into()
             }
         }
-        TitleDisplay::MultiLine => container(
+        TitleDisplay::MultiLine => container(crate::ui::aligned::aligned(
+            &song.title,
             crate::ui::verbatim(song.title.clone(), crate::ui::font(Weight::Black))
                 .size(TITLE)
                 .line_height(1.2)
-                .color(t.foreground)
-                .width(Length::Fill)
-                .align_x(align),
-        )
+                .color(t.foreground),
+            align,
+        ))
         .max_height(TITLE * 1.2 * f32::from(s.title_lines_clamped()))
         .clip(true)
         .into(),

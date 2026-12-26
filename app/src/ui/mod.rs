@@ -2,6 +2,7 @@
 
 pub mod album_detail;
 pub mod albums;
+pub mod aligned;
 pub mod app_menu;
 pub mod artist_detail;
 pub mod artists;

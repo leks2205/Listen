@@ -63,6 +63,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |
 | `rank::synced_first` | `crates/listen-lyrics/src/rank.rs` | ordering lyric search results (synced lyrics first) |
 | `providers::lrclib` | `crates/listen-lyrics/src/providers.rs` | parsing lrclib answers (`listen_lyrics::lrclib` uses it) |
+| `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
 | `gpu()`, `iced_settings()`, `save_png()`, `layout` | `app/tests/common/` | app tests: hold `gpu()` while a `Simulator` lives, the app's iced settings, render-check PNGs (they compare nothing), `settle()` to feed produced messages back, click points from the app's layout constants (`shared_test_helpers.rs` checks) |
 
 ## Traps that already cost a bug

@@ -4,6 +4,7 @@
 use crate::app::lyrics_state::{EXPORT_MODAL, GLOSS_MODAL, LyricsMsg, SEARCH_MODAL, SETTINGS_MODAL};
 use crate::app::{Listen, Message};
 use crate::style::{self, Tokens, metrics};
+use crate::ui::aligned::{aligned, aligned_rich};
 use crate::ui::{self, label, label_w};
 use iced::alignment::Horizontal;
 use iced::font::Weight;
@@ -270,32 +271,21 @@ fn line_text<'a>(
                 })
             })
             .collect();
-        return rich_text::<(), Message, _, _>(spans)
-            .size(size)
-            .line_height(LINE_HEIGHT)
-            .width(Length::Fill)
-            .align_x(align)
-            .into();
+        let text = rich_text::<(), Message, _, _>(spans).size(size).line_height(LINE_HEIGHT);
+        return aligned_rich(listen_lyrics::rtl::is_rtl(&line.text), text, align);
     }
     let shown = if line.text.is_empty() { "♪" } else { line.text.as_str() };
-    ui::verbatim(shown, font)
-        .size(size)
-        .line_height(LINE_HEIGHT)
-        .color(color)
-        .width(Length::Fill)
-        .align_x(align)
-        .into()
+    let text = ui::verbatim(shown, font).size(size).line_height(LINE_HEIGHT).color(color);
+    aligned(shown, text, align)
 }
 
 /// A romaji, translation, provider or match line (lyrics data: shown untranslated).
 fn sub_text<'a>(text: String, size: f32, color: Color, align: Horizontal) -> Element<'a, Message> {
-    ui::verbatim(text, ui::font(Weight::Normal))
+    let line = ui::verbatim(text.clone(), ui::font(Weight::Normal))
         .size(sub_size(size))
         .line_height(LINE_HEIGHT)
-        .color(color)
-        .width(Length::Fill)
-        .align_x(align)
-        .into()
+        .color(color);
+    aligned(&text, line, align)
 }
 
 // ---- the view -------------------------------------------------------------------
@@ -324,10 +314,8 @@ fn body<'a>(
     let Some(lyrics) = &state.lyrics else {
         let text =
             if state.lyrics_loading { "Looking for lyrics…" } else { "No lyrics found for this song." };
-        let message =
-            container(super::wrapped(text, metrics::font_lg(), t.muted).align_x(Horizontal::Center))
-                .center_x(Length::Fill)
-                .padding(24);
+        let message = super::wrapped(text, metrics::font_lg(), t.muted);
+        let message = container(aligned(crate::i18n::tr(text), message, Horizontal::Center)).padding(24);
         return match below {
             Some(below) => {
                 scrollable(column![message, below]).style(style::scrollbar(t)).height(Length::Fill).into()

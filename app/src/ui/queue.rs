@@ -283,18 +283,16 @@ fn tail<'a>(state: &'a Listen, id: ListId, count: usize) -> Element<'a, Message>
 fn table_of<'a>(state: &'a Listen, id: ListId) -> Element<'a, Message> {
     let t = state.tokens;
     if state.queue.is_empty() {
+        let line = |text: &'static str, size: f32| {
+            let centre = iced::alignment::Horizontal::Center;
+            super::aligned::aligned(crate::i18n::tr(text), super::wrapped(text, size, t.muted), centre)
+        };
         return super::list::drop_target(
             container(
                 column![
                     icon(Icon::LuListMusic, 36.0, t.muted),
-                    label("The queue is empty", metrics::font_lg(), t.muted)
-                        .wrapping(iced::widget::text::Wrapping::Word)
-                        .align_x(iced::alignment::Horizontal::Center)
-                        .width(Length::Fill),
-                    label("Drop songs, albums or playlists here to play them.", metrics::font_sm(), t.muted)
-                        .wrapping(iced::widget::text::Wrapping::Word)
-                        .align_x(iced::alignment::Horizontal::Center)
-                        .width(Length::Fill),
+                    line("The queue is empty", metrics::font_lg()),
+                    line("Drop songs, albums or playlists here to play them.", metrics::font_sm()),
                 ]
                 .spacing(metrics::space_sm())
                 .align_x(Alignment::Center),
