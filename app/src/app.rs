@@ -5997,6 +5997,29 @@ mod autodj_generation_tests {
     }
 
     #[test]
+    fn songs_that_come_after_a_pause_at_the_end_of_the_queue_start_nothing() {
+        for ai_dj in [false, true] {
+            let mut s = without_a_fill(true);
+            s.config.settings.ai_dj.enabled = ai_dj;
+            let _ = s.update(Message::Deck(0, crate::playback::PlayerMsg::Event(PlayerEvent::Ended)));
+            // Asked for before the pause, there after it. A media key, the hotkey, MCP and a phone pause alike.
+            s.autodj_gen += 1;
+            (s.autodj_busy, s.autodj_for_ai) = (true, ai_dj);
+            let _ = s.update(Message::Hotkeys(hotkeys::HotkeysMsg::Pause));
+            let songs = vec![test_server::song("more")];
+            let fill = AutoDjFill { songs, similar: Default::default(), seed: "last".into() };
+            let _ = s.update(Message::AutoDjFilled(s.autodj_generation(), Ok(fill)));
+            let _ = s.update(Message::DjCheck);
+            assert_eq!(s.queue.upcoming(), 1, "AI DJ {ai_dj}: it is there for later");
+            assert_eq!(s.queue.current().map(|i| i.song.id.as_str()), Some("last"));
+            assert!(!s.playback.playing && !s.is_loading(), "AI DJ {ai_dj}");
+            // Play still starts the music.
+            let _ = s.update(Message::Hotkeys(hotkeys::HotkeysMsg::Play));
+            assert!(s.playback.playing || s.is_loading());
+        }
+    }
+
+    #[test]
     fn a_fill_that_never_came_back_is_asked_for_again() {
         let mut s = without_a_fill(true);
         let _ = s.on_track_changed();

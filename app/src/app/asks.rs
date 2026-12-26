@@ -98,9 +98,12 @@ impl Asks {
 }
 
 impl Listen {
-    /// Nothing plays and nothing on its way may start: neither a song that waits for its server nor a Play.
+    /// Nothing plays and nothing on its way may start: neither a song that waits for its server nor a Play,
+    /// nor what a DJ adds to a queue that ended.
     pub(super) fn stay_quiet(&mut self) {
         self.waiting = None;
+        self.playback.idle = false;
+        self.dj_not_stalled();
         self.asks.player();
     }
 
