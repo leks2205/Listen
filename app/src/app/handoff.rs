@@ -191,15 +191,26 @@ pub enum HandoffMsg {
 /// What was last sent: playing, the song (uid), the queue fingerprint, the modes.
 type Sig = (bool, Option<u64>, u64, Modes);
 
+/// A queue's fingerprint and how many of its songs went out.
+type SentQueue = (u64, usize);
+
+/// A state on its way; what it carries counts as sent once it has arrived.
+#[derive(Debug)]
+struct Publishing {
+    queue: Option<SentQueue>,
+    took_from: Option<String>,
+}
+
 #[derive(Debug, Default)]
 pub struct Handoff {
     /// The last answer and when it came (to place the server clock).
     pub listing: Option<(Listing, Instant)>,
     polling: bool,
     retry_at: Option<Instant>,
-    publishing: bool,
+    publishing: Option<Publishing>,
     sent: Option<(Sig, Instant, f64)>,
-    queue_sent: Option<u64>,
+    /// The queue listen-server has from this device.
+    queue_sent: Option<SentQueue>,
     /// Set by a takeover; goes out with the next state.
     took_from: Option<String>,
     /// The newest takeover from this device already acted on.
@@ -400,10 +411,20 @@ impl Listen {
             HandoffMsg::Tick => self.handoff_tick(),
             HandoffMsg::Polled(result) => self.handoff_polled(result),
             HandoffMsg::Published(result) => {
-                self.handoff.publishing = false;
-                if let Err(e) = result {
-                    tracing::debug!("handoff: sending the state failed: {e}");
-                    self.handoff.sent = None;
+                let sent = self.handoff.publishing.take();
+                match result {
+                    Ok(()) => {
+                        if let Some(sent) = sent {
+                            self.handoff.queue_sent = sent.queue.or(self.handoff.queue_sent);
+                            if sent.took_from == self.handoff.took_from {
+                                self.handoff.took_from = None;
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        tracing::debug!("handoff: sending the state failed: {e}");
+                        self.handoff.sent = None;
+                    }
                 }
                 Task::none()
             }
@@ -456,7 +477,13 @@ impl Listen {
         };
         self.handoff.retry_at = None;
         let me = listen_analysis::store::machine_id();
-        let started = listing.devices.iter().find(|d| d.device == me).map_or(0, |d| d.started_seq);
+        let own = listing.devices.iter().find(|d| d.device == me);
+        let started = own.map_or(0, |d| d.started_seq);
+        // A listen-server that was started again no longer knows this device's queue.
+        if self.handoff.queue_sent.is_some_and(|(_, len)| own.map_or(0, |d| d.queue_len) < len) {
+            self.handoff.queue_sent = None;
+            self.handoff.sent = None;
+        }
         // Another device took the music from this one: stop here.
         let taken = listing
             .devices
@@ -482,10 +509,31 @@ impl Listen {
 
     /// Sends this device's state when it changed (or as a heartbeat while playing).
     fn handoff_publish(&mut self, force: bool) -> Task<Message> {
-        if self.handoff.publishing {
+        if self.handoff.publishing.is_some() {
             return Task::none();
         }
         let Some((base, token)) = self.handoff_base() else { return Task::none() };
+        let Some(body) = self.handoff_state(force) else { return Task::none() };
+        let url = format!("{base}v1/now/{}", listen_analysis::store::machine_id());
+        let http = self.http.clone();
+        Task::perform(
+            async move {
+                let r = http
+                    .put(url)
+                    .timeout(REQUEST_TIMEOUT)
+                    .bearer_auth(token)
+                    .json(&body)
+                    .send()
+                    .await
+                    .map_err(failed)?;
+                r.error_for_status().map(|_| ()).map_err(failed)
+            },
+            |r| Message::Handoff(HandoffMsg::Published(r)),
+        )
+    }
+
+    /// The state to send now, if one is due; it is on its way from here on.
+    fn handoff_state(&mut self, force: bool) -> Option<Value> {
         let current = if self.radio.active.is_some() { None } else { self.queue.current() };
         let playing = self.playing_here();
         let pos = self.song_position().as_secs_f64();
@@ -503,7 +551,7 @@ impl Listen {
             }
         };
         if !due && !force {
-            return Task::none();
+            return None;
         }
         let servers = &self.config.servers;
         let mut body = json!({
@@ -514,7 +562,8 @@ impl Listen {
             "song": current.filter(|i| i.bridge.is_none()).map(|i| wire_song(&i.song, servers)),
             "modes": modes.to_json(),
         });
-        if self.handoff.queue_sent != Some(queue_sig) && self.radio.active.is_none() {
+        let mut queue = None;
+        if self.handoff.queue_sent.is_none_or(|(sig, _)| sig != queue_sig) && self.radio.active.is_none() {
             let at = self.queue.current_position().unwrap_or(0);
             let from = at.saturating_sub(QUEUE_BEFORE);
             let items: Vec<(usize, Value)> = (from..(at + QUEUE_AFTER + 1).min(self.queue.len()))
@@ -523,31 +572,17 @@ impl Listen {
                 .map(|(p, i)| (p, wire_song(&i.song, servers)))
                 .collect();
             let index = sent_index(&items.iter().map(|(p, _)| *p).collect::<Vec<_>>(), at);
+            queue = Some((queue_sig, items.len()));
             body["queue"] =
                 json!({ "index": index, "items": items.into_iter().map(|(_, v)| v).collect::<Vec<_>>() });
         }
-        if let Some(from) = self.handoff.took_from.take() {
+        let took_from = self.handoff.took_from.clone();
+        if let Some(from) = &took_from {
             body["took_from"] = json!(from);
         }
         self.handoff.sent = Some((sig, Instant::now(), pos));
-        self.handoff.queue_sent = Some(queue_sig);
-        self.handoff.publishing = true;
-        let url = format!("{base}v1/now/{}", listen_analysis::store::machine_id());
-        let http = self.http.clone();
-        Task::perform(
-            async move {
-                let r = http
-                    .put(url)
-                    .timeout(REQUEST_TIMEOUT)
-                    .bearer_auth(token)
-                    .json(&body)
-                    .send()
-                    .await
-                    .map_err(failed)?;
-                r.error_for_status().map(|_| ()).map_err(failed)
-            },
-            |r| Message::Handoff(HandoffMsg::Published(r)),
-        )
+        self.handoff.publishing = Some(Publishing { queue, took_from });
+        Some(body)
     }
 
     /// Play pressed while nothing plays here: take over another device when one qualifies.
@@ -890,6 +925,57 @@ mod tests {
         assert_eq!(after.album_play, Some(true));
         assert_eq!(after.repeat, Some(Repeat::One));
         assert_eq!(after.play_mode, Some(PlayMode::Shuffle));
+    }
+
+    #[test]
+    fn the_queue_and_the_takeover_count_as_sent_once_they_arrived() {
+        let mut s = app();
+        s.queue.set(mixed(), 0);
+        s.handoff.took_from = Some("phone".into());
+        let answer = |s: &mut Listen, r: Result<(), String>| {
+            let _ = s.update(Message::Handoff(HandoffMsg::Published(r)));
+        };
+        let has = |b: &Value| (b.get("queue").is_some(), b.get("took_from").is_some());
+        let first = s.handoff_state(false).expect("the first state");
+        assert_eq!(has(&first), (true, true));
+        answer(&mut s, Err("no connection".into()));
+        let again = s.handoff_state(false).expect("sent again");
+        assert_eq!(has(&again), (true, true), "nothing of it arrived");
+        answer(&mut s, Ok(()));
+        assert_eq!(s.handoff_state(false), None);
+        let beat = s.handoff_state(true).expect("forced");
+        assert_eq!(has(&beat), (false, false), "listen-server has both");
+        answer(&mut s, Ok(()));
+
+        // A queue changed while a station plays goes out after the station.
+        s.radio.active = Some(crate::app::radio::ActiveStation {
+            station: listen_source::InternetRadio {
+                id: "r".into(),
+                name: "Radio".into(),
+                stream_url: "http://radio.example/live".into(),
+                home_page_url: None,
+                image_id: None,
+            },
+            title: None,
+        });
+        s.queue.set(mixed(), 3);
+        assert_eq!(has(&s.handoff_state(false).unwrap()), (false, false));
+        answer(&mut s, Ok(()));
+        s.radio.active = None;
+        assert_eq!(has(&s.handoff_state(false).unwrap()), (true, false));
+        answer(&mut s, Ok(()));
+
+        // listen-server knows the queue; then it was started again and does not.
+        let mut own = remote(&listen_analysis::store::machine_id(), false, 0, 0);
+        own.queue_len = 6;
+        let _ = s.handoff_polled(Ok(listing(vec![own.clone()])));
+        assert_eq!(s.handoff_state(false), None);
+        own.queue_len = 0;
+        for devices in [vec![own], vec![]] {
+            let _ = s.handoff_polled(Ok(listing(devices)));
+            assert_eq!(has(&s.handoff_state(false).expect("sent again")), (true, false));
+            answer(&mut s, Ok(()));
+        }
     }
 
     #[test]
