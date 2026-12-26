@@ -80,7 +80,7 @@ pub(super) fn milkdrop(state: &Listen) -> Element<'_, Message> {
                     .size(metrics::font_md())
                     .padding(Padding::from([6.0, 8.0]))
                     .style(style::input(t))
-                    .width(260)
+                    .width(super::field_width(state, 260.0))
                     .on_input(|v| Message::Milkdrop(MilkdropMsg::FolderInput(v)))
                     .on_submit(Message::Milkdrop(MilkdropMsg::FolderSave)),
                 small(state, "Browse…", Some(Message::Milkdrop(MilkdropMsg::PickFolder))),

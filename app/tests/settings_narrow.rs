@@ -43,7 +43,7 @@ fn texts(s: &Listen) -> Vec<(String, iced::Rectangle)> {
 fn no_text_of_the_settings_is_cut_in_a_narrow_window() {
     let mut cut = Vec::new();
     for code in ["en", "de"] {
-        for tab in [SettingsTab::Hotkeys] {
+        for tab in SettingsTab::ALL {
             let show = |size| {
                 let s = page(size, tab);
                 set_language(code); // the demo starts in English

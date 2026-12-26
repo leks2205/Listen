@@ -249,6 +249,7 @@ fn zoom_row(state: &Listen) -> Element<'_, Message> {
         ]
         .spacing(metrics::space_sm())
         .align_y(Alignment::Center)
+        .wrap()
         .into(),
     )
 }
@@ -299,7 +300,7 @@ fn font_rows(state: &Listen) -> Vec<Element<'_, Message>> {
                         .on_input(|v| Message::Appearance(A::FontPathInput(v)))
                         .on_submit(Message::Appearance(A::FontPathApply))
                         .style(style::input(t))
-                        .width(280),
+                        .width(super::field_width(state, 280.0)),
                     small_button(state, "Use", Some(Message::Appearance(A::FontPathApply))),
                 ]
                 .spacing(metrics::space_sm())

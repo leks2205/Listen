@@ -71,7 +71,7 @@ pub(super) fn ripping(state: &Listen) -> Element<'_, Message> {
                     .on_input(|v| Message::Setting(Setting::RipDestination(v)))
                     .on_submit(Message::Setting(Setting::RipSaveDestination))
                     .style(style::input(t))
-                    .width(240),
+                    .width(super::field_width(state, 240.0)),
                 small("Save", Message::Setting(Setting::RipSaveDestination), false),
                 small("Choose…", Message::Rip(RipMsg::BrowseDestination), false),
             ]
@@ -511,7 +511,7 @@ pub(super) fn backup(state: &Listen) -> Element<'_, Message> {
                     .on_input(|v| Message::Advanced(AdvancedMsg::ImportPath(v)))
                     .on_submit(Message::Advanced(AdvancedMsg::ImportAsk))
                     .style(style::input(t))
-                    .width(260),
+                    .width(super::field_width(state, 260.0)),
                 small(
                     state,
                     "Import",

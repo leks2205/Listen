@@ -346,7 +346,7 @@ fn mpv(state: &Listen) -> Element<'_, Message> {
             .size(metrics::font_md())
             .padding(Padding::from([6.0, 8.0]))
             .style(style::input(t))
-            .width(260)
+            .width(super::field_width(state, 260.0))
             .on_input(|v| Message::Audio(AudioMsg::MpvPath(v))),
         small_button(
             state,
@@ -486,7 +486,8 @@ fn equalizer(state: &Listen) -> Element<'_, Message> {
             ]
             .spacing(4)
             .align_x(Alignment::Center),
-            eq,
+            // In a narrow window the bands take a second row.
+            eq.wrap().vertical_spacing(metrics::space_md()),
         ]
         .spacing(metrics::space_xl())
         .into(),
@@ -939,7 +940,7 @@ pub(super) fn ai_dj(state: &Listen) -> Element<'_, Message> {
                     .on_input(|v| Message::Setting(Setting::AiDjKeyInput(v)))
                     .on_submit(Message::Setting(Setting::AiDjSaveKey))
                     .style(style::input(t))
-                    .width(220),
+                    .width(super::field_width(state, 220.0)),
                 button(label("Save", metrics::font_md(), t.foreground))
                     .style(style::default_button(t))
                     .on_press(Message::Setting(Setting::AiDjSaveKey)),
@@ -1129,7 +1130,7 @@ pub(super) fn dj_transitions(state: &Listen) -> Element<'_, Message> {
         .size(metrics::font_md())
         .padding(Padding::from([6.0, 8.0]))
         .style(style::input(t))
-        .width(320)
+        .width(super::field_width(state, 320.0))
         .on_input(|v| Message::Setting(Setting::AnalysisDirInput(v)))
         .on_submit(Message::Setting(Setting::AnalysisDirSave)),
         button(label_w("Save", metrics::font_sm(), t.foreground, Weight::Semibold))
