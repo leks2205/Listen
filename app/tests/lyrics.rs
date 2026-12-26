@@ -205,12 +205,12 @@ fn online_translation_needs_a_provider_and_key() {
     s.config.settings.lyrics.translation_api_key = "k".into();
     assert!(has_text(&s, "TRANSLATION"));
     // The answer lays over the lines.
-    let id = s.queue.current().unwrap().song.id.clone();
+    let rev = s.lyrics_ui.rev;
     let lines = vec![Some("Eins".to_string()), None, Some("Drei".to_string()), None];
-    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(id.clone(), Some(lines))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(rev, Some(lines))));
     assert!(has_text(&s, "Eins") && has_text(&s, "Drei"));
     // A wrong-sized answer is refused.
-    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(id, Some(vec![Some("x".into())]))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(rev, Some(vec![Some("x".into())]))));
     assert!(has_text(&s, "Eins"));
 }
 
@@ -357,17 +357,13 @@ fn gemini_translation_lays_over_and_leaves_english_lines() {
     // Gemini needs no key of its own (it uses the AI DJ's); the demo has none, so no button.
     s.config.settings.lyrics.translation_api_provider = listen_lyrics::gemini::PROVIDER.into();
     assert!(!has_text(&s, "TRANSLATION"));
-    let id = s.queue.current().unwrap().song.id.clone();
+    let rev = s.lyrics_ui.rev;
     let out = vec![None, Some("Ich liebe dich".to_string()), Some("Ich vermisse dich, baby".to_string())];
-    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(id.clone(), "de".into(), Ok(out))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(rev, "de".into(), Ok(out))));
     assert!(has_text(&s, "Ich liebe dich") && has_text(&s, "I got you, baby"));
-    // Another song's answer, or a failure, changes nothing.
-    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(
-        "other".into(),
-        "de".into(),
-        Ok(vec![None; 3]),
-    )));
-    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(id, "de".into(), Err("quota".into()))));
+    // The answer for other lyrics, or a failure, changes nothing.
+    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(rev - 1, "de".into(), Ok(vec![None; 3]))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::GeminiTranslated(rev, "de".into(), Err("quota".into()))));
     assert!(has_text(&s, "Ich vermisse dich, baby"));
 }
 
@@ -375,14 +371,14 @@ fn gemini_translation_lays_over_and_leaves_english_lines() {
 fn words_mode_opens_a_gloss_with_the_lute_status() {
     use listen_lyrics::gemini::Gloss;
     let mut s = boot_with(listen_lyrics::parse_lrc("[00:01.00]내가 골랐다는 노래\n[00:05.00]Yeah yeah"));
-    let id = s.queue.current().unwrap().song.id.clone();
+    let rev = s.lyrics_ui.rev;
     let _ = s.update(Message::Lyrics(LyricsMsg::WordsMode));
     let mut g = std::collections::BTreeMap::new();
     g.insert(
         "골랐다는".to_string(),
         Gloss { lemma: "고르다".into(), pos: "Verb".into(), meaning: "to choose".into() },
     );
-    let _ = s.update(Message::Lyrics(LyricsMsg::Glossed(id, "en".into(), Ok(g))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::Glossed(rev, "en".into(), Ok(g))));
     let msgs = click(&mut s, "골랐다는");
     assert!(msgs.iter().any(|m| matches!(m, Message::Lyrics(LyricsMsg::Word(w)) if w == "골랐다는")));
     assert!(has_text(&s, "to choose") && has_text(&s, "고르다 · Verb"));
@@ -410,9 +406,9 @@ fn the_translation_button_is_off_without_a_translation_and_a_request_carries_ove
     // Asking for a translation is remembered for the following songs ...
     click(&mut s, "TRANSLATION");
     assert!(s.lyrics_ui.want_translation);
-    let id = s.queue.current().unwrap().song.id.clone();
+    let rev = s.lyrics_ui.rev;
     let lines = vec![Some("Eins".to_string()), None, Some("Drei".to_string()), None];
-    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(id, Some(lines))));
+    let _ = s.update(Message::Lyrics(LyricsMsg::Translated(rev, Some(lines))));
     assert!(s.lyrics_ui.translation_on(s.lyrics.as_ref()));
     // ... until it is hidden again.
     click(&mut s, "TRANSLATION");

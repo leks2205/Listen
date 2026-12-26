@@ -353,12 +353,14 @@ pub enum LyricsMsg {
     Version(usize),
     /// The Translation button.
     Translation,
-    Translated(String, Option<Vec<Option<String>>>),
-    /// Gemini translation for (song, language): cached on success.
-    GeminiTranslated(String, String, Result<Vec<Option<String>>, String>),
+    /// The online translation of the lyrics shown at that revision ([`LyricsUi::rev`]); like the next two, it
+    /// is dropped when others are shown by then.
+    Translated(u64, Option<Vec<Option<String>>>),
+    /// Gemini translation for (revision, language): cached on success.
+    GeminiTranslated(u64, String, Result<Vec<Option<String>>, String>),
     /// The WORDS button: Korean words become buttons with their gloss.
     WordsMode,
-    Glossed(String, String, Result<std::collections::BTreeMap<String, listen_lyrics::gemini::Gloss>, String>),
+    Glossed(u64, String, Result<std::collections::BTreeMap<String, listen_lyrics::gemini::Gloss>, String>),
     /// A word was clicked in words mode.
     Word(String),
     SearchOpen,
@@ -415,9 +417,9 @@ impl Listen {
     pub(crate) fn load_lyrics(&mut self) -> Task<Message> {
         self.lyric_active = None;
         let Some(song) = self.queue.current().map(|i| i.song.clone()) else {
-            self.lyrics = None;
             self.lyrics_song = None;
             self.lyrics_ui.candidates.clear();
+            self.drop_shown_lyrics();
             self.drop_lyrics_lookup();
             return Task::none();
         };
@@ -435,10 +437,22 @@ impl Listen {
         self.lyrics_ui.lookup
     }
 
-    fn lookup_lyrics(&mut self, song: Song) -> Task<Message> {
-        let lookup = self.drop_lyrics_lookup();
+    /// Shows no lyrics. A translation or word meanings still on their way belong to what was shown.
+    fn drop_shown_lyrics(&mut self) {
         self.lyrics = None;
         self.lyric_active = None;
+        let ui = &mut self.lyrics_ui;
+        ui.translated.clear();
+        ui.translating = false;
+        ui.glosses.clear();
+        ui.glossing = false;
+        ui.gloss_word = None;
+        ui.rev += 1;
+    }
+
+    fn lookup_lyrics(&mut self, song: Song) -> Task<Message> {
+        let lookup = self.drop_lyrics_lookup();
+        self.drop_shown_lyrics();
         let key = Self::server_song_key(&song);
         let ui = &mut self.lyrics_ui;
         if ui.key != key {
@@ -448,12 +462,6 @@ impl Listen {
         }
         ui.candidates.clear();
         ui.selected = 0;
-        ui.translated.clear();
-        ui.translating = false;
-        ui.glosses.clear();
-        ui.glossing = false;
-        ui.gloss_word = None;
-        ui.rev += 1;
         let s = &self.config.settings.lyrics;
         let ovr = ui.override_for(&key).cloned();
         if self.demo || (ovr.is_none() && (!s.fetch || ui.is_cleared(&key))) {
@@ -565,15 +573,10 @@ impl Listen {
     }
 
     fn show_candidate(&mut self, i: usize) {
-        let ui = &mut self.lyrics_ui;
-        if let Some(l) = ui.candidates.get(i) {
-            ui.selected = i;
-            self.lyrics = Some(l.clone());
-            ui.translated.clear();
-            ui.glosses.clear();
-            ui.gloss_word = None;
-            ui.rev += 1;
-            self.lyric_active = None;
+        if let Some(l) = self.lyrics_ui.candidates.get(i).cloned() {
+            self.drop_shown_lyrics();
+            self.lyrics_ui.selected = i;
+            self.lyrics = Some(l);
         }
     }
 
@@ -709,7 +712,7 @@ impl Listen {
             .to_string();
         let model = self.config.settings.ai_dj.text_model.clone();
         let http = self.http.clone();
-        let id = self.lyrics_song.clone().unwrap_or_default();
+        let rev = self.lyrics_ui.rev;
         self.lyrics_ui.translating = true;
         Task::perform(
             async move {
@@ -717,7 +720,7 @@ impl Listen {
                     .await
                     .map_err(|e| e.to_string())
             },
-            move |r| Message::Lyrics(LyricsMsg::GeminiTranslated(id.clone(), lang.clone(), r)),
+            move |r| Message::Lyrics(LyricsMsg::GeminiTranslated(rev, lang.clone(), r)),
         )
     }
 
@@ -735,7 +738,7 @@ impl Listen {
         }
         let model = self.config.settings.ai_dj.text_model.clone();
         let http = self.http.clone();
-        let id = self.lyrics_song.clone().unwrap_or_default();
+        let rev = self.lyrics_ui.rev;
         self.lyrics_ui.glossing = true;
         Task::perform(
             async move {
@@ -743,7 +746,7 @@ impl Listen {
                     .await
                     .map_err(|e| e.to_string())
             },
-            move |r| Message::Lyrics(LyricsMsg::Glossed(id.clone(), lang.to_string(), r)),
+            move |r| Message::Lyrics(LyricsMsg::Glossed(rev, lang.to_string(), r)),
         )
     }
 
@@ -769,11 +772,11 @@ impl Listen {
         );
         let lines: Vec<String> = lyrics.lines.iter().map(|l| l.text.clone()).collect();
         let http = self.http.clone();
-        let id = self.lyrics_song.clone().unwrap_or_default();
+        let rev = self.lyrics_ui.rev;
         self.lyrics_ui.translating = true;
         Task::perform(
             async move { listen_lyrics::translate::translate(&http, &provider, &key, &target, &lines).await },
-            move |r| Message::Lyrics(LyricsMsg::Translated(id.clone(), r)),
+            move |r| Message::Lyrics(LyricsMsg::Translated(rev, r)),
         )
     }
 
@@ -787,7 +790,6 @@ impl Listen {
                 self.lyrics_ui.candidates = found;
                 self.lyrics = None;
                 self.show_candidate(0);
-                self.lyrics_ui.rev += 1;
                 let auto = self.config.settings.lyrics.enable_auto_translation;
                 let inline = self.lyrics.as_ref().is_some_and(listen_lyrics::has_translation);
                 let mut tasks = vec![self.scroll_lyrics()];
@@ -854,11 +856,11 @@ impl Listen {
                     );
                 }
             }
-            LyricsMsg::Translated(id, result) => {
-                self.lyrics_ui.translating = false;
-                if self.lyrics_song.as_deref() != Some(id.as_str()) {
+            LyricsMsg::Translated(rev, result) => {
+                if self.lyrics_ui.rev != rev {
                     return Task::none();
                 }
+                self.lyrics_ui.translating = false;
                 match result {
                     Some(lines) if lines.len() == self.lyrics.as_ref().map_or(0, |l| l.lines.len()) => {
                         self.lyrics_ui.translated = lines;
@@ -869,11 +871,11 @@ impl Listen {
                     ),
                 }
             }
-            LyricsMsg::GeminiTranslated(id, lang, result) => {
-                self.lyrics_ui.translating = false;
-                if self.lyrics_song.as_deref() != Some(id.as_str()) {
+            LyricsMsg::GeminiTranslated(rev, lang, result) => {
+                if self.lyrics_ui.rev != rev {
                     return Task::none();
                 }
+                self.lyrics_ui.translating = false;
                 let lines = self.shown_lines();
                 match result {
                     Ok(out) if out.len() == lines.len() => {
@@ -896,11 +898,11 @@ impl Listen {
                     return Task::batch([self.load_glosses(), self.load_vocab(), self.learn_shown_words()]);
                 }
             }
-            LyricsMsg::Glossed(id, lang, result) => {
-                self.lyrics_ui.glossing = false;
-                if self.lyrics_song.as_deref() != Some(id.as_str()) {
+            LyricsMsg::Glossed(rev, lang, result) => {
+                if self.lyrics_ui.rev != rev {
                     return Task::none();
                 }
+                self.lyrics_ui.glossing = false;
                 match result {
                     Ok(words) => {
                         let lines = self.shown_lines();
@@ -1237,7 +1239,7 @@ mod tests {
         assert_eq!(ui.offset_ms(&s), 0);
     }
 
-    use crate::app::test_server::{Server, connected, run, song};
+    use crate::app::test_server::{Server, connected, notices, run, song};
     use std::sync::atomic::Ordering;
 
     /// Song "1" plays, "2" is next. No provider is on: only the test server is asked.
@@ -1361,6 +1363,63 @@ mod tests {
         run(&mut s, lookup);
         assert_eq!(shown(&s), Some("words of 1"), "after a refresh and a restart");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_translation_for_other_lyrics_is_dropped() {
+        type Change = fn(&mut Listen);
+        let changes: [(&str, Change); 5] = [
+            ("another result", |s| {
+                picked(s, true);
+                let _ = say(s, LyricsMsg::SearchApply);
+            }),
+            ("CLEAR", |s| drop(say(s, LyricsMsg::Clear))),
+            ("REFRESH", |s| {
+                let lookup = say(s, LyricsMsg::Refresh);
+                run(s, lookup);
+            }),
+            ("the next song", |s| {
+                play(s, 1);
+                let lookup = s.load_lyrics();
+                run(s, lookup);
+            }),
+            ("an empty queue", |s| {
+                s.queue.clear();
+                let _ = s.load_lyrics();
+            }),
+        ];
+        for (name, change) in changes {
+            let (mut s, _) = playing();
+            s.paths = None; // nothing is kept on disk
+            s.dj.key = Some("k".into());
+            s.config.settings.lyrics.translation_api_provider = listen_lyrics::gemini::PROVIDER.into();
+            let lookup = s.load_lyrics();
+            run(&mut s, lookup);
+            let _ = s.translate_lyrics(); // asked for once, not for all that follow
+            let _ = s.load_glosses();
+            assert!(s.lyrics_ui.translating && s.lyrics_ui.glossing);
+            let asked = s.lyrics_ui.rev;
+            change(&mut s);
+            (s.lyrics_ui.translating, s.lyrics_ui.glossing) = (true, true); // of the new ones
+            s.lyrics_ui.words_mode = true;
+            let old = || vec![Some("old".to_string())];
+            for answer in [
+                LyricsMsg::GeminiTranslated(asked, "de".into(), Ok(old())),
+                LyricsMsg::GeminiTranslated(asked, "de".into(), Err("quota".into())),
+                LyricsMsg::Translated(asked, Some(old())),
+                LyricsMsg::Translated(asked, None),
+                LyricsMsg::Glossed(asked, "en".into(), Ok(Default::default())),
+                LyricsMsg::Glossed(asked, "en".into(), Err("quota".into())),
+            ] {
+                let _ = say(&mut s, answer);
+            }
+            let lines = s.shown_lines();
+            assert!(s.lyrics_ui.translated.is_empty(), "{name}");
+            assert_eq!(s.ai_cache().translation("de", &lines), None, "{name}");
+            assert!(notices(&s).iter().all(|n| !n.contains("not")), "{name}: {:?}", notices(&s));
+            assert!(s.lyrics_ui.translating && s.lyrics_ui.glossing, "{name}: the new requests go on");
+            assert!(s.lyrics_ui.words_mode, "{name}");
+        }
     }
 
     #[test]
