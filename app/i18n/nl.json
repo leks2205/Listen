@@ -2460,6 +2460,7 @@
 "the outgoing deck has no position": "het uitgaande deck heeft geen positie",
 "the pair isn't tried again": "het paar wordt niet opnieuw geprobeerd",
 "the playlist": "de afspeellijst",
+"songs whose files are missing right now would get lost; try again when they are back": "nummers waarvan de bestanden nu ontbreken zouden verloren gaan; probeer het opnieuw als ze terug zijn",
 "the playlist changed on the server; open it again": "de afspeellijst is op de server gewijzigd; open hem opnieuw",
 "the preset failed to load": "de voorinstelling kon niet worden geladen",
 "the queue changed": "de wachtrij is gewijzigd",

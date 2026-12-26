@@ -92,7 +92,7 @@ In edit mode, **Order for smooth mixing** puts the songs into an order that mixe
 
 To just listen in that order without changing the playlist, right-click it and choose **Play in smooth order**.
 
-While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server. If the playlist was changed elsewhere in the meantime, nothing is written: Listen says so and shows the playlist as it is now. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
+While you edit, search, sort and filters are switched off and the page shows the songs as tracks. **Save and replace** writes the whole playlist back to the server. If the playlist was changed elsewhere in the meantime, nothing is written: Listen says so and shows the playlist as it is now. Songs whose files are missing on the server right now (a drive that is not connected) are hidden but stay in the playlist. Only when Navidrome can't tell Listen which songs these are, because something in front of it blocks its own API (`/api`), the new order is refused with a message, so that they are not lost. **Edit** is only offered for playlists you own on servers that can reorder (Navidrome, OpenSubsonic and YouTube Music). If you press it before a long playlist has finished loading, Listen tells you to wait.
 
 ### Removing songs
 

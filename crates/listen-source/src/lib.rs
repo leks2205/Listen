@@ -641,6 +641,21 @@ pub fn is_playlist_changed(e: &SourceError) -> bool {
     matches!(e, SourceError::Other(text) if text == PLAYLIST_CHANGED)
 }
 
+/// The text of [`playlist_songs_missing`], a key for the apps' translations.
+pub const PLAYLIST_SONGS_MISSING: &str =
+    "songs whose files are missing right now would get lost; try again when they are back";
+
+/// The error for a new order of a playlist with songs the server hides (their files are missing right now)
+/// and doesn't name: written without them they would be lost. Nothing was changed.
+pub fn playlist_songs_missing() -> SourceError {
+    SourceError::Other(PLAYLIST_SONGS_MISSING.into())
+}
+
+/// Whether `e` is [`playlist_songs_missing`].
+pub fn is_playlist_songs_missing(e: &SourceError) -> bool {
+    matches!(e, SourceError::Other(text) if text == PLAYLIST_SONGS_MISSING)
+}
+
 /// A Navidrome smart playlist as the editor saves and loads it.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SmartPlaylistDef {

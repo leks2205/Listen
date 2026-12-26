@@ -2480,6 +2480,7 @@
 "the outgoing deck has no position": "나가는 덱에 위치가 없음",
 "the pair isn't tried again": "이 쌍은 다시 시도되지 않음",
 "the playlist": "플레이리스트",
+"songs whose files are missing right now would get lost; try again when they are back": "지금 파일이 없는 곡이 사라지게 됩니다. 파일이 돌아온 뒤 다시 시도해 주세요",
 "the playlist changed on the server; open it again": "서버에서 플레이리스트가 변경되었습니다. 다시 열어 주세요",
 "the preset failed to load": "프리셋을 불러오지 못함",
 "the queue changed": "대기열이 변경됨",

@@ -1848,6 +1848,7 @@
 "the outgoing deck has no position": "el plato saliente no tiene posición",
 "the pair isn't tried again": "el par no se vuelve a probar",
 "the playlist": "la lista de reproducción",
+"songs whose files are missing right now would get lost; try again when they are back": "se perderían las canciones cuyos archivos faltan en este momento; inténtalo de nuevo cuando estén de vuelta",
 "the playlist changed on the server; open it again": "la lista de reproducción ha cambiado en el servidor; ábrela de nuevo",
 "the preset failed to load": "no se pudo cargar el preajuste",
 "the queue changed": "la cola cambió",

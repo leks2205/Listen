@@ -1871,6 +1871,7 @@
 "the outgoing deck has no position": "у исходящей деки нет позиции",
 "the pair isn't tried again": "пара больше не пробуется",
 "the playlist": "плейлист",
+"songs whose files are missing right now would get lost; try again when they are back": "песни, файлы которых сейчас отсутствуют, были бы потеряны; попробуйте снова, когда они вернутся",
 "the playlist changed on the server; open it again": "плейлист изменился на сервере; откройте его снова",
 "the preset failed to load": "не удалось загрузить пресет",
 "the queue changed": "очередь изменилась",

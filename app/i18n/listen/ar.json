@@ -2302,6 +2302,7 @@
 "the outgoing deck has no position": "المشغّل الخارج بلا موضع",
 "the pair isn't tried again": "لا تتم إعادة تجربة الزوج",
 "the playlist": "قائمة التشغيل",
+"songs whose files are missing right now would get lost; try again when they are back": "ستُفقد الأغاني التي ملفاتها غير موجودة الآن؛ حاول مرة أخرى عندما تعود",
 "the playlist changed on the server; open it again": "تغيّرت قائمة التشغيل على الخادم؛ افتحها من جديد",
 "the preset failed to load": "فشل تحميل الإعداد المسبق",
 "the queue changed": "تغيّرت قائمة التشغيل",

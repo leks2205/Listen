@@ -2454,6 +2454,7 @@
 "the outgoing deck has no position": "il deck in uscita non ha una posizione",
 "the pair isn't tried again": "la coppia non viene riprovata",
 "the playlist": "la playlist",
+"songs whose files are missing right now would get lost; try again when they are back": "i brani i cui file mancano in questo momento andrebbero persi; riprova quando saranno di nuovo disponibili",
 "the playlist changed on the server; open it again": "la playlist è cambiata sul server; aprila di nuovo",
 "the preset failed to load": "il preset non è stato caricato",
 "the queue changed": "la coda è cambiata",

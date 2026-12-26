@@ -2455,6 +2455,7 @@
 "the outgoing deck has no position": "जाने वाले डेक की कोई स्थिति नहीं",
 "the pair isn't tried again": "जोड़ी को फिर आज़माया नहीं जाएगा",
 "the playlist": "प्लेलिस्ट",
+"songs whose files are missing right now would get lost; try again when they are back": "जिन गानों की फ़ाइलें अभी मौजूद नहीं हैं वे खो जाएँगे; उनके वापस आने पर फिर से कोशिश करें",
 "the playlist changed on the server; open it again": "सर्वर पर प्लेलिस्ट बदल गई है; इसे फिर से खोलें",
 "the preset failed to load": "प्रीसेट लोड नहीं हुआ",
 "the queue changed": "कतार बदल गई",

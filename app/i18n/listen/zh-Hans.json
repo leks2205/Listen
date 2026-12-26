@@ -1907,6 +1907,7 @@
 "the outgoing deck has no position": "正在退出的唱盘没有位置",
 "the pair isn't tried again": "该组合不会再次尝试",
 "the playlist": "播放列表",
+"songs whose files are missing right now would get lost; try again when they are back": "文件目前缺失的歌曲将会丢失；请在文件恢复后重试",
 "the playlist changed on the server; open it again": "服务器上的播放列表已更改；请重新打开",
 "the preset failed to load": "预设加载失败",
 "the queue changed": "播放队列已更改",

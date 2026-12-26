@@ -1956,6 +1956,7 @@
 "the outgoing deck has no position": "wychodzący deck nie ma pozycji",
 "the pair isn't tried again": "para nie jest ponawiana",
 "the playlist": "playlista",
+"songs whose files are missing right now would get lost; try again when they are back": "utwory, których plików teraz brakuje, zostałyby utracone; spróbuj ponownie, gdy wrócą",
 "the playlist changed on the server; open it again": "playlista zmieniła się na serwerze; otwórz ją ponownie",
 "the preset failed to load": "nie udało się wczytać ustawienia wstępnego",
 "the queue changed": "kolejka się zmieniła",

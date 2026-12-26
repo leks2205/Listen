@@ -2455,6 +2455,7 @@
 "the outgoing deck has no position": "বিদায়ী ডেকের কোনো অবস্থান নেই",
 "the pair isn't tried again": "জোড়াটি আবার চেষ্টা করা হবে না",
 "the playlist": "প্লেলিস্ট",
+"songs whose files are missing right now would get lost; try again when they are back": "যেসব গানের ফাইল এখন পাওয়া যাচ্ছে না সেগুলো হারিয়ে যাবে; ফাইলগুলো ফিরে এলে আবার চেষ্টা করুন",
 "the playlist changed on the server; open it again": "সার্ভারে প্লেলিস্টটি বদলে গেছে; আবার খুলুন",
 "the preset failed to load": "প্রিসেট লোড হয়নি",
 "the queue changed": "সারি বদলে গেছে",

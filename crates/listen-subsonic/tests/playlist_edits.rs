@@ -29,6 +29,10 @@ async fn answer(songs: Songs, line: String) -> String {
         let rows: Vec<String> =
             now.iter().map(|id| format!(r#"{{"mediaFileId":"{id}","missing":{}}}"#, missing(id))).collect();
         return format!("[{}]", rows.join(","));
+    } else if url.path().ends_with("getPlaylists") {
+        // The lists count them, though.
+        let n = songs.lock().unwrap().len();
+        body = format!(r#","playlists":{{"playlist":[{{"id":"p","name":"P","songCount":{n}}}]}}"#);
     } else if url.path().ends_with("getPlaylist") {
         // Navidrome says nothing of songs whose file is missing.
         let now: Vec<String> = songs.lock().unwrap().iter().filter(|id| !missing(id)).cloned().collect();
@@ -184,7 +188,16 @@ async fn move_with(
     other: impl Fn(&str) -> Option<(&'static str, &'static str)> + Copy + Send + 'static,
     paused: bool,
 ) -> (Result<(usize, usize), SourceError>, Vec<String>) {
-    let (s, list) = fake_with(&["1", "missing 2", "3", "4"], other).await;
+    move_in(&["1", "missing 2", "3", "4"], other, paused).await
+}
+
+/// [`move_with`] in a playlist with these songs.
+async fn move_in(
+    songs: &[&str],
+    other: impl Fn(&str) -> Option<(&'static str, &'static str)> + Copy + Send + 'static,
+    paused: bool,
+) -> (Result<(usize, usize), SourceError>, Vec<String>) {
+    let (s, list) = fake_with(songs, other).await;
     if paused {
         // A failed native list turns the native lists off for a minute.
         let _ = s.artists_query(&Default::default()).await;
@@ -242,17 +255,25 @@ async fn a_native_list_that_breaks_off_is_replaced_by_the_subsonic_one() {
 }
 
 #[tokio::test]
-async fn moving_works_where_a_proxy_blocks_navidromes_own_api() {
-    let refuse = [("403 Forbidden", "<html>"), ("404 Not Found", "<html>"), ("401 Unauthorized", "")];
+async fn where_a_proxy_blocks_navidromes_own_api_only_missing_songs_stop_a_move() {
+    const PING: &str = r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.66.0"}}"#;
+    // Refused, or every address but the Subsonic API shows the proxy's sign-in page.
+    let page = ("200 OK", "<!DOCTYPE html><html>Sign in</html>");
+    let refuse = [("403 Forbidden", "<html>"), ("404 Not Found", "<html>"), ("401 Unauthorized", ""), page];
     for paused in [false, true] {
         for answer in refuse {
-            let (moved, _) = move_with(move |path| path.contains("/api/").then_some(answer), paused).await;
+            let other = move |path: &str| match path {
+                p if p.ends_with("ping") => Some(("200 OK", PING)),
+                p => (!p.contains("/rest/")).then_some(answer),
+            };
+            let (moved, list) = move_in(&["1", "3", "4"], other, paused).await;
             assert_eq!(moved.unwrap(), (2, 0), "{answer:?} {paused}");
+            assert_eq!(list, ids(&["4", "1", "3"]));
+            // One song is hidden and can't be named: it would be lost.
+            let (moved, list) = move_in(&["1", "missing 2", "3", "4"], other, paused).await;
+            assert!(moved.is_err_and(|e| listen_source::is_playlist_songs_missing(&e)), "{answer:?}");
+            assert_eq!(list, ids(&["1", "missing 2", "3", "4"]));
         }
-        // Every address but the Subsonic API shows the proxy's sign-in page.
-        let page = ("200 OK", "<!DOCTYPE html><html>Sign in</html>");
-        let (moved, _) = move_with(move |path| (!path.contains("/rest/")).then_some(page), paused).await;
-        assert_eq!(moved.unwrap(), (2, 0));
     }
 }
 
