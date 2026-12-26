@@ -101,7 +101,9 @@ pub fn discovered<'a>(state: &'a Listen) -> Option<Element<'a, Message>> {
         .enumerate()
         .filter(|(_, f)| !known.contains(&f.url.as_str()))
         .collect();
-    if found.is_empty() && !state.servers.discovering {
+    // Only once there is something in it: a box that came for the few seconds of looking and went again
+    // moved the form under the pointer twice.
+    if found.is_empty() {
         return None;
     }
     let status = if state.servers.discovering { "Looking…" } else { "Scan again" };

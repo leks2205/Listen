@@ -267,3 +267,16 @@ fn the_buttons_of_a_long_dialog_stay_in_a_small_window() {
         whole(&s, "Close");
     }
 }
+
+/// Looking for servers on the network must not move the form under the pointer: the box shows only once
+/// there is something in it.
+#[test]
+fn looking_for_servers_does_not_move_the_sign_in_form() {
+    let mut s = state();
+    let _ = s.update(Message::Servers(ServersMsg::Discovered(Vec::new())));
+    let before = text_box(&s, "Server URL").expect("the form");
+    s.servers.discovering = true;
+    assert_eq!(text_box(&s, "Server URL"), Some(before), "while it looks");
+    let _ = s.update(Message::Servers(ServersMsg::Discovered(Vec::new())));
+    assert_eq!(text_box(&s, "Server URL"), Some(before), "nothing found");
+}
