@@ -2459,6 +2459,7 @@
 "{} channels": "{} चैनल",
 "{} could not play this song: {}": "{} इस गाने को नहीं चला सका: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} कस्टम थीम{}, {} में। .json या .toml फ़ाइलें जोड़ें; overrides.json|toml किसी भी थीम के रंग, रेडियस, स्पेसिंग और फ़ॉन्ट आकार बदलता है।",
+"{} was scanned again.": "{} फिर से स्कैन किया गया।",
 "{} days": "{} दिन",
 "{} doesn't exist": "{} मौजूद नहीं है",
 "{} downloads failed (see Downloads).": "{} डाउनलोड विफल रहे (डाउनलोड देखें)।",

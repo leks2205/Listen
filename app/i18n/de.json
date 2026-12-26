@@ -2793,6 +2793,7 @@
 "{} could not play this song: {}": "{} konnte diesen Titel nicht abspielen: {}",
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} eigene Themes{} in {}. Füge .json- oder .toml-Dateien hinzu; overrides.json|toml ändert Farben, Radien, Abstände und Schriftgrößen jedes Themes.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} eigenes Theme{} in {}. Füge .json- oder .toml-Dateien hinzu; overrides.json|toml ändert Farben, Radien, Abstände und Schriftgrößen jedes Themes.",
+"{} was scanned again.": "{} wurde neu gescannt.",
 "{} days": "{} Tage",
 "{} days ago": "vor {} Tagen",
 "{} did not answer within {} s": "{} hat nicht innerhalb von {} s geantwortet",

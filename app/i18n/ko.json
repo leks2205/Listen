@@ -2552,6 +2552,7 @@
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "사용자 지정 테마 {}개{} ({}). .json 또는 .toml 파일을 추가하세요. overrides.json|toml은 모든 테마의 색상, 모서리 반경, 간격, 글꼴 크기를 바꿉니다.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "사용자 지정 테마 {}개{} ({}). .json 또는 .toml 파일을 추가하세요. overrides.json|toml은 모든 테마의 색상, 모서리 반경, 간격, 글꼴 크기를 바꿉니다.",
 "{} dB": "{} dB",
+"{} was scanned again.": "{} 다시 스캔이 끝났습니다.",
 "{} days": "{}일",
 "{} did not answer within {} s": "{}이(가) {}초 안에 응답하지 않았습니다",
 "{} doesn't exist": "{}이(가) 존재하지 않음",

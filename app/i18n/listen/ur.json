@@ -2576,6 +2576,7 @@
 "{} could not play this song: {}": "{} یہ گانا نہیں چلا سکا: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} حسب ضرورت تھیم(ز){} {} میں۔ .json یا .toml فائلیں شامل کریں؛ overrides.json|toml کسی بھی تھیم کے رنگ، رداس، فاصلے اور فونٹ سائز بدلتا ہے۔",
 "{} dB": "{} dB",
+"{} was scanned again.": "{} دوبارہ اسکین ہو گیا۔",
 "{} days": "{} دن",
 "{} doesn't exist": "{} موجود نہیں",
 "{} downloads failed (see Downloads).": "{} ڈاؤن لوڈز ناکام (ڈاؤن لوڈز دیکھیں)۔",

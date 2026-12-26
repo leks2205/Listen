@@ -2531,6 +2531,7 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} aangepast(e) thema('s){} in {}. Voeg .json- of .toml-bestanden toe; overrides.json|toml wijzigt kleuren, stralen, afstanden en lettergroottes van elk thema.",
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} eigen thema's{} in {}. Voeg .json- of .toml-bestanden toe; overrides.json|toml wijzigt kleuren, afrondingen, afstanden en lettergroottes van elk thema.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} eigen thema{} in {}. Voeg .json- of .toml-bestanden toe; overrides.json|toml wijzigt kleuren, afrondingen, afstanden en lettergroottes van elk thema.",
+"{} was scanned again.": "{} is opnieuw gescand.",
 "{} days": "{} dagen",
 "{} did not answer within {} s": "{} reageerde niet binnen {} s",
 "{} doesn't exist": "{} bestaat niet",

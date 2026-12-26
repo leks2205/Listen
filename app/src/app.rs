@@ -1893,6 +1893,7 @@ impl Listen {
         self.sources.remove(id);
         self.library_cache.remove(id);
         self.connects.remove(id);
+        self.servers.rescans.remove(id);
         self.connect_ended(id);
     }
 
@@ -2009,6 +2010,14 @@ impl Listen {
         };
         let Some(secret) = self.secret_of(&server) else { return Task::none() };
         self.connect_behind(server, secret, full_scan)
+    }
+
+    /// Reads a folder again; `full`: every tag.
+    pub(crate) fn rescan(&mut self, id: ServerId, full: bool) -> Task<Message> {
+        if self.config.active_server.as_ref() == Some(&id) {
+            return self.connect_server_mode(id, full);
+        }
+        self.connect_background_mode(id, full)
     }
 
     fn connect_behind(&mut self, server: ServerConfig, secret: String, full_scan: bool) -> Task<Message> {
@@ -4480,6 +4489,9 @@ impl Listen {
                         // No server chosen yet (a fresh profile): the first answer is browsed.
                         None => self.source.is_none(),
                     };
+                if self.servers.rescans.remove(&id) {
+                    self.toast_success(crate::i18n::trf("{} was scanned again.", &[&self.server_name(&id)]));
+                }
                 let task = if browse {
                     let opened = self.on_connected(id.clone(), handle.0);
                     // The user clicked another one that is not there yet (Listen has just started).
@@ -4507,17 +4519,12 @@ impl Listen {
                     store.remove_server(&id);
                     self.offline_refresh();
                 }
-                if behind {
+                let rescan = self.servers.rescans.remove(&id);
+                if behind && !rescan {
                     tracing::warn!("background connection to {} failed: {e}", id.0);
                     return go_on;
                 }
-                let name = self
-                    .config
-                    .servers
-                    .iter()
-                    .find(|s| s.id == id)
-                    .map(|s| s.name.clone())
-                    .unwrap_or_default();
+                let name = self.server_name(&id);
                 if self.source.is_some() {
                     // Another server is still usable; just report it.
                     self.toast_error(format!("Could not connect to {name}: {e}"));
@@ -4532,10 +4539,8 @@ impl Listen {
                 return go_on;
             }
             Message::RescanServer(id, full) => {
-                if self.config.active_server.as_ref() == Some(&id) {
-                    return self.connect_server_mode(id, full);
-                }
-                return self.connect_background_mode(id, full);
+                self.servers.rescans.insert(id.clone());
+                return self.rescan(id, full);
             }
             Message::SwitchServer(id) => {
                 self.adding_server = false;

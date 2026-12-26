@@ -2384,6 +2384,7 @@
 "{} could not play this song: {}": "تعذّر على {} تشغيل هذه الأغنية: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} سمة مخصصة{} في {}. أضف ملفات .json أو .toml؛ يغيّر overrides.json|toml ألوان أي سمة وأنصاف أقطارها ومسافاتها وأحجام خطوطها.",
 "{} dB": "{} dB",
+"{} was scanned again.": "تمت إعادة فحص {}.",
 "{} days": "{} أيام",
 "{} doesn't exist": "{} غير موجود",
 "{} downloads failed (see Downloads).": "فشل {} تنزيلات (راجع التنزيلات).",

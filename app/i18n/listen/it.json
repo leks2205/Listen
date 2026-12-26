@@ -1962,6 +1962,7 @@
 "{} channels": "{} canali",
 "{} could not play this song: {}": "{} non è riuscito a riprodurre questo brano: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} tema/i personalizzato/i{} in {}. Aggiungi file .json o .toml; overrides.json|toml modifica colori, raggi, spaziature e dimensioni dei caratteri di qualsiasi tema.",
+"{} was scanned again.": "{}: nuova scansione completata.",
 "{} days": "{} giorni",
 "{} doesn't exist": "{} non esiste",
 "{} downloads failed (see Downloads).": "{} download non riusciti (vedi Download).",

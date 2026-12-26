@@ -2526,6 +2526,7 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{}টি কাস্টম থিম{}, {}-এ। .json বা .toml ফাইল যোগ করুন; overrides.json|toml যেকোনো থিমের রঙ, রেডিয়াস, স্পেসিং ও ফন্ট সাইজ বদলায়।",
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{}টি কাস্টম থিম{} {}-এ। .json বা .toml ফাইল যোগ করুন; overrides.json|toml যেকোনো থিমের রং, ব্যাসার্ধ, ফাঁক ও ফন্টের আকার বদলায়।",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{}টি কাস্টম থিম{} {}-এ। .json বা .toml ফাইল যোগ করুন; overrides.json|toml যেকোনো থিমের রং, ব্যাসার্ধ, ফাঁক ও ফন্টের আকার বদলায়।",
+"{} was scanned again.": "{} আবার স্ক্যান করা হয়েছে।",
 "{} days": "{} দিন",
 "{} did not answer within {} s": "{} {} সেকেন্ডের মধ্যে সাড়া দেয়নি",
 "{} doesn't exist": "{} নেই",

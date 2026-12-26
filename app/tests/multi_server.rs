@@ -228,6 +228,32 @@ fn a_rescan_shows_its_result_where_you_are() {
     assert!(state.library.albums.is_empty() && state.library.albums_loading, "not the list from before");
 }
 
+/// The end of a rescan is told, good or bad, for the folder that is browsed and for another one. A start, a new
+/// sign-in or the tag editor say nothing of it.
+#[test]
+fn the_end_of_a_rescan_is_told() {
+    let mut state = common::boot_offline();
+    state.config.servers = vec![local("a"), local("b")];
+    let ok = |id: &str| Message::Connected(ServerId(id.into()), Ok(SourceHandle(source(id))));
+    let failed = |id: &str| Message::Connected(ServerId(id.into()), Err("no folder".into()));
+    let told = |state: &mut Listen, end: Message| {
+        state.overlay.toasts.clear();
+        let _ = state.update(end);
+        state.overlay.toasts.iter().map(|t| t.message.clone()).collect::<Vec<_>>()
+    };
+    for id in ["a", "b"] {
+        assert!(told(&mut state, ok(id)).is_empty(), "connected at the start");
+    }
+    for (id, full) in [("a", false), ("a", true), ("b", false)] {
+        let rescan = || Message::RescanServer(ServerId(id.into()), full);
+        let _ = state.update(rescan());
+        assert_eq!(told(&mut state, ok(id)), ["Music was scanned again.".to_string()]);
+        let _ = state.update(rescan());
+        assert_eq!(told(&mut state, failed(id)), ["Could not connect to Music: no folder".to_string()]);
+        assert!(told(&mut state, ok(id)).is_empty(), "only the end of a rescan");
+    }
+}
+
 /// A sign-in page that is open is not closed by the server that is browsed being ready again.
 #[test]
 fn a_rescan_does_not_close_the_sign_in_page() {

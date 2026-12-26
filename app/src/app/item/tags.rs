@@ -267,7 +267,7 @@ impl Listen {
                 }
                 // Re-read every tag, not just files whose mtime/size changed: the
                 // editor must not depend on the filesystem's mtime granularity.
-                return self.update(Message::RescanServer(server, true));
+                return self.rescan(server, true);
             }
         }
         Task::none()

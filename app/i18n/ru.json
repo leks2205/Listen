@@ -2568,6 +2568,7 @@
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} собственных тем{} в {}. Добавьте файлы .json или .toml; overrides.json|toml меняет цвета, скругления, отступы и размеры шрифтов любой темы.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} собственная тема{} в {}. Добавьте файлы .json или .toml; overrides.json|toml меняет цвета, скругления, отступы и размеры шрифтов любой темы.",
 "{} dB": "{} дБ",
+"{} was scanned again.": "{}: пересканирование завершено.",
 "{} days": "{} дн.",
 "{} did not answer within {} s": "{} не ответил за {} с",
 "{} doesn't exist": "{} не существует",

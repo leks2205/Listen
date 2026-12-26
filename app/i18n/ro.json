@@ -2633,6 +2633,7 @@
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} teme proprii{} în {}. Adaugă fișiere .json sau .toml; overrides.json|toml schimbă culorile, razele, spațierea și dimensiunile fonturilor oricărei teme.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} temă proprie{} în {}. Adaugă fișiere .json sau .toml; overrides.json|toml schimbă culorile, razele, spațierea și dimensiunile fonturilor oricărei teme.",
 "{} dB": "{} dB",
+"{} was scanned again.": "{} a fost scanat din nou.",
 "{} days": "{} zile",
 "{} did not answer within {} s": "{} nu a răspuns în {} s",
 "{} doesn't exist": "{} nu există",

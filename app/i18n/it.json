@@ -2524,6 +2524,7 @@
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} tema/i personalizzato/i{} in {}. Aggiungi file .json o .toml; overrides.json|toml modifica colori, raggi, spaziature e dimensioni dei caratteri di qualsiasi tema.",
 "{} custom themes{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} temi personalizzati{} in {}. Aggiungi file .json o .toml; overrides.json|toml cambia colori, raggi, spaziature e dimensioni dei caratteri di qualsiasi tema.",
 "{} custom theme{} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "{} tema personalizzato{} in {}. Aggiungi file .json o .toml; overrides.json|toml cambia colori, raggi, spaziature e dimensioni dei caratteri di qualsiasi tema.",
+"{} was scanned again.": "{}: nuova scansione completata.",
 "{} days": "{} giorni",
 "{} did not answer within {} s": "{} non ha risposto entro {} s",
 "{} doesn't exist": "{} non esiste",

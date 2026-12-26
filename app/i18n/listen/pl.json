@@ -2039,6 +2039,7 @@
 "{} could not play this song: {}": "{} nie mógł odtworzyć tego utworu: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "Motywy użytkownika: {}{} w {}. Dodaj pliki .json lub .toml; overrides.json|toml zmienia kolory, promienie, odstępy i rozmiary czcionek dowolnego motywu.",
 "{} dB": "{} dB",
+"{} was scanned again.": "{}: ponowne skanowanie zakończone.",
 "{} days": "{} dni",
 "{} doesn't exist": "{} nie istnieje",
 "{} downloads failed (see Downloads).": "Nie udało się pobrać: {} (zobacz Pobrane).",

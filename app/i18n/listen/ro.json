@@ -2557,6 +2557,7 @@
 "{} could not play this song: {}": "{} nu a putut reda această melodie: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "Teme personalizate: {}{} în {}. Adaugă fișiere .json sau .toml; overrides.json|toml modifică culorile, razele, spațierea și dimensiunile fonturilor oricărei teme.",
 "{} dB": "{} dB",
+"{} was scanned again.": "{} a fost scanat din nou.",
 "{} days": "{} zile",
 "{} doesn't exist": "{} nu există",
 "{} downloads failed (see Downloads).": "{} descărcări au eșuat (vezi Descărcări).",

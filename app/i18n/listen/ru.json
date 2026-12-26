@@ -1951,6 +1951,7 @@
 "{} could not play this song: {}": "{} не смог воспроизвести эту песню: {}",
 "{} custom theme(s){} in {}. Add .json or .toml files; overrides.json|toml changes colours, radii, spacing and font sizes of any theme.": "Пользовательских тем: {}{} в {}. Добавьте файлы .json или .toml; overrides.json|toml меняет цвета, радиусы, отступы и размеры шрифтов любой темы.",
 "{} dB": "{} дБ",
+"{} was scanned again.": "{}: пересканирование завершено.",
 "{} days": "{} дн.",
 "{} doesn't exist": "{} не существует",
 "{} downloads failed (see Downloads).": "Не удалось выполнить загрузок: {} (см. «Загрузки»).",
