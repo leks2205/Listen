@@ -2095,6 +2095,71 @@ mod tests {
         assert!(s.overlay.toasts[0].message.contains("Home"));
     }
 
+    // ---- paused or stopped while a stream opens ---------------------------------------------
+
+    #[test]
+    fn what_fails_after_a_pause_or_stop_does_not_start_the_music() {
+        type Act = fn(&mut Listen);
+        let quiet: [(&str, Act, u64); 4] = [
+            ("pause", |s| drop(s.update(Message::TogglePlay)), 100),
+            (
+                "the pause key",
+                |s| drop(s.update(Message::Hotkeys(super::super::hotkeys::HotkeysMsg::Pause))),
+                100,
+            ),
+            ("stop", |s| drop(s.update(Message::Stop)), 0),
+            ("the sleep timer", |s| drop(s.sleep_fire(None)), 100),
+        ];
+        for (what, act, place) in quiet {
+            // On the first try, on a retry, and when only skipping it would be left.
+            for tries in 0..4 {
+                let mut s = live_on_long_songs(3);
+                let song = title(&s);
+                s.resume_from(Duration::from_secs(100));
+                for _ in 0..tries {
+                    resolved(&mut s);
+                    fail(&mut s);
+                }
+                resolved(&mut s);
+                act(&mut s);
+                fail(&mut s);
+                let place = Duration::from_secs(place);
+                assert_eq!((title(&s), s.playback.playing), (song.clone(), false), "{what}, {tries}");
+                assert_eq!(s.restored, Some(place), "{what}, {tries}");
+                assert!(!s.is_loading() && s.keep_going().is_none() && messages(&s).len() <= 1);
+                assert_eq!(press_play(&mut s), Some(place), "{what}, {tries}: Play tries it again");
+                for _ in 0..3 {
+                    fail(&mut s);
+                }
+                assert_eq!(title(&s), song, "{what}: with all its retries");
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_that_breaks_off_as_it_is_paused_waits() {
+        let mut s = live_on_long_songs(3);
+        let song = title(&s);
+        heard_until(&mut s, 100);
+        resolved(&mut s);
+        let _ = s.update(Message::TogglePlay);
+        stream_event(&mut s, PlayerEvent::Error(listen_player::NOTHING_TO_PLAY.into()));
+        assert_eq!((title(&s), s.playback.playing), (song, false));
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(100)));
+    }
+
+    #[test]
+    fn a_dj_clip_that_fails_while_paused_leaves_the_next_song_waiting() {
+        let mut s = live_on_long_songs(2);
+        let next = s.queue.peek_next().map(|i| i.song.title.clone()).unwrap();
+        resolved(&mut s);
+        s.dj.brk = super::super::dj::Break::Airing { clip: "clip.wav".into() };
+        let _ = s.update(Message::TogglePlay);
+        fail(&mut s);
+        resolved(&mut s);
+        assert_eq!((title(&s), s.playback.playing, s.restored), (next, false, Some(Duration::ZERO)));
+    }
+
     // ---- what mpv plays next --------------------------------------------------------------
 
     /// [`live_on_a_dead_server`] with the song loaded, and what mpv has after it: the song's id.

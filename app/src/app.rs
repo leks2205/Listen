@@ -3074,11 +3074,20 @@ impl Listen {
     /// fresh URL, its backup server; URLs expire, requests fail), then skip to the next one, unless the
     /// server itself is gone (`song_given_up`).
     /// Title and audio always stay in step: mpv is stopped first.
+    ///
+    /// Everything that Listen starts again by itself after a failure goes through here, so here it stops when
+    /// the listener has paused or stopped the song since: the song stays where it was, and Play tries it anew.
     fn playback_failed(&mut self, reason: String) -> Task<Message> {
         let Some(item) = self.queue.current() else {
             self.playback.playing = false;
             return Task::none();
         };
+        if !self.playback.playing {
+            tracing::info!("“{}” does not play and is paused or stopped: {reason}", item.song.title);
+            self.resume_at = None;
+            self.retried = None;
+            return self.stop_player();
+        }
         let (uid, song) = (item.uid, item.song.clone());
         tracing::warn!(
             "playback failed for “{}” [{} on {}]: {reason}",
@@ -3471,7 +3480,7 @@ impl Listen {
                 if let Some(task) = self.dj_clip_failed() {
                     return task;
                 }
-                if self.over_after_break(&e) {
+                if self.playback.playing && self.over_after_break(&e) {
                     self.stop_first = true;
                     return if self.queue.peek_next().is_some() {
                         self.start_following()
