@@ -511,7 +511,7 @@ impl Listen {
         if self.queue.current().is_some() && was_playing {
             // The song goes on where it was.
             self.dlna.resume = Some(at).filter(|a| *a >= MIN_RESUME);
-            tasks.push(self.start_current());
+            tasks.push(self.start_again());
         } else {
             self.playback.playing = false;
             self.playback.position = at;
@@ -577,10 +577,7 @@ impl Listen {
             return stop;
         }
         if was_playing {
-            let start = self.start_current();
-            if position >= MIN_RESUME {
-                self.resume_from(position);
-            }
+            let start = self.start_current_at(position);
             return Task::batch([stop, start]);
         }
         // Paused: it waits here, and the next Play starts it at that position.

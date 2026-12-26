@@ -222,6 +222,8 @@ pub struct Playback {
     played: Duration,
     /// Last reported position, to measure the step to the next report.
     last_pos: Option<Duration>,
+    /// The queue item that `scrobbled` and `played` are about; `None` until it is heard.
+    heard: Option<u64>,
     /// Stopped by hand or ended on its own: late position events (the rewind after Stop, a seek
     /// while stopped) must not re-arm the skip until the track plays again or another one starts.
     halted: bool,
@@ -232,6 +234,7 @@ impl Playback {
     pub(crate) fn reset_scrobble(&mut self) {
         self.scrobbled = false;
         self.played = Duration::ZERO;
+        self.heard = None;
         self.last_pos = None;
         self.halted = false;
     }
@@ -1242,6 +1245,7 @@ impl Listen {
                 scrobbled: false,
                 played: Duration::ZERO,
                 last_pos: None,
+                heard: None,
                 halted: false,
             },
             show_queue: false,
@@ -2782,14 +2786,21 @@ impl Listen {
     /// Plays the queue's current item from its start, replacing what mpv plays: a running mix is
     /// cancelled and only this item's stream is resolved (the next one is prefetched later).
     fn start_current(&mut self) -> Task<Message> {
+        self.playback.reset_scrobble();
+        self.start_again()
+    }
+
+    /// [`Self::start_current`] for a song that may have been heard already: that play goes on, it is not
+    /// counted or reported a second time.
+    fn start_again(&mut self) -> Task<Message> {
         // A mix in progress stops; the new song plays on the active deck.
         let cancel = self.mix_cancel("another song was started");
         Task::batch([cancel, self.start_current_track()])
     }
 
-    /// [`Self::start_current`] at `at`.
+    /// The current song goes on at `at`.
     fn start_current_at(&mut self, at: Duration) -> Task<Message> {
-        let task = self.start_current();
+        let task = self.start_again();
         // The first seconds are played again rather than starting just after the beginning.
         if at > Duration::from_secs(3) {
             self.resume_from(at);
@@ -2853,7 +2864,13 @@ impl Listen {
         self.playback.position = Duration::ZERO;
         self.playback.duration = None;
         self.playback.finished = None;
-        self.playback.reset_scrobble();
+        let again = self.playback.heard.is_some_and(|uid| self.queue.current().is_some_and(|i| i.uid == uid));
+        if again {
+            self.playback.last_pos = None;
+            self.playback.halted = false;
+        } else {
+            self.playback.reset_scrobble();
+        }
         self.seek_preview = None;
         self.fader.pos_at = None;
         let Some(current) = self.queue.current().map(|i| i.song.clone()) else {
@@ -2863,8 +2880,9 @@ impl Listen {
             self.request_image_on(&current.server_id, current.image.as_ref()),
             self.on_track_changed(),
         ]);
+        let now_playing = if again { Task::none() } else { self.scrobble(ScrobbleEvent::NowPlaying) };
         if self.dlna_casting() {
-            return Task::batch([image_task, self.dlna_load(), self.scrobble(ScrobbleEvent::NowPlaying)]);
+            return Task::batch([image_task, self.dlna_load(), now_playing]);
         }
         if self.jukebox_active() {
             return Task::batch([image_task, self.jukebox_start()]);
@@ -2909,7 +2927,7 @@ impl Listen {
             },
             move |current| Message::StreamsResolved { token, current, next: None },
         );
-        Task::batch([resolve, image_task, self.scrobble(ScrobbleEvent::NowPlaying), self.substitute_warm()])
+        Task::batch([resolve, image_task, now_playing, self.substitute_warm()])
     }
 
     /// The current track couldn't be resolved or played: retry it up to three times (backup server,
@@ -3188,6 +3206,7 @@ impl Listen {
                 let (s, mode) = (&settings.playback, settings.integrations.scrobble_mode);
                 let total = self.duration();
                 self.playback.track_played(pos);
+                self.playback.heard = self.queue.current().map(|i| i.uid);
                 if !self.playback.scrobbled
                     && total > Duration::ZERO
                     && mode.reached(s.scrobble_at_percent, s.scrobble_at_secs, self.playback.played, total)
@@ -3838,7 +3857,8 @@ impl Listen {
                     return task;
                 }
                 if let Some(at) = self.restored.take() {
-                    return self.start_current_at(at);
+                    // From the start it is a new play.
+                    return if at.is_zero() { self.start_current() } else { self.start_current_at(at) };
                 }
                 if self.demo_audio && !self.demo_started && !self.playback.playing {
                     return self.start_current();

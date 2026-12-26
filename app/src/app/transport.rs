@@ -1615,6 +1615,116 @@ mod tests {
         assert_eq!(messages(&s).len(), 1);
     }
 
+    /// A server that writes down which plays it is told of: `true` for a scrobble, `false` for "now playing".
+    fn listening_server(s: &mut Listen) -> std::sync::Arc<std::sync::Mutex<Vec<bool>>> {
+        use std::io::{BufRead, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let told = std::sync::Arc::<std::sync::Mutex<Vec<bool>>>::default();
+        let log = told.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { return };
+                let mut line = String::new();
+                let _ = std::io::BufReader::new(&stream).read_line(&mut line);
+                if line.contains("/scrobble") {
+                    log.lock().unwrap().push(line.contains("submission=true"));
+                }
+                let _ =
+                    stream.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\ncontent-length: 2\r\n\r\n{}");
+            }
+        });
+        let id = listen_core::model::ServerId("nd".into());
+        let source = listen_subsonic::Subsonic::new(id.clone(), &url, "me", "pw").expect("client");
+        s.sources.insert(id.clone(), std::sync::Arc::new(source));
+        s.queue.for_each_song_mut(|song| song.server_id = id.clone());
+        told
+    }
+
+    /// Events of the song that plays; what the app does about them is done, too.
+    fn heard_through(s: &mut Listen, seconds: std::ops::RangeInclusive<u64>, events: Vec<PlayerEvent>) {
+        let positions = seconds.map(|at| PlayerEvent::Position(Duration::from_secs(at)));
+        for event in [PlayerEvent::Restarted].into_iter().chain(positions).chain(events) {
+            let task = s.update(Message::Deck(0, PlayerMsg::Event(event)));
+            settle(s, task);
+        }
+    }
+
+    #[test]
+    fn a_play_that_goes_on_after_a_failure_counts_once() {
+        let cut = |at| {
+            vec![PlayerEvent::Finished { at: Duration::from_secs(at), length: None }, PlayerEvent::Ended]
+        };
+        let failed = |_| vec![PlayerEvent::Error("loading failed".into())];
+        let ways: [(&str, &dyn Fn(u64) -> Vec<PlayerEvent>); 2] = [("cut", &cut), ("failed", &failed)];
+        for (way, events) in ways {
+            // Scrobbled after 30 s of 40: the break comes before or after that.
+            for at in [20, 34] {
+                let mut s = live();
+                s.config.settings.integrations.scrobble_mode =
+                    listen_core::settings::ScrobbleMode::Percentage;
+                let mut song = demo::album_songs(0).remove(0);
+                song.duration = Duration::from_secs(40);
+                s.queue.set(vec![song], 0);
+                s.config.settings.lyrics.sources.clear(); // nothing is asked for on the internet
+                let told = listening_server(&mut s);
+                let start = s.start_current();
+                settle(&mut s, start);
+                heard_through(&mut s, 0..=at, events(at));
+                assert_eq!(s.playback.position, Duration::from_secs(at), "{way} at {at}: goes on there");
+                heard_through(&mut s, at..=40, vec![]);
+                assert_eq!(*told.lock().unwrap(), [false, true], "{way} at {at}");
+                assert_eq!(s.history.entries.len(), 1, "{way} at {at}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_song_that_goes_on_after_a_wait_or_from_its_other_copy_counts_once() {
+        let mut s = live_on_long_songs(1);
+        s.config.settings.playback.scrobble_at_secs = 10;
+        stream_event(&mut s, PlayerEvent::Position(Duration::ZERO));
+        let counted = |s: &mut Listen, from: u64| {
+            resolved(s);
+            stream_event(s, PlayerEvent::Restarted);
+            for at in from..=from + 20 {
+                stream_event(s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+            s.history.entries.len()
+        };
+        assert_eq!(counted(&mut s, 0), 1);
+        // mpv was loaded anew: Play goes on at the place.
+        s.wait_at(Duration::from_secs(20));
+        assert_eq!(press_play(&mut s), Some(Duration::from_secs(20)));
+        assert_eq!(counted(&mut s, 20), 1);
+        // Started again by hand: another play.
+        let _ = s.start_current();
+        assert_eq!(counted(&mut s, 0), 2);
+        // A finished song played again as well.
+        stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(300)));
+        ended(&mut s);
+        assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+        assert_eq!(counted(&mut s, 0), 3);
+    }
+
+    #[test]
+    fn each_lap_of_repeat_one_counts() {
+        let mut s = live_on_long_songs(1);
+        s.queue.repeat = Repeat::One;
+        s.config.settings.playback.scrobble_at_secs = 10;
+        resolved(&mut s);
+        stream_event(&mut s, PlayerEvent::Restarted);
+        for lap in 1..=3 {
+            for at in 0..=20 {
+                stream_event(&mut s, PlayerEvent::Position(Duration::from_secs(at)));
+            }
+            assert_eq!(s.history.entries.len(), lap);
+            let end = Duration::from_secs(300);
+            stream_event(&mut s, PlayerEvent::Finished { at: end, length: None });
+            stream_event(&mut s, PlayerEvent::Advanced);
+        }
+    }
+
     #[test]
     fn the_heart_and_the_stars_leave_the_song_under_a_station_alone() {
         use crate::app::fullscreen_state::FullscreenMsg;
