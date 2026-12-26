@@ -965,6 +965,7 @@
 "Loading favorite artists failed: {}": "Error al cargar los artistas favoritos: {}",
 "Loading favorites failed: {}": "Error al cargar los favoritos: {}",
 "Loading genres failed: {}": "Error al cargar los géneros: {}",
+"Loading Home failed: {}": "Error al cargar el inicio: {}",
 "Loading playlists failed: {}": "Error al cargar las listas de reproducción: {}",
 "Loading more details…": "Cargando más detalles…",
 "Loading more…": "Cargando más…",

@@ -982,6 +982,7 @@
 "Loading favorite artists failed: {}": "Încărcarea artiștilor favoriți a eșuat: {}",
 "Loading favorites failed: {}": "Încărcarea favoritelor a eșuat: {}",
 "Loading genres failed: {}": "Încărcarea genurilor a eșuat: {}",
+"Loading Home failed: {}": "Încărcarea paginii de pornire a eșuat: {}",
 "Loading playlists failed: {}": "Încărcarea listelor de redare a eșuat: {}",
 "Loading more details…": "Se încarcă mai multe detalii…",
 "Loading more…": "Se încarcă mai multe…",

@@ -3,9 +3,7 @@
 //! featured genres. The source's own feed (YouTube Music's Quick picks,
 //! mixes, ...) is shown first, its shelves page like the others.
 
-use super::{
-    album_cover, cover_on, data_label, data_label_w, ellipsize_px, icon, label, label_w, song_cover,
-};
+use super::{album_cover, cover_on, data_label, data_label_w, ellipsize_px, icon, label_w, song_cover};
 use crate::app::home::{HomeMsg, RowId, Section, SectionRow, can_next, section_list, slide_offsets};
 use crate::app::menu::MenuTarget;
 use crate::app::{Listen, Message, Route};
@@ -61,12 +59,13 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     }
 
     if !any {
-        let text = if state.library.home_loaded || !h.rows.is_empty() {
-            "Your library looks empty."
-        } else {
-            "Loading…"
+        let loading = !state.library.home_loaded || h.rows.values().any(|r| r.loading);
+        let text = match &h.failed {
+            Some(e) => crate::i18n::trf("Loading Home failed: {}", &[e]),
+            None if loading => crate::i18n::tr("Loading…").into(),
+            None => crate::i18n::tr("Your library looks empty.").into(),
         };
-        page = page.push(label(text, metrics::font_md(), t.muted));
+        page = page.push(data_label(text, metrics::font_md(), t.muted));
     }
     let page = page
         .padding(Padding {

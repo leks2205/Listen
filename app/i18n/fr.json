@@ -961,6 +961,7 @@
 "Loading favorite artists failed: {}": "Échec du chargement des artistes favoris : {}",
 "Loading favorites failed: {}": "Échec du chargement des favoris : {}",
 "Loading genres failed: {}": "Échec du chargement des genres : {}",
+"Loading Home failed: {}": "Échec du chargement de l'accueil : {}",
 "Loading playlists failed: {}": "Échec du chargement des listes de lecture : {}",
 "Loading more details…": "Chargement de plus de détails…",
 "Loading more…": "Chargement de la suite…",

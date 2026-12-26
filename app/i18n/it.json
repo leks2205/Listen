@@ -963,6 +963,7 @@
 "Loading favorite artists failed: {}": "Caricamento degli artisti preferiti non riuscito: {}",
 "Loading favorites failed: {}": "Caricamento dei preferiti non riuscito: {}",
 "Loading genres failed: {}": "Caricamento dei generi non riuscito: {}",
+"Loading Home failed: {}": "Caricamento della Home non riuscito: {}",
 "Loading playlists failed: {}": "Caricamento delle playlist non riuscito: {}",
 "Loading more details…": "Caricamento di altri dettagli…",
 "Loading more…": "Caricamento di altri elementi…",

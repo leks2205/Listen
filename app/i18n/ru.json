@@ -972,6 +972,7 @@
 "Loading favorite artists failed: {}": "Не удалось загрузить любимых исполнителей: {}",
 "Loading favorites failed: {}": "Не удалось загрузить избранное: {}",
 "Loading genres failed: {}": "Не удалось загрузить жанры: {}",
+"Loading Home failed: {}": "Не удалось загрузить главную страницу: {}",
 "Loading playlists failed: {}": "Не удалось загрузить плейлисты: {}",
 "Loading more details…": "Загрузка подробностей…",
 "Loading more…": "Загрузка…",

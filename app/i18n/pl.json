@@ -1006,6 +1006,7 @@
 "Loading favorite artists failed: {}": "Nie udało się wczytać ulubionych wykonawców: {}",
 "Loading favorites failed: {}": "Nie udało się wczytać ulubionych: {}",
 "Loading genres failed: {}": "Nie udało się wczytać gatunków: {}",
+"Loading Home failed: {}": "Nie udało się wczytać strony głównej: {}",
 "Loading playlists failed: {}": "Nie udało się wczytać playlist: {}",
 "Loading more details…": "Wczytywanie dodatkowych szczegółów…",
 "Loading more…": "Wczytywanie kolejnych…",

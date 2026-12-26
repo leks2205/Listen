@@ -816,6 +816,7 @@
 "Loading favorite artists failed: {}": "즐겨찾는 아티스트를 불러오지 못했습니다: {}",
 "Loading favorites failed: {}": "즐겨찾기를 불러오지 못했습니다: {}",
 "Loading genres failed: {}": "장르를 불러오지 못했습니다: {}",
+"Loading Home failed: {}": "홈을 불러오지 못했습니다: {}",
 "Loading playlists failed: {}": "플레이리스트를 불러오지 못했습니다: {}",
 "Loading more details…": "세부 정보를 더 불러오는 중…",
 "Loading more…": "더 불러오는 중…",

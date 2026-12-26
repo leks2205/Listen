@@ -944,6 +944,7 @@
 "Loading favorite artists failed: {}": "पसंदीदा कलाकार लोड करना विफल रहा: {}",
 "Loading favorites failed: {}": "पसंदीदा लोड करना विफल रहा: {}",
 "Loading genres failed: {}": "जॉनर लोड करना विफल रहा: {}",
+"Loading Home failed: {}": "होम लोड करना विफल रहा: {}",
 "Loading playlists failed: {}": "प्लेलिस्ट लोड करना विफल रहा: {}",
 "Loading more details…": "और विवरण लोड हो रहे हैं…",
 "Loading more…": "और लोड हो रहा है…",

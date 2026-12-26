@@ -475,3 +475,36 @@ fn a_list_ends_when_the_server_has_nothing_new_whatever_total_it_names() {
         assert_eq!(asked(&nd), [format!("{what} 0"), format!("{what} {page}")], "{route:?}");
     }
 }
+
+#[test]
+fn home_says_why_it_is_empty_and_loads_when_it_is_opened_again() {
+    let (mut s, [nd]) = app(["nd"]);
+    s.library = Default::default();
+    // The rows are asked for, but not there yet.
+    let _late = s.update(Message::Navigate(Route::Home));
+    assert!(shows(&s, "Loading…") && !shows(&s, "Your library looks empty."));
+
+    s.library = Default::default();
+    down(&nd, true);
+    open(&mut s, Route::Home);
+    assert!(shows(&s, "Loading Home failed: down") && !shows(&s, "Your library looks empty."));
+    let requests = |server: &Server| std::mem::take(&mut *server.asked.lock().unwrap()).len();
+    let first = requests(&nd);
+    // Once per visit: nothing asks by itself.
+    send(&mut s, Message::Tick);
+    assert_eq!(requests(&nd), 0);
+    open(&mut s, Route::Albums);
+    requests(&nd);
+    open(&mut s, Route::Home);
+    assert!((1..=first).contains(&requests(&nd)));
+
+    down(&nd, false);
+    open(&mut s, Route::Albums);
+    open(&mut s, Route::Home);
+    assert!(shows(&s, "nd Album 0000") && shows(&s, "nd Rock"), "{:?}", nd.asked.lock().unwrap());
+    assert!(!shows(&s, "Loading Home failed: down"));
+    requests(&nd);
+    open(&mut s, Route::Albums);
+    open(&mut s, Route::Home);
+    assert_eq!(requests(&nd), 0, "everything is there");
+}

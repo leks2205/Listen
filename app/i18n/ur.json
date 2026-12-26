@@ -1028,6 +1028,7 @@
 "Loading favorite artists failed: {}": "پسندیدہ فنکار لوڈ کرنا ناکام: {}",
 "Loading favorites failed: {}": "پسندیدہ لوڈ کرنا ناکام: {}",
 "Loading genres failed: {}": "اصناف لوڈ کرنا ناکام: {}",
+"Loading Home failed: {}": "ہوم لوڈ نہیں ہو سکا: {}",
 "Loading playlists failed: {}": "پلے لسٹس لوڈ کرنا ناکام: {}",
 "Loading more details…": "مزید تفصیلات لوڈ ہو رہی ہیں…",
 "Loading more…": "مزید لوڈ ہو رہا ہے…",

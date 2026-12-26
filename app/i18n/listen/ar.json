@@ -908,6 +908,7 @@
 "Loading favorite artists failed: {}": "فشل تحميل الفنانين المفضلين: {}",
 "Loading favorites failed: {}": "فشل تحميل المفضلة: {}",
 "Loading genres failed: {}": "فشل تحميل الأنواع: {}",
+"Loading Home failed: {}": "فشل تحميل الصفحة الرئيسية: {}",
 "Loading playlists failed: {}": "فشل تحميل قوائم التشغيل: {}",
 "Loading more details…": "جارٍ تحميل مزيد من التفاصيل…",
 "Loading more…": "جارٍ تحميل المزيد…",

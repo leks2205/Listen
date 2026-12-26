@@ -196,6 +196,8 @@ pub struct HomeState {
     pub genres: Vec<Genre>,
     pub genres_loaded: bool,
     pub feature: Feature,
+    /// Why something of the page could not be loaded; opening the page asks for that again.
+    pub failed: Option<String>,
     wheel_at: Option<Instant>,
 }
 
@@ -317,6 +319,8 @@ pub enum HomeMsg {
     /// Shift + mouse wheel over a carousel.
     Wheel(RowId, f32, usize),
     Refresh(Section),
+    /// The source's feed did not come (with what else belongs above the rows).
+    FeedFailed(Vec<HomeShelf>, String),
     FeatureLoaded {
         generation: u64,
         start: usize,
@@ -353,14 +357,22 @@ impl Listen {
                         None => None,
                     }
                 };
-                let (mut shelves, radar) = tokio::join!(feed_shelves(source), shelf);
+                let (feed, radar) = tokio::join!(feed_shelves(source), shelf);
+                let (mut shelves, failed) = match feed {
+                    Ok(shelves) => (shelves, None),
+                    Err(e) => (Vec::new(), Some(e)),
+                };
                 if let Some(radar) = radar {
                     shelves.insert(0, radar);
                 }
-                shelves
+                (shelves, failed)
             },
-            self.scoped(Message::HomeLoaded),
+            self.scoped(|(shelves, failed)| match failed {
+                None => Message::HomeLoaded(shelves),
+                Some(e) => Message::Home(HomeMsg::FeedFailed(shelves, e)),
+            }),
         );
+        self.library.home_state.failed = None;
         let mut tasks = vec![feed];
         let sections: Vec<Section> =
             self.config.settings.home.sections.iter().filter_map(|k| Section::from_key(k)).collect();
@@ -374,11 +386,12 @@ impl Listen {
     }
 
     /// The Home page is shown: load it the first time; later only what is missing (the feature carousel when
-    /// it was switched on, rows that had not come when the server was left).
+    /// it was switched on, rows that failed or had not come when the server was left).
     pub(super) fn home_enter(&mut self) -> Task<Message> {
         if !self.library.home_loaded {
             return self.load_home();
         }
+        self.library.home_state.failed = None;
         let f = &self.library.home_state.feature;
         let mut tasks = Vec::new();
         if self.config.settings.home.feature && f.albums.is_empty() && !f.loading && !f.done {
@@ -607,7 +620,8 @@ impl Listen {
                     return Task::none();
                 }
                 row.loading = false;
-                row.loaded = true;
+                // A first page that failed is asked for again when the page is opened, a later one by the arrow.
+                row.loaded |= result.is_ok();
                 match result {
                     Ok(items) => {
                         let got = items.len();
@@ -652,7 +666,7 @@ impl Listen {
                     }
                     Err(e) => {
                         tracing::warn!("home row {}: {e}", section.title());
-                        row.done = true;
+                        self.library.home_state.failed = Some(e);
                     }
                 }
             }
@@ -668,6 +682,13 @@ impl Listen {
                 }
             }
             HomeMsg::Refresh(section) => return self.refresh_section(section),
+            HomeMsg::FeedFailed(shelves, e) => {
+                let task = self.update(Message::HomeLoaded(shelves));
+                // Opening the page starts it over.
+                self.library.home_loaded = false;
+                self.library.home_state.failed = Some(e);
+                return task;
+            }
             HomeMsg::FeatureLoaded { generation, start, result } => {
                 let f = &mut self.library.home_state.feature;
                 if f.generation != generation {
@@ -694,7 +715,7 @@ impl Listen {
                     }
                     Err(e) => {
                         tracing::warn!("home feature: {e}");
-                        f.done = true;
+                        self.library.home_state.failed = Some(e);
                     }
                 }
             }
@@ -712,14 +733,17 @@ impl Listen {
             }
             HomeMsg::Genres(result) => {
                 let state = &mut self.library.home_state;
-                state.genres_loaded = true;
+                state.genres_loaded = result.is_ok();
                 match result {
                     Ok(mut genres) => {
                         use rand::seq::SliceRandom;
                         genres.shuffle(&mut rand::rng());
                         state.genres = genres;
                     }
-                    Err(e) => tracing::warn!("home genres: {e}"),
+                    Err(e) => {
+                        tracing::warn!("home genres: {e}");
+                        state.failed = Some(e);
+                    }
                 }
             }
             HomeMsg::PlayGenre(name) => {
@@ -756,24 +780,30 @@ impl Listen {
 }
 
 /// The source's own feed, asked again when the first answer is empty or does not come.
-async fn feed_shelves(source: Arc<dyn MusicSource>) -> Vec<HomeShelf> {
-    let mut last = Vec::new();
+async fn feed_shelves(source: Arc<dyn MusicSource>) -> Result<Vec<HomeShelf>, String> {
+    let mut last = Ok(Vec::new());
     for attempt in 1..=2 {
         if attempt > 1 {
             tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
         }
         match tokio::time::timeout(HOME_FEED_TIMEOUT, source.home()).await {
-            Ok(Ok(shelves)) if !shelves.is_empty() => return shelves,
+            Ok(Ok(shelves)) if !shelves.is_empty() => return Ok(shelves),
             Ok(Ok(shelves)) => {
                 tracing::info!("home feed: {} shelves (attempt {attempt})", shelves.len());
-                last = shelves;
+                last = Ok(shelves);
             }
             Ok(Err(listen_source::SourceError::Unsupported)) => return last,
-            Ok(Err(e)) => tracing::warn!("home feed: {e} (attempt {attempt})"),
-            Err(_) => tracing::warn!(
-                "home feed: no answer within {} s (attempt {attempt})",
-                HOME_FEED_TIMEOUT.as_secs()
-            ),
+            Ok(Err(e)) => {
+                tracing::warn!("home feed: {e} (attempt {attempt})");
+                last = Err(err(e));
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "home feed: no answer within {} s (attempt {attempt})",
+                    HOME_FEED_TIMEOUT.as_secs()
+                );
+                last = Err(e.to_string());
+            }
         }
     }
     last
