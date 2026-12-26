@@ -126,6 +126,18 @@ pub fn leaves_https(from: &str, to: &str) -> bool {
 /// Why a redirect is not followed ([`leaves_https`]).
 pub const LEAVES_HTTPS: &str = "the server sends on from https to http";
 
+/// For every client that opens a server's addresses: redirects are followed like reqwest does, except from
+/// https to http.
+pub fn redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|hop| {
+        let from = hop.previous().last();
+        if from.is_some_and(|from| leaves_https(from.as_str(), hop.url().as_str())) {
+            return hop.error(LEAVES_HTTPS);
+        }
+        reqwest::redirect::Policy::default().redirect(hop)
+    })
+}
+
 pub type Result<T> = std::result::Result<T, SourceError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

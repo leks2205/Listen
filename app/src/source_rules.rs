@@ -171,6 +171,32 @@ fn every_http_client_sends_the_listen_user_agent() {
     assert!(found.is_empty(), "add .user_agent(listen_core::USER_AGENT) to: {found:?}");
 }
 
+/// A server's addresses carry its token, so a client that opens them never goes on from https to http.
+#[test]
+fn every_client_of_a_server_stays_on_https() {
+    const CLIENTS: [&str; 4] = [
+        "app/src/",
+        "crates/listen-subsonic/src/",
+        "crates/listen-jellyfin/src/",
+        "crates/listen-dlna/src/proxy.rs",
+    ];
+    let mut found = Vec::new();
+    for (path, src) in workspace_sources() {
+        if !CLIENTS.iter().any(|c| path.starts_with(c)) {
+            continue;
+        }
+        for (at, _) in src.match_indices("Client::builder()") {
+            let chain = &src[at..];
+            let chain = &chain[..chain.find("\n}").unwrap_or(chain.len())];
+            let chain = &chain[..chain.find(".build()").unwrap_or(chain.len())];
+            if !chain.contains(".redirect(listen_source::redirect_policy())") {
+                found.push(place(&path, &src, at));
+            }
+        }
+    }
+    assert!(found.is_empty(), "add .redirect(listen_source::redirect_policy()) to: {found:?}");
+}
+
 /// yt-dlp is asked for stream URLs (`-g`) only by `listen_ytmusic::ytdlp` (`YtDlp::stream_url`).
 #[test]
 fn only_ytdlp_rs_asks_yt_dlp_for_stream_urls() {

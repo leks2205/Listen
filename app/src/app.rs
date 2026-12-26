@@ -1202,11 +1202,13 @@ impl Listen {
 
         let http = reqwest::Client::builder()
             .user_agent(listen_core::USER_AGENT)
+            .redirect(listen_source::redirect_policy())
             .connect_timeout(Duration::from_secs(10))
             .build()
             .expect("http client");
         let insecure_http = reqwest::Client::builder()
             .user_agent(listen_core::USER_AGENT)
+            .redirect(listen_source::redirect_policy())
             .connect_timeout(Duration::from_secs(10))
             .danger_accept_invalid_certs(true)
             .build()

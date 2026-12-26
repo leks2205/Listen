@@ -507,6 +507,7 @@ pub fn binary_reports(binary: &Path, version: &Version) -> Result<(), String> {
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(listen_core::USER_AGENT)
+        .redirect(listen_source::redirect_policy())
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(60))
         .build()
