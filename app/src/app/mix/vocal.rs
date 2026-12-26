@@ -168,6 +168,20 @@ mod tests {
     use listen_core::model::LyricLine;
 
     #[test]
+    fn cleared_lyrics_are_not_looked_up_for_mixing() {
+        use crate::app::lyrics_state::LyricsMsg;
+        use crate::app::test_server::{connected, song};
+        let (mut s, _) = connected(&[]);
+        s.queue.set(vec![song("1")], 0);
+        let key = Listen::server_song_key(&song("1"));
+        let _ = s.update(Message::Lyrics(LyricsMsg::Clear));
+        assert!(s.mix_lyrics_fetch(song("1"), key.clone(), 200.0).is_none());
+        assert!(s.mix_lyrics_fetch(song("2"), "nd:2".into(), 200.0).is_some());
+        let _ = s.update(Message::Lyrics(LyricsMsg::Refresh));
+        assert!(s.mix_lyrics_fetch(song("1"), key, 200.0).is_some());
+    }
+
+    #[test]
     fn maps_come_from_synced_lyrics_only() {
         let line = |t: u64, s: &str| LyricLine::new(Some(Duration::from_secs(t)), s);
         let mut l = Lyrics {
