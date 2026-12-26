@@ -729,6 +729,17 @@ mod tests {
         assert!(!s.playback.playing && s.playback.idle, "idle: whatever gets queued next starts");
     }
 
+    #[test]
+    fn the_wait_for_a_djs_songs_begins_when_the_queue_ends() {
+        let mut s = boot();
+        let songs = demo::album_songs(0);
+        s.queue.set(songs.clone(), songs.len() - 1);
+        // They failed to come yesterday, and the music was paused since.
+        (s.autodj_fails, s.autodj_failing.clock) = (1, SystemTime::now() - Duration::from_secs(20 * 3600));
+        fail_ladder(&mut s);
+        assert!(s.playback.idle && !s.waited_enough_for_dj(), "{:?}", messages(&s));
+    }
+
     // ---- nothing loaded in mpv ----------------------------------------------------------
 
     /// The app as it really runs (not demo mode): a deck that takes commands, the first song playing.

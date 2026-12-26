@@ -3236,6 +3236,7 @@ impl Listen {
         self.playback.idle = true;
         self.playback.halt();
         self.dj_queue_ended();
+        self.autodj_fails = 0; // the wait for a DJ's songs begins now
         stop
     }
 
