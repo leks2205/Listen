@@ -338,3 +338,18 @@ fn only_the_newest_connect_counts() {
     assert_eq!(state.config.active_server, Some(ServerId("b".into())));
     assert!(!state.connecting && !state.sources.contains_key(&a));
 }
+
+/// A server that is still being connected in the background is waited for, not connected a second time.
+#[test]
+fn choosing_a_connecting_server_waits_for_it() {
+    let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
+    state.config.servers = vec![local("a"), local("b")];
+    let (a, b) = (ServerId("a".into()), ServerId("b".into()));
+    let _ = state.update(Message::Connected(a, Ok(SourceHandle(source("a")))));
+    let _ = state.update(Message::RescanServer(b.clone(), false));
+    let _ = (state.update(Message::SwitchServer(b.clone())), state.update(Message::SwitchServer(b.clone())));
+    assert!(state.connecting && state.still_connecting(&b));
+    let _ = state.update(Message::ConnectDone(1, b.clone(), Ok(SourceHandle(source("b")))));
+    assert_eq!(state.config.active_server, Some(b.clone()));
+    assert!(!state.connecting && !state.still_connecting(&b));
+}

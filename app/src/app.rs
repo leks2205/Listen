@@ -4479,6 +4479,10 @@ impl Listen {
                 if let Some(source) = self.sources.get(&id).cloned() {
                     return self.activate(id, source);
                 }
+                if self.still_connecting(&id) {
+                    self.connect_begins(&id);
+                    return Task::none();
+                }
                 return self.connect_server(id);
             }
             Message::AddServer => {
