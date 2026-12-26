@@ -1,7 +1,38 @@
 //! Raw (Open)Subsonic JSON types. Everything optional — servers differ a lot.
 
 use serde::Deserialize;
+use serde::de::{DeserializeOwned, Deserializer, Error};
+use serde_json::Value;
 
+/// A field with a wrong or `null` value is a missing one, so an odd song never costs the page it is on. A
+/// list or an object that does not fit is still an error: it would look like an empty one.
+fn forgiving<'de, D: Deserializer<'de>, T: Default + DeserializeOwned>(from: D) -> Result<T, D::Error> {
+    let value = Value::deserialize(from)?;
+    let error = match T::deserialize(&value) {
+        Ok(field) => return Ok(field),
+        Err(e) => e,
+    };
+    Ok(match &value {
+        Value::Array(_) | Value::Object(_) => return Err(D::Error::custom(error)),
+        // An id as a number, or a length with a fraction.
+        Value::Number(n) => {
+            let whole = n.as_f64().filter(|f| *f >= 0.0).map(|f| Value::from(f as u64));
+            let other = [whole, Some(Value::from(n.to_string()))];
+            other.into_iter().flatten().find_map(|v| T::deserialize(v).ok()).unwrap_or_default()
+        }
+        _ => T::default(),
+    })
+}
+
+/// Structs of [`forgiving`] fields.
+macro_rules! forgiving {
+    ($($(#[$of:meta])* pub struct $name:ident { $($(#[$at:meta])* pub $field:ident: $is:ty,)* })*) => {$(
+        $(#[$of])*
+        pub struct $name { $($(#[$at])* #[serde(deserialize_with = "forgiving")] pub $field: $is,)* }
+    )*};
+}
+
+forgiving! {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct IdName {
@@ -232,7 +263,7 @@ pub struct Directory {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct MusicFolder {
-    pub id: serde_json::Value,
+    pub id: Value,
     pub name: Option<String>,
 }
 
@@ -261,4 +292,5 @@ pub struct StructuredLyrics {
 #[serde(rename_all = "camelCase", default)]
 pub struct LyricsList {
     pub structured_lyrics: Vec<StructuredLyrics>,
+}
 }
