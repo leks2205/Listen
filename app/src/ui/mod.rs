@@ -344,7 +344,8 @@ pub fn mode_glyph<'a>(
 }
 
 pub fn icon<'a>(icon: Icon, size: f32, color: Color) -> Element<'a, Message> {
-    svg(icon.handle()).width(size).height(size).style(style::icon_color(color)).into()
+    // iced colours the glyph but leaves the colour's own opacity out.
+    svg(icon.handle()).width(size).height(size).style(style::icon_color(color)).opacity(color.a).into()
 }
 
 /// 1px vertical structural divider.

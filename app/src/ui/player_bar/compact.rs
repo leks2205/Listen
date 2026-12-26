@@ -96,9 +96,10 @@ pub fn view(state: &Listen) -> Element<'_, Message> {
     let has_track = current.is_some() && !state.radio_active();
 
     let ctl = |glyph: Icon, msg: Message, label: &str, action: &str| {
+        let color = if has_track { t.foreground } else { style::dimmed(t) };
         tip(
             state,
-            button(container(icon(glyph, metrics::font_xl(), t.foreground)).center(Length::Fill))
+            button(container(icon(glyph, metrics::font_xl(), color)).center(Length::Fill))
                 .width(metrics::CONTROL)
                 .height(metrics::CONTROL)
                 .padding(0)

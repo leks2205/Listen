@@ -81,9 +81,10 @@ pub(crate) fn next_album_button<'a>(
 ) -> Element<'a, Message> {
     let t = state.tokens;
     let enabled = state.queue.current().is_some() && !state.radio_active();
+    let color = if enabled { t.foreground } else { style::dimmed(t) };
     let glyph = row![
-        icon(Icon::LuSkipForward, icon_size * 0.8, t.foreground),
-        icon(Icon::RiAlbumLine, icon_size * 0.55, t.foreground)
+        icon(Icon::LuSkipForward, icon_size * 0.8, color),
+        icon(Icon::RiAlbumLine, icon_size * 0.55, color)
     ]
     .spacing(0)
     .align_y(Alignment::End);
@@ -152,6 +153,10 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
     // A radio stream has only Stop and Play (Feishin `isRadioActive`).
     let has_track = state.queue.current().is_some() && !radio;
 
+    let glyph_color = |active: bool, enabled: bool| {
+        let color = if active { t.primary } else { t.foreground };
+        if enabled { color } else { style::alpha(color, 0.4) }
+    };
     let ctl_if = |glyph: Icon,
                   icon_size: f32,
                   active: bool,
@@ -161,15 +166,12 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
                   action: Option<&str>| {
         tip_raw(
             state,
-            button(
-                container(icon(glyph, icon_size, if active { t.primary } else { t.foreground }))
-                    .center(Length::Fill),
-            )
-            .width(metrics::CONTROL)
-            .height(metrics::CONTROL)
-            .padding(0)
-            .style(style::icon_button(t, active))
-            .on_press_maybe(enabled.then_some(msg)),
+            button(container(icon(glyph, icon_size, glyph_color(active, enabled))).center(Length::Fill))
+                .width(metrics::CONTROL)
+                .height(metrics::CONTROL)
+                .padding(0)
+                .style(style::icon_button(t, active))
+                .on_press_maybe(enabled.then_some(msg)),
             label,
             action,
             Position::Top,
@@ -225,12 +227,8 @@ pub(super) fn view(state: &Listen, width: f32, squeeze: u8) -> Element<'_, Messa
             tip_raw(
                 state,
                 button(
-                    container(crate::ui::mode_glyph(
-                        mode,
-                        size,
-                        if active { t.primary } else { t.foreground },
-                    ))
-                    .center(Length::Fill),
+                    container(crate::ui::mode_glyph(mode, size, glyph_color(active, !radio)))
+                        .center(Length::Fill),
                 )
                 .width(metrics::CONTROL)
                 .height(metrics::CONTROL)
