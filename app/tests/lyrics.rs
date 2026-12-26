@@ -258,6 +258,16 @@ fn export_dialog_previews_lrc_and_txt() {
     assert!(has_text(&s, "Synchronized (.lrc)"));
     let e = s.lyrics_ui.export.as_ref().unwrap();
     assert!(e.text().starts_with("[ar:") && e.text().contains("[00:00.50]Neon lights across the bay"));
+    // A long file name wraps inside the dialog.
+    s.lyrics_ui.export.as_mut().unwrap().name = "A very long title ".repeat(10);
+    let line =
+        format!("Saved to the Downloads folder as {}", s.lyrics_ui.export.as_ref().unwrap().file_name());
+    for width in [1400.0, 700.0] {
+        let _gpu = common::gpu();
+        let mut ui = Simulator::with_size(common::iced_settings(), iced::Size::new(width, 800.0), s.view());
+        let at = ui.find(line.as_str()).unwrap().bounds();
+        assert!(at.width <= 560.0 && at.height > 30.0, "{width}: {at:?}");
+    }
     let _ = s.update(Message::Lyrics(LyricsMsg::ExportSynced(false)));
     let e = s.lyrics_ui.export.as_ref().unwrap();
     assert!(e.text().starts_with("Neon lights across the bay\n"));

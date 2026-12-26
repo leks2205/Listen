@@ -759,7 +759,9 @@ fn export_dialog(state: &Listen) -> Option<(Element<'_, Message>, Vec<Element<'_
     .width(Length::Fill);
     let body = column![
         options,
-        label(format!("Saved to the Downloads folder as {}", e.file_name()), metrics::font_sm(), t.muted),
+        label(format!("Saved to the Downloads folder as {}", e.file_name()), metrics::font_sm(), t.muted)
+            .width(Length::Fill)
+            .wrapping(iced::widget::text::Wrapping::WordOrGlyph),
         preview
     ]
     .spacing(metrics::space_md())
