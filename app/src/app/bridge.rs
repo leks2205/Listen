@@ -249,7 +249,6 @@ impl Listen {
         } else {
             tracing::info!("bridge “{title}” reached the end of its stretch unmixed; next song");
         }
-        self.queue.advance();
-        Some(Task::batch([cancel, self.start_current()]))
+        Some(Task::batch([cancel, self.start_following()]))
     }
 }

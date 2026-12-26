@@ -413,6 +413,8 @@ impl Listen {
         if self.queue.repeat == listen_core::queue::Repeat::One
             || self.mix.skip == Some((cur.uid, next.uid))
             || self.decks.idle_player().is_none()
+            // The timer pauses between the two: the song plays to its end, the next one waits at 0:00.
+            || self.sleep_stops_before(Some(&next.song))
         {
             return Task::none();
         }
@@ -629,6 +631,9 @@ impl Listen {
                 || self.dj_between_before(self.mix.in_uid))
         {
             return self.mix_cancel("the next song changed");
+        }
+        if !self.mix.handed_over && self.sleep_stops_before(self.queue.peek_next().map(|i| &i.song)) {
+            return self.mix_cancel("the sleep timer stops after this song");
         }
         let out_t = self.deck_now(out_deck);
         let out_speed = self.mix.speed[out_deck];
