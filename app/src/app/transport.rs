@@ -192,8 +192,9 @@ impl Listen {
         if at + END_TOLERANCE >= length || self.dlna_casting() || self.dj_airing() {
             return false;
         }
-        let again =
-            self.retried.is_some_and(|(uid, _, from)| uid == item.uid && at <= from + Duration::from_secs(2));
+        let again = self
+            .retried
+            .is_some_and(|(uid, _, from)| uid == item.uid && at.abs_diff(from) <= Duration::from_secs(2));
         !again || at < Duration::from_secs(10)
     }
 
@@ -201,6 +202,10 @@ impl Listen {
     pub(super) fn go_on_after_break(&mut self) -> Task<Message> {
         // Not the last report: that may be the next song's.
         self.playback.position = self.playback.finished.take().unwrap_or_default().0;
+        // An earlier lap can have failed further on.
+        if let Some((_, _, from)) = &mut self.retried {
+            *from = self.playback.position;
+        }
         let uid = self.queue.current().map(|i| i.uid);
         let task = self.playback_failed("the stream ended early".into());
         self.broken_off = (self.queue.current().map(|i| i.uid) == uid).then_some(self.play_token);
@@ -1792,6 +1797,16 @@ mod tests {
         assert_eq!((title(&s), s.playback.playing, s.sleep_timer.is_none()), (next, false, true));
         resolved(&mut s);
         assert_eq!((s.playback.playing, s.restored), (false, Some(Duration::ZERO)));
+    }
+
+    #[test]
+    fn a_song_that_is_cut_on_a_later_lap_goes_on_where_it_was() {
+        let mut s = live_on_long_songs(1);
+        s.queue.repeat = Repeat::One;
+        heard_until(&mut s, 100);
+        heard_until(&mut s, 100); // that is its end
+        heard_until(&mut s, 50);
+        assert_eq!(s.resume_at, Some((s.play_token, Duration::from_secs(50))));
     }
 
     #[test]
