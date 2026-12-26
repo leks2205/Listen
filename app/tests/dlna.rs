@@ -365,6 +365,110 @@ fn a_device_that_vanishes_hands_playback_back() {
     assert!(!s.dlna_casting());
 }
 
+/// Next while casting to a device that takes the song but cannot fetch it, and says STOPPED.
+fn a_song_that_does_not_start() -> (Listen, FakeRenderer) {
+    let (mut s, fake) = connected(plain());
+    common::settle(&mut s, Message::Next, 4, run);
+    fake.state().state = "STOPPED";
+    (s, fake)
+}
+
+fn poll(s: &mut Listen) {
+    common::settle(s, Message::Dlna(DlnaMsg::Poll), 4, run);
+}
+
+#[test]
+fn a_song_the_device_cannot_fetch_does_not_show_as_playing_for_ever() {
+    let failed =
+        |s: &Listen| s.overlay.toasts.iter().filter(|t| t.message.contains("could not play")).count();
+    let (mut s, fake) = a_song_that_does_not_start();
+    let song = s.queue.current().map(|i| i.uid);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(25));
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (true, 0), "a slow stream may still begin");
+    let stops = |fake: &FakeRenderer| fake.actions().iter().filter(|a| *a == "Stop").count();
+    let before = stops(&fake);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(31));
+    poll(&mut s);
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (false, 1));
+    assert_eq!(stops(&fake), before + 1, "it must not begin later on its own");
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    // The server is back: Play hands the song over again.
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    assert_eq!((s.playback.playing, fake.state().state), (true, "PLAYING"));
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!(fake.actions().iter().filter(|a| *a == "SetAVTransportURI").count(), 3);
+
+    // Stopped by hand it says nothing, and Play gets the full time to begin.
+    common::settle(&mut s, Message::Stop, 4, run);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(60));
+    poll(&mut s);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_eq!((s.playback.playing, failed(&s)), (true, 1));
+}
+
+#[test]
+fn a_song_that_begins_after_listen_gave_up_shows_as_playing_and_goes_on_at_its_end() {
+    let (mut s, fake) = a_song_that_does_not_start();
+    let song = s.queue.current().map(|i| i.uid);
+    s.dlna_loaded_ago_for_test(Duration::from_secs(31));
+    poll(&mut s);
+    assert!(!s.playback.playing);
+    // The device did not care about the stop.
+    fake.state().state = "PLAYING";
+    poll(&mut s);
+    assert!(s.playback.playing);
+    // It can be paused and goes on, without a new hand-over.
+    let loads = |fake: &FakeRenderer| fake.actions().iter().filter(|a| *a == "SetAVTransportURI").count();
+    let before = loads(&fake);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    assert_eq!((s.playback.playing, fake.state().state), (false, "PAUSED_PLAYBACK"));
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    assert_eq!((s.playback.playing, fake.state().state), (true, "PLAYING"));
+    assert_eq!(loads(&fake), before);
+    // Its end is an end.
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_ne!(s.queue.current().map(|i| i.uid), song);
+    assert!(s.playback.playing);
+}
+
+#[test]
+fn a_device_that_stops_during_a_pause_keeps_the_song() {
+    let (mut s, fake) = connected(plain());
+    poll(&mut s);
+    s.dlna_settle_for_test();
+    let song = s.queue.current().map(|i| i.uid);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    poll(&mut s);
+    // It goes to sleep.
+    fake.state().state = "STOPPED";
+    fake.state().position = 0;
+    poll(&mut s);
+    poll(&mut s);
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::from_secs(40)));
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    assert_eq!(fake.state().state, "PLAYING");
+    assert_eq!(fake.state().position, 40, "it goes on where it was");
+    assert_eq!(s.queue.current().map(|i| i.uid), song);
+
+    // Paused in the last moment, the song is over all the same: the next one waits.
+    s.dlna_settle_for_test();
+    fake.state().position = 203;
+    poll(&mut s);
+    common::settle(&mut s, Message::TogglePlay, 4, run);
+    fake.state().state = "STOPPED";
+    poll(&mut s);
+    assert_ne!(s.queue.current().map(|i| i.uid), song);
+    assert_eq!((s.playback.playing, s.playback.position), (false, Duration::ZERO));
+}
+
 /// The messages on screen that name a problem with the device.
 fn device_errors(s: &Listen) -> Vec<String> {
     let texts = s.overlay.toasts.iter().map(|t| t.message.clone());

@@ -702,7 +702,10 @@ impl Listen {
     pub(super) fn apply_to_target_songs(&mut self, action: MenuAction, songs: TargetSongs) -> Task<Message> {
         match songs {
             TargetSongs::Ready(songs) => self.apply_to_songs(action, songs),
-            TargetSongs::Fetch(fetch) => Task::perform(fetch, self.menu_songs_msg(action)),
+            TargetSongs::Fetch(fetch) => {
+                let task = Task::perform(fetch, self.menu_songs_msg(action.clone()));
+                self.asked_by(&action, task)
+            }
         }
     }
 
@@ -793,7 +796,7 @@ impl Listen {
     }
 
     pub(super) fn apply_to_songs(&mut self, action: MenuAction, mut songs: Vec<Song>) -> Task<Message> {
-        if songs.is_empty() {
+        if songs.is_empty() || self.add_after_play(&action, &songs) {
             return Task::none();
         }
         if let MenuAction::PlayPlaylist(how) = action {

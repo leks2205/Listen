@@ -69,13 +69,13 @@ impl Listen {
         let play = how.action();
         // Radio is an automatic pick: snoozed and "Not interested" songs stay out.
         let blocked = self.auto_blocked();
-        let apply = self.menu_songs_msg(play);
+        let apply = self.menu_songs_msg(play.clone());
         let done = move |r: Result<Vec<listen_core::model::Song>, String>| {
             apply(r.map(|v| {
                 v.into_iter().filter(|s| !blocked.contains(&listen_core::versions::song_key(s))).collect()
             }))
         };
-        match target {
+        let fetch = match target {
             MenuTarget::Albums(albums) if albums.len() == 1 => {
                 let album = albums[0].clone();
                 if self.demo {
@@ -128,7 +128,8 @@ impl Listen {
                 let count = self.config.settings.artist.radio_count.max(1) as usize;
                 Task::perform(async move { source.artist_radio(&artist, count).await.map_err(err) }, done)
             }
-            _ => Task::none(),
-        }
+            _ => return Task::none(),
+        };
+        self.asked_by(&play, fetch)
     }
 }

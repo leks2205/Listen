@@ -757,10 +757,11 @@ impl Listen {
                 let Some(source) = self.source.clone() else { return Task::none() };
                 let q =
                     SongQuery { sort: SongSort::Random, genre: Some(name), limit: 100, ..Default::default() };
-                return Task::perform(
-                    async move { source.songs(&q).await.map(|p| p.items).map_err(err) },
-                    |r| Message::Home(HomeMsg::GenreSongs(r)),
-                );
+                let fetch =
+                    Task::perform(async move { source.songs(&q).await.map(|p| p.items).map_err(err) }, |r| {
+                        Message::Home(HomeMsg::GenreSongs(r))
+                    });
+                return self.asked(super::asks::Ask::Play, fetch);
             }
             HomeMsg::PlaySectionSong(section, i) => {
                 let songs = self.library.home_state.row(section).map(|r| r.songs.clone()).unwrap_or_default();

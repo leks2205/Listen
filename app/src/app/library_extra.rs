@@ -6,7 +6,7 @@
 
 use super::likes::{Item, Mark};
 use super::list::{FavoritesTab, ListData, ListId};
-use super::menu::{MenuAction, MenuMsg};
+use super::menu::MenuAction;
 use super::*;
 use listen_core::model::{Folder, FolderEntry, Genre};
 use listen_core::settings::{GenreTarget, PlayBehavior};
@@ -783,9 +783,9 @@ impl Listen {
             return self.apply_to_songs(action, songs);
         }
         let Some(source) = self.source.clone() else { return Task::none() };
-        Task::perform(async move { folder_songs_recursive(&*source, &id).await }, move |r| {
-            Message::Menu(MenuMsg::Songs(action.clone(), r))
-        })
+        let apply = self.menu_songs_msg(action.clone());
+        let fetch = Task::perform(async move { folder_songs_recursive(&*source, &id).await }, apply);
+        self.asked_by(&action, fetch)
     }
 
     // ---- favourites and ratings of albums and artists ------------------------------------

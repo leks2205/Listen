@@ -64,6 +64,8 @@ pub struct QueueUi {
     pub more_menu: Option<(iced::Point, u8)>,
     /// A save to / restore from the server is running.
     pub busy: bool,
+    /// When the restore on its way was asked for (see `asks`).
+    restore_asked: u64,
     /// Track changes since the queue was last saved to the server.
     changes: u32,
     /// Don't ask again: the replacement was confirmed.
@@ -373,6 +375,7 @@ impl Listen {
         let Some(uid) = self.queue_row_pos(row).and_then(|p| self.queue.item_at(p)).map(|i| i.uid) else {
             return Task::none();
         };
+        self.asks.player();
         self.note_skip();
         self.queue.jump_to(uid);
         self.start_current()
@@ -456,27 +459,11 @@ impl Listen {
     }
 
     pub(super) fn queue_confirm_play(&mut self, songs: Vec<Song>, start: usize) -> Task<Message> {
-        self.confirm(
-            Confirm::new(
-                "Replace the queue?",
-                "Playing this replaces the songs in your queue.",
-                Message::Queue(QueueMsg::PlayConfirmed(songs, start)),
-            )
-            .labels("Replace", "Cancel"),
-        );
-        Task::none()
+        self.ask_to_replace(QueueMsg::PlayConfirmed(songs, start))
     }
 
     pub(super) fn queue_confirm_apply(&mut self, action: MenuAction, songs: Vec<Song>) -> Task<Message> {
-        self.confirm(
-            Confirm::new(
-                "Replace the queue?",
-                "Playing this replaces the songs in your queue.",
-                Message::Queue(QueueMsg::ApplyConfirmed(action, songs)),
-            )
-            .labels("Replace", "Cancel"),
-        );
-        Task::none()
+        self.ask_to_replace(QueueMsg::ApplyConfirmed(action, songs))
     }
 
     // ---- the server's play queue -------------------------------------------------
@@ -624,12 +611,17 @@ impl Listen {
                     return Task::none();
                 }
                 self.queue_ui.busy = true;
+                self.queue_ui.restore_asked = self.asks.player();
                 return Task::perform(async move { source.play_queue().await.map_err(err) }, |r| {
                     Message::Queue(QueueMsg::Restored(r))
                 });
             }
             QueueMsg::Restored(result) => {
                 self.queue_ui.busy = false;
+                // Playing something else or clearing the queue meanwhile calls it off, Pause does not.
+                if self.asks.called_off(super::asks::Ask::Add, self.queue_ui.restore_asked) {
+                    return Task::none();
+                }
                 match result {
                     Ok(Some(q)) if !q.songs.is_empty() => {
                         if self.queue_confirm_needed() {
@@ -718,16 +710,10 @@ impl Listen {
                 }
             }
             QueueMsg::PlayConfirmed(songs, start) => {
-                self.queue_ui.bypass_confirm = true;
-                let task = self.play_picked(songs, start);
-                self.queue_ui.bypass_confirm = false;
-                return task;
+                return self.replace_confirmed(|s| s.play_picked(songs, start));
             }
             QueueMsg::ApplyConfirmed(action, songs) => {
-                self.queue_ui.bypass_confirm = true;
-                let task = self.apply_to_songs(action, songs);
-                self.queue_ui.bypass_confirm = false;
-                return task;
+                return self.replace_confirmed(|s| s.apply_to_songs(action, songs));
             }
             QueueMsg::Setting(change) => return self.queue_setting(change),
         }

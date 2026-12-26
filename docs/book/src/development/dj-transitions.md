@@ -41,7 +41,7 @@ Analysis runs in a short-lived helper process (`listen --analysis-worker`) and r
 4. Volume, bass, high-pass and low-pass changes are sent slightly early (about 240 ms with the 0.1 s audio buffer) and as ramps of at least one beat, so the jitter of mpv's filter commands is inaudible. Tempo matching uses the rubberband filter, with scaletempo2 as a fallback.
 5. Halfway through the blend the incoming deck becomes the active deck.
 
-Anything unexpected (a late deck, a skip, a seek, a pause) cancels the blend and falls back to mpv's gapless playback.
+Anything unexpected (a late deck, an incoming song that breaks off or stalls in the blend, a skip, a seek, a pause) cancels the blend and falls back to mpv's gapless playback.
 
 ## Measured accuracy
 

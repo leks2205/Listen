@@ -2,7 +2,8 @@
 //! release-type groups and biography links (as in Feishin's `features/artists`).
 //! View: `ui/artist_detail.rs`; list pages: `ui/artists.rs`.
 
-use super::menu::{MenuAction, MenuMsg};
+use super::asks::Ask;
+use super::menu::MenuAction;
 use super::*;
 use listen_core::settings::{ArtistSettings, PlayBehavior, RELEASE_TYPES};
 use listen_source::{ArtistInfo, Capabilities, ItemKind};
@@ -798,9 +799,9 @@ impl Listen {
             let songs = self.library.artist.as_ref().map(|d| d.top_songs.clone()).unwrap_or_default();
             return self.apply_to_songs(action, songs);
         }
-        Task::perform(async move { source.artist_songs(&artist).await.map_err(err) }, move |r| {
-            Message::Menu(MenuMsg::Songs(action.clone(), r))
-        })
+        let apply = self.menu_songs_msg(action.clone());
+        let fetch = Task::perform(async move { source.artist_songs(&artist).await.map_err(err) }, apply);
+        self.asked_by(&action, fetch)
     }
 
     pub(super) fn on_artist(&mut self, msg: ArtistMsg) -> Task<Message> {
@@ -870,10 +871,9 @@ impl Listen {
                     return self.apply_to_songs(MenuAction::Play, songs);
                 }
                 let count = self.config.settings.artist.radio_count.max(1) as usize;
-                return Task::perform(
-                    async move { source.artist_radio(&artist, count).await.map_err(err) },
-                    |r| Message::Menu(MenuMsg::Songs(MenuAction::Play, r)),
-                );
+                let apply = self.menu_songs_msg(MenuAction::Play);
+                let fetch = async move { source.artist_radio(&artist, count).await.map_err(err) };
+                return self.asked(Ask::Play, Task::perform(fetch, apply));
             }
             ArtistMsg::ToggleFavorite => return self.artist_set_favorite(),
             ArtistMsg::Rate(stars) => return self.artist_set_rating(stars),

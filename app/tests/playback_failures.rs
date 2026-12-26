@@ -10,6 +10,8 @@ use listen_player::PlayerEvent;
 fn state() -> Listen {
     let (mut state, _) = Listen::boot(&Args { ephemeral: true, ..Args::default() });
     state.queue.set(demo::album_songs(0), 0);
+    // It plays: a song that fails after Pause or Stop waits instead.
+    state.playback.playing = true;
     state
 }
 
