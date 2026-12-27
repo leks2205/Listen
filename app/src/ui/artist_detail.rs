@@ -208,12 +208,10 @@ fn header<'a>(state: &'a Listen, artist: &'a Artist) -> Element<'a, Message> {
         );
     }
 
-    let header = row![
-        cover(state, artist.image.as_ref(), room.cover, room.cover / 2.0, Icon::LuUser),
-        info.width(Length::Fill)
-    ]
-    .spacing(metrics::space_md())
-    .align_y(Alignment::End);
+    // The room of a whole cover, so the header isn't lower than its background when the cover gives way.
+    let picture = container(cover(state, artist.image.as_ref(), room.cover, room.cover / 2.0, Icon::LuUser))
+        .align_bottom(page_header::COVER);
+    let header = row![picture, info.width(Length::Fill)].spacing(metrics::space_md()).align_y(Alignment::End);
 
     // As high as the text needs: in a narrow window that is more than the background.
     iced::widget::stack![container(header).padding(Padding {
