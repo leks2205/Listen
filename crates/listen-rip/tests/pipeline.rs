@@ -181,6 +181,33 @@ async fn run_job(
     (seen, end)
 }
 
+/// Without internet nobody knows whether the databases have the disc.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_internet_the_disc_is_not_called_unknown() {
+    if !tools() {
+        return;
+    }
+    let sb = Sandbox::new("no-internet");
+    let toc = Toc::from_offsets(1, 30_000, &[150, 10_000, 20_000]);
+    let nowhere = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
+    let http = reqwest::Client::builder().proxy(nowhere).build().unwrap();
+    let reader = Reader::Mock(mock(3));
+    let ripper = Ripper::Fast(FastRipper { reader, accuraterip: ArSource::Online(http.clone()) });
+    let (tx, mut updates) = mpsc::unbounded_channel();
+    let (_commands, cmd_rx) = mpsc::unbounded_channel();
+    pipeline::run(sb.cfg(toc, Lookup::Online), ripper, http, tx, cmd_rx).await;
+    let mut seen = Vec::new();
+    while let Some(u) = updates.recv().await {
+        seen.push(u);
+    }
+    let report = report_of(&seen);
+    assert_eq!(report.accuraterip_line(), "Could not reach AccurateRip");
+    assert!(
+        report.lookup_failed && report.warnings.iter().any(|w| w.starts_with("MusicBrainz lookup failed"))
+    );
+    assert!(!report.warnings.iter().any(|w| w.contains("doesn't know")), "{:?}", report.warnings);
+}
+
 /// Watches the destination (ignoring dot folders) while a job runs and
 /// records every FLAC it sees with its size: nothing half-written may show up.
 fn watch_dest(dest: PathBuf) -> (Arc<AtomicBool>, std::thread::JoinHandle<HashMap<PathBuf, Vec<u64>>>) {

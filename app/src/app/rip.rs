@@ -11,6 +11,7 @@ use listen_rip::history::{Entry, History};
 use listen_rip::pipeline::{self, Candidate, Command, JobConfig, Lookup, Report, Stage, Update};
 use listen_rip::queue::RipQueue;
 use listen_rip::tags::MetaSource;
+use listen_rip::toc::Toc;
 use listen_rip::{DriveInfo, ModeSwitch, Ripper, whipper};
 use listen_source::SourceError;
 use std::path::{Path, PathBuf};
@@ -241,7 +242,7 @@ impl RipJob {
                 for t in &mut self.tracks {
                     let log = tracks.iter().find(|l| l.number == t.number);
                     t.unread = unread.contains(&t.number) || log.is_some_and(|l| l.skipped());
-                    t.accuraterip = log.filter(|_| !t.unread).map(track_ar);
+                    t.accuraterip = log.filter(|_| !t.unread).and_then(track_ar);
                 }
             }
             Update::Stage(Stage::Tagging) if self.stage != Stage::Tagging => {
@@ -367,16 +368,20 @@ impl RipJob {
     }
 }
 
-fn track_ar(l: &listen_rip::whipper::TrackLog) -> TrackAr {
+/// `None`: AccurateRip could not be asked.
+fn track_ar(l: &listen_rip::whipper::TrackLog) -> Option<TrackAr> {
     use listen_rip::whipper::Ar;
+    if (l.v1, l.v2) == (Ar::Missing, Ar::Missing) {
+        return None;
+    }
     let confidence = |a: Ar| if let Ar::Match { confidence } = a { confidence } else { 0 };
-    if l.verified() {
+    Some(if l.verified() {
         TrackAr::Verified(confidence(l.v1).max(confidence(l.v2)))
     } else if l.in_db() {
         TrackAr::Mismatch
     } else {
         TrackAr::NotInDb
-    }
+    })
 }
 
 impl RipJob {
@@ -448,6 +453,10 @@ impl RipState {
 #[derive(Debug, Clone)]
 pub enum RipMsg {
     Drive(DriveEvent),
+    /// The table of contents of a disc that was in the drive at the start.
+    PresentRead(PathBuf, Result<Toc, String>),
+    /// The table of contents of the disc a rip was started for.
+    TocRead(u64, PathBuf, Result<Toc, String>),
     Update(u64, Update),
     Choose(u64, usize),
     Cancel(u64),
@@ -465,6 +474,16 @@ pub enum RipMsg {
     OffsetChecked(Result<String, String>),
     /// Once a second while a picker counts down.
     Tick,
+}
+
+/// Reads the disc's table of contents. A drive that spins up takes a while to answer.
+fn read_toc(device: PathBuf, done: impl Fn(Result<Toc, String>) -> RipMsg + Send + 'static) -> Task<Message> {
+    let read = async move {
+        tokio::task::spawn_blocking(move || listen_rip::drive::read_toc(&device))
+            .await
+            .unwrap_or_else(|e| Err(e.to_string()))
+    };
+    Task::perform(read, move |toc| msg(done(toc)))
 }
 
 fn msg(m: RipMsg) -> Message {
@@ -531,6 +550,8 @@ impl Listen {
     pub(super) fn on_rip(&mut self, m: RipMsg) -> Task<Message> {
         match m {
             RipMsg::Drive(ev) => return self.on_drive(ev),
+            RipMsg::PresentRead(device, toc) => return self.on_disc_present(device, toc),
+            RipMsg::TocRead(id, device, toc) => return self.on_toc_read(id, device, toc),
             RipMsg::Update(id, u) => return self.on_rip_update(id, u),
             RipMsg::Choose(id, n) => {
                 if let Some(j) = self.rip.jobs.iter_mut().find(|j| j.id == id) {
@@ -601,10 +622,11 @@ impl Listen {
     }
 
     fn rip_command(&mut self, id: u64, c: Command) {
-        if let Some(j) = self.rip.jobs.iter().find(|j| j.id == id)
-            && let Some(tx) = &j.commands
-        {
+        let Some(j) = self.rip.jobs.iter_mut().find(|j| j.id == id) else { return };
+        if let Some(tx) = &j.commands {
             let _ = tx.send(c);
+        } else if c == Command::Cancel && !j.stage.finished() {
+            j.stage = Stage::Cancelled; // the disc is still being looked at
         }
     }
 
@@ -623,17 +645,8 @@ impl Listen {
                 self.toast_info("Audio CD inserted — “Rip CD” in the sidebar rips it.".into());
             }
             DriveEvent::Present { device } => {
-                // Already in the drive at start: rip unless it was ripped before.
-                let known = listen_rip::drive::read_toc(&device)
-                    .map(|t| self.rip.history.contains(&t.musicbrainz_id()))
-                    .unwrap_or(false);
-                if auto && !known {
-                    return self.offer_disc(device);
-                }
-                self.rip.waiting_discs.push(device);
-                if known {
-                    self.toast_info("The CD in the drive was ripped before — “Rip CD” rips it again.".into());
-                }
+                let of = device.clone();
+                return read_toc(device, move |toc| RipMsg::PresentRead(of.clone(), toc));
             }
             DriveEvent::Removed { device } => {
                 self.rip.waiting_discs.retain(|d| d != &device);
@@ -648,6 +661,19 @@ impl Listen {
                     }
                 }
             }
+        }
+        Task::none()
+    }
+
+    /// Already in the drive at start: rip unless it was ripped before.
+    fn on_disc_present(&mut self, device: PathBuf, toc: Result<Toc, String>) -> Task<Message> {
+        let known = toc.is_ok_and(|t| self.rip.history.contains(&t.musicbrainz_id()));
+        if self.config.settings.ripping.auto_rip && !known {
+            return self.offer_disc(device);
+        }
+        self.rip.waiting_discs.push(device);
+        if known {
+            self.toast_info("The CD in the drive was ripped before — “Rip CD” rips it again.".into());
         }
         Task::none()
     }
@@ -668,6 +694,16 @@ impl Listen {
         let id = self.rip.next_id;
         let mut job = RipJob::new(id, device.clone(), "Reading the disc");
         job.clock.started = Some(Instant::now());
+        self.rip.jobs.push(job);
+        let of = device.clone();
+        read_toc(device, move |toc| RipMsg::TocRead(id, of.clone(), toc))
+    }
+
+    fn on_toc_read(&mut self, id: u64, device: PathBuf, toc: Result<Toc, String>) -> Task<Message> {
+        let Some(at) = self.rip.jobs.iter().position(|j| j.id == id && !j.stage.finished()) else {
+            return self.rip_drive_free(&device); // cancelled meanwhile
+        };
+        let mut job = self.rip.jobs.remove(at);
         let fail = |this: &mut Self, mut job: RipJob, why: String| {
             tracing::warn!("rip of {}: {why}", job.device.display());
             job.stage = Stage::Failed(why);
@@ -675,7 +711,7 @@ impl Listen {
             this.rip.jobs.push(job);
             this.rip_drive_free(&device)
         };
-        let toc = match listen_rip::drive::read_toc(&device) {
+        let toc = match toc {
             Ok(t) => t,
             Err(e) => return fail(self, job, format!("Couldn't read the disc: {e}")),
         };
@@ -843,7 +879,8 @@ impl Listen {
             folder: report.folder.clone(),
             needs_fix: report.source != listen_rip::tags::MetaSource::MusicBrainz,
             accuraterip: report.accuraterip_line(),
-            submit_url: if report.source == listen_rip::tags::MetaSource::MusicBrainz {
+            submit_url: if report.lookup_failed || report.source == listen_rip::tags::MetaSource::MusicBrainz
+            {
                 String::new()
             } else {
                 report.submit_url.clone()
@@ -862,7 +899,12 @@ impl Listen {
             body.push_str(" — AccurateRip mismatch, files kept");
         }
         if report.source != listen_rip::tags::MetaSource::MusicBrainz {
-            body.push_str(" — not on MusicBrainz, marked for fixing");
+            if report.lookup_failed {
+                body.push_str(" — ");
+                body.push_str(&crate::i18n::trf("Could not reach {}", &[&"MusicBrainz"]));
+            } else {
+                body.push_str(" — not on MusicBrainz, marked for fixing");
+            }
         }
         let mut tasks =
             vec![notify_task(format!("Album {} ripped", report.album), body, warning, s.notify_sound)];

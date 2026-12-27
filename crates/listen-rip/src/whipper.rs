@@ -264,6 +264,11 @@ pub struct ArSummary {
 }
 
 impl RipLog {
+    /// Whether AccurateRip answered for any track, even if only that it isn't there.
+    pub fn reached(&self) -> bool {
+        self.tracks.iter().any(|t| (t.v1, t.v2) != (Ar::Missing, Ar::Missing))
+    }
+
     /// Real tracks only (HTOA, track 0, isn't in AccurateRip).
     pub fn summary(&self) -> ArSummary {
         let mut s = ArSummary::default();
