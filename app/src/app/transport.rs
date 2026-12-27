@@ -1052,6 +1052,53 @@ mod tests {
         assert_eq!(s.mpris_state(None).status, Status::Playing);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_desktop_hears_of_every_jump_of_the_position() {
+        let now = std::time::Instant::now();
+        let after = |s: f32| now + Duration::from_secs_f32(s);
+        let to = |s: &mut Listen, secs: f32| s.playback.position = Duration::from_secs_f32(secs);
+        let mut s = live();
+        s.playback.duration = Some(Duration::from_secs(200));
+        assert!(s.mpris_jumped(now), "the first one");
+        to(&mut s, 60.4);
+        assert!(!s.mpris_jumped(after(10.0)), "it plays on");
+        to(&mut s, 100.0);
+        assert!(s.mpris_jumped(after(11.0)), "a seek");
+        to(&mut s, 100.2);
+        assert!(!s.mpris_jumped(after(12.0)));
+        assert!(s.mpris_jumped(after(13.0)), "the stream stalls");
+        s.playback.playing = false;
+        assert!(!s.mpris_jumped(after(13.0)) && !s.mpris_jumped(after(60.0)), "paused, it stands still");
+        s.playback.playing = true;
+        assert!(!s.mpris_jumped(after(60.0)));
+        s.queue.advance();
+        to(&mut s, 0.3);
+        assert!(!s.mpris_jumped(after(61.0)), "a song begins at its start");
+        s.queue.advance();
+        to(&mut s, 23.0);
+        assert!(s.mpris_jumped(after(62.0)), "or later, after a transition");
+        to(&mut s, 0.0);
+        assert!(s.mpris_jumped(after(63.0)), "the same song from its start");
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn stopped_is_not_paused_and_a_position_outside_the_song_is_ignored() {
+        use crate::media_types::{MprisCmd, Status};
+        let mut s = live();
+        s.playback.duration = Some(Duration::from_secs(200));
+        let set = |s: &mut Listen, pos: f64| {
+            let _ = s.on_mpris(crate::mpris::MprisMsg::Command(MprisCmd::SetPosition(pos)));
+            s.playback.position.as_secs()
+        };
+        assert_eq!([set(&mut s, 201.0), set(&mut s, -5.0), set(&mut s, 90.0)], [50, 50, 90]);
+        let _ = s.update(Message::TogglePlay);
+        assert_eq!(s.mpris_state(None).status, Status::Paused);
+        let _ = s.update(Message::Stop);
+        assert_eq!(s.mpris_state(None).status, Status::Stopped);
+    }
+
     /// mpv reports a length only when it differs from the last file's.
     #[cfg(any(target_os = "linux", windows))]
     #[test]

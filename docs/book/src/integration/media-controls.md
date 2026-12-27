@@ -24,7 +24,7 @@ On Windows, Listen publishes to the System Media Transport Controls. That gives 
 
 - The media flyout (volume popup) and the lock screen with title, artist, album and cover.
 - Hardware media keys and keyboard media keys, and the media buttons on headsets and Bluetooth devices.
-- Play, pause, next, previous, stop, seeking and the position slider. The fast-forward and rewind buttons jump 10 seconds; the position slider sets an exact position.
+- Play, pause, next, previous, stop, seeking and the position slider. The fast-forward and rewind buttons jump 10 seconds; the position slider sets an exact position. While a radio station plays, next and previous are switched off.
 
 Listen keeps a hidden helper window for this, so the controls keep working while the main window is hidden in the tray.
 

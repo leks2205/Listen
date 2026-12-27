@@ -50,6 +50,9 @@ pub enum RepeatMode {
     Playlist,
 }
 
+/// The `uid` of a radio station.
+pub const STATION: u64 = u64::MAX;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Track {
     /// Unique per queue entry.

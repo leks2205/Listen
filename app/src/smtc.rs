@@ -96,6 +96,8 @@ fn playback(state: &MprisState) -> MediaPlayback {
     let progress = Some(MediaPosition(duration(state.position_secs)));
     match state.status {
         Status::Playing => MediaPlayback::Playing { progress },
+        // A stopped song can still be played from the flyout.
+        Status::Stopped if state.track.is_some() => MediaPlayback::Paused { progress },
         Status::Paused => MediaPlayback::Paused { progress },
         Status::Stopped => MediaPlayback::Stopped,
     }
@@ -107,6 +109,27 @@ fn texts(track: Option<&Track>) -> (String, String, String) {
         Some(t) => (t.title.clone(), t.artists.join(", "), t.album.clone().unwrap_or_default()),
         None => Default::default(),
     }
+}
+
+fn on_air(state: &MprisState) -> bool {
+    state.track.as_ref().is_some_and(|t| t.uid == STATION)
+}
+
+/// Next and Previous cannot be pressed while a station plays. `souvlaki` has no call for it; the window's
+/// controls are the same ones.
+fn apply_buttons(
+    hwnd: windows_sys::Win32::Foundation::HWND,
+    state: &MprisState,
+) -> windows::core::Result<()> {
+    use windows::Media::SystemMediaTransportControls;
+    use windows::Win32::System::WinRT::ISystemMediaTransportControlsInterop;
+    let interop =
+        windows::core::factory::<SystemMediaTransportControls, ISystemMediaTransportControlsInterop>()?;
+    // SAFETY: the window lives as long as this thread, the only caller.
+    let controls: SystemMediaTransportControls =
+        unsafe { interop.GetForWindow(windows::Win32::Foundation::HWND(hwnd as isize)) }?;
+    controls.SetIsNextEnabled(!on_air(state))?;
+    controls.SetIsPreviousEnabled(!on_air(state))
 }
 
 fn apply(controls: &mut MediaControls, old: &MprisState, new: &MprisState, force: bool) {
@@ -205,6 +228,11 @@ fn run_thread(
                 while let Ok(update) = updates.try_recv() {
                     match update {
                         Update::State(new) => {
+                            if on_air(&current) != on_air(&new)
+                                && let Err(e) = apply_buttons(hwnd, &new)
+                            {
+                                tracing::debug!("smtc buttons failed: {e:?}");
+                            }
                             apply(&mut controls, &current, &new, false);
                             current = *new;
                         }
