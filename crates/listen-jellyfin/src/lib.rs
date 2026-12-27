@@ -301,6 +301,28 @@ impl Jellyfin {
         })
     }
 
+    /// Ends the session a password sign-in with these values opened, if there is one. Sessions of a stored
+    /// token are left alone.
+    pub async fn sign_out(
+        server_id: &ServerId,
+        url: &str,
+        username: &str,
+        password: &str,
+        options: Options,
+    ) -> Result<()> {
+        let base = base_url(url)?;
+        let device_id = format!("listen-{}", server_id.0);
+        let account = [base.as_str(), &device_id, username, password].map(str::to_string);
+        let Some(token) = SESSIONS.lock().unwrap().remove(&account) else { return Ok(()) };
+        http_client(&base, options.ignore_ssl)?
+            .post(base.join("Sessions/Logout").expect("valid path"))
+            .header("Authorization", auth_header(&device_id, Some(&token)))
+            .send()
+            .await
+            .map_err(net)?;
+        Ok(())
+    }
+
     /// Connects with the token of a session: asks whose it is.
     async fn with_token(
         server_id: ServerId,

@@ -639,8 +639,17 @@ impl Listen {
             f.error = None;
         });
         let mut tried = server.clone();
+        let mut end = Task::none();
         if self.signs_in_anew(&server, new_secret.as_ref()) {
             tried.id = ServerId(format!("{}-check", server.id.0));
+            let (id, url, user) = (tried.id.clone(), tried.url.clone(), tried.username.clone());
+            let secret = secret.clone();
+            // The session of the try is not needed any more. The dialog doesn't wait for its end.
+            end = Task::future(async move {
+                let _ =
+                    listen_jellyfin::Jellyfin::sign_out(&id, &url, &user, &secret, jf_options(options)).await;
+            })
+            .discard();
         }
         Task::perform(
             async move {
@@ -649,6 +658,7 @@ impl Listen {
             },
             |r| Message::Servers(ServersMsg::EditSaved(r)),
         )
+        .chain(end)
     }
 
     /// `new` under the id and name of the entry this account already has, if it has one: its queue, downloads
@@ -950,18 +960,21 @@ mod tests {
         assert!(title.contains("Home") && msg == "timed out");
     }
 
-    /// A Jellyfin server that ends a device's session when that device signs in again. Tells how often.
-    fn jellyfin() -> (String, std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, u32>>>) {
+    /// How often a device signed in, and whether it still is.
+    type Devices = std::collections::HashMap<String, (u32, bool)>;
+
+    /// A Jellyfin server that ends a device's session when that device signs in again.
+    fn jellyfin() -> (String, std::sync::Arc<std::sync::Mutex<Devices>>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let sessions = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let sessions = std::sync::Arc::new(std::sync::Mutex::new(Devices::new()));
         let state = sessions.clone();
         std::thread::spawn(move || {
             for mut socket in listener.incoming().flatten() {
                 let (mut request, mut buf) = (String::new(), [0u8; 4096]);
                 while !request.contains("\r\n\r\n")
-                    || (request.starts_with("POST") && !request.ends_with('}'))
+                    || (request.starts_with("POST /Users") && !request.ends_with('}'))
                 {
                     match socket.read(&mut buf) {
                         Ok(n) if n > 0 => request.push_str(&String::from_utf8_lossy(&buf[..n])),
@@ -975,11 +988,13 @@ mod tests {
                 let device = after("DeviceId=\"");
                 let mut sessions = state.lock().unwrap();
                 let (status, body) = if request.starts_with("POST /Users/AuthenticateByName") {
-                    let n = sessions.entry(device.clone()).or_insert(0);
-                    *n += 1;
+                    let (n, signed_in) = sessions.entry(device.clone()).or_default();
+                    (*n, *signed_in) = (*n + 1, true);
                     (200, format!(r#"{{"AccessToken":"{device}.{n}","User":{{"Id":"u"}}}}"#))
-                } else if sessions.get(&device).is_some_and(|n| after("Token=\"") == format!("{device}.{n}"))
+                } else if let Some((_, signed_in)) = (sessions.get_mut(&device))
+                    .filter(|(n, on)| *on && after("Token=\"") == format!("{device}.{n}"))
                 {
+                    *signed_in = !request.starts_with("POST /Sessions/Logout");
                     (200, r#"{"Id":"u","Items":[]}"#.to_string())
                 } else {
                     (401, String::new())
@@ -993,7 +1008,7 @@ mod tests {
         (url, sessions)
     }
 
-    /// A new password that is tried and then cancelled leaves the music playing.
+    /// A new password that is tried and then cancelled leaves the music playing, and no session of the try.
     #[test]
     fn a_cancelled_edit_keeps_the_jellyfin_session() {
         use crate::app::test_server::run;
@@ -1018,12 +1033,14 @@ mod tests {
             s.sources[&server.id].clone()
         };
         edit(true);
-        assert_eq!(sessions.lock().unwrap().values().sum::<u32>(), 2, "it was tried");
+        let tried = || sessions.lock().unwrap()["listen-jf-check"];
+        assert_eq!(tried(), (1, false), "it was tried, and signed out again");
         rt.block_on(old.0.ping()).expect("still signed in");
         // Saved, it is this server's session.
         let new = edit(false);
         rt.block_on(new.ping()).expect("signed in");
-        assert_eq!(sessions.lock().unwrap()["listen-jf"], 2);
+        assert_eq!(sessions.lock().unwrap()["listen-jf"], (2, true));
+        assert_eq!(tried(), (2, false));
         assert!(rt.block_on(old.0.ping()).is_err(), "the new one took its place");
     }
 }
