@@ -482,6 +482,7 @@ mod reset_tests {
     #[test]
     fn imported_settings_cannot_switch_the_ai_dj_on_without_a_key() {
         let mut s = changed();
+        s.dj.key = None; // the computer running the tests may have one
         let report =
             listen_core::settings::import_json(&s.config.settings, r#"{"ai_dj":{"enabled":true}}"#).unwrap();
         s.adv.pending_import = Some(report);
