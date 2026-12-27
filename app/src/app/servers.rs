@@ -354,8 +354,11 @@ impl Listen {
                     tracing::info!("server {}: save finished after its dialog closed; not applied", id.0);
                     return Task::none();
                 }
-                let old_root =
-                    self.config.servers.iter().find(|s| s.id == id).map(|s| (s.kind, s.url.clone()));
+                let old = self.config.servers.iter().find(|s| s.id == id).cloned();
+                if old.as_ref().is_some_and(|old| old.username != server.username) {
+                    self.likes.forget(&id);
+                }
+                let old_root = old.map(|s| (s.kind, s.url));
                 let new_root = server.url.clone();
                 let options =
                     self.servers.edit.as_ref().map_or_else(|| self.config.options_of(&id), |f| f.options);
@@ -1042,5 +1045,26 @@ mod tests {
         assert_eq!(sessions.lock().unwrap()["listen-jf"], (2, true));
         assert_eq!(tried(), (2, false));
         assert!(rt.block_on(old.0.ping()).is_err(), "the new one took its place");
+    }
+
+    /// The hearts of an account are not those of another one on the same server.
+    #[test]
+    fn another_user_of_a_server_starts_without_the_hearts_of_the_first() {
+        use crate::app::test_server::{connected, song};
+        let (mut s, _) = connected(&["1"]);
+        let id = ServerId("nd".into());
+        s.config.servers = vec![entry("nd", SourceKind::Subsonic, "http://nas", "me")];
+        let _ = s.set_song_favorite(&song("1"), true);
+        let mut save = |server: ServerConfig| {
+            let _ = s.update(Message::Servers(ServersMsg::Edit(id.clone())));
+            let handle = SourceHandle(s.source.clone().unwrap());
+            let saved = Ok((server, Some("pw".into()), handle));
+            let _ = s.update(Message::Servers(ServersMsg::EditSaved(saved)));
+            let mut songs = [song("1")];
+            s.likes.refresh(&mut songs);
+            songs[0].favorite
+        };
+        assert!(save(entry("nd", SourceKind::Subsonic, "https://nas", "me")), "the same account");
+        assert!(!save(entry("nd", SourceKind::Subsonic, "https://nas", "you")));
     }
 }
