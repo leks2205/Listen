@@ -209,6 +209,11 @@ async fn clearing_the_queue_is_acknowledged_and_browsing_answers_the_asker_only(
         (d["requestId"].as_str(), d["hasMore"].as_bool(), d["items"][0]["name"].as_str()),
         (Some("q1"), Some(true), Some("Abbey Road"))
     );
+    // A list that failed: the asker learns which.
+    reply.failed(&request_id, "server error 503");
+    let Some(Ws::Text(t)) = next(&mut a).await else { panic!("an answer") };
+    let failed: Value = serde_json::from_str(t.as_str()).unwrap();
+    assert_eq!(failed, json!({ "event": "error", "data": "server error 503", "requestId": "q1" }));
     // The other client got nothing.
     assert!(tokio::time::timeout(Duration::from_millis(300), b.next()).await.is_err());
 

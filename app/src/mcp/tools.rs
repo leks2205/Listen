@@ -57,7 +57,8 @@ pub fn definitions() -> Vec<Value> {
         tool(
             "get_now_playing",
             "The playing song, position and duration (seconds), whether it plays, volume, play mode, repeat, \
-             speed and the server it comes from.",
+             speed and the server it comes from. While internet radio plays, `station` has its name and the \
+             stream's title, and there is no song.",
             json!({}),
             &[],
         ),

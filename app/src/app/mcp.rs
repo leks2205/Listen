@@ -44,6 +44,34 @@ fn song_ref(s: &Song) -> String {
     format!("song:{}|{}", s.server_id.0, s.id)
 }
 
+/// What a song tells of its album, enough to play it, like it or add it.
+fn song_album(s: &Song) -> Option<Item> {
+    Some(Item::Album(Album {
+        album_artists: s.album_artists.clone(),
+        image: s.image.clone(),
+        year: s.year,
+        ..Album::new(s.album_id.clone()?, s.server_id.clone(), s.source, s.album.clone().unwrap_or_default())
+    }))
+}
+
+fn song_artists(s: &Song) -> impl Iterator<Item = Item> {
+    s.artists.iter().filter_map(|a| {
+        Some(Item::Artist(Artist {
+            id: a.id.clone()?,
+            server_id: s.server_id.clone(),
+            source: s.source,
+            name: a.name.clone(),
+            image: None,
+            album_count: None,
+            song_count: None,
+            favorite: false,
+            rating: None,
+            biography: None,
+            similar: vec![],
+        }))
+    })
+}
+
 fn secs(d: Duration) -> f64 {
     (d.as_secs_f64() * 10.0).round() / 10.0
 }
@@ -395,6 +423,12 @@ impl Listen {
 
     fn remember(&mut self, items: impl IntoIterator<Item = Item>) {
         for item in items {
+            // A song comes with the refs of its album and artists: those work, too.
+            if let Item::Song(s) = &item {
+                for of in [song_album(s)].into_iter().flatten().chain(song_artists(s)) {
+                    self.mcp.items.entry(of.reference()).or_insert(of);
+                }
+            }
             self.mcp.items.insert(item.reference(), item);
         }
     }
@@ -472,13 +506,16 @@ impl Listen {
     }
 
     fn now_playing_json(&self) -> Value {
-        let current = self.queue.current().map(|i| i.song.clone());
+        let station = self.radio.active.as_ref();
+        // The song that waits while a station plays is not the playing one.
+        let current = self.queue.current().filter(|_| station.is_none()).map(|i| i.song.clone());
         let server = current.as_ref().and_then(|s| self.config.servers.iter().find(|c| c.id == s.server_id));
         json!({
             "song": current.as_ref().map(song_json),
+            "station": station.map(|r| json!({ "name": r.station.name, "title": r.title })),
             "playing": self.playback.playing,
-            "position": secs(self.playback.position),
-            "duration": self.playback.duration.or(current.as_ref().map(|s| s.duration)).map(secs),
+            "position": station.is_none().then(|| secs(self.song_position())),
+            "duration": current.as_ref().map(|s| secs(self.playback.duration.unwrap_or(s.duration))),
             "volume": self.playback.volume,
             "muted": self.playback.muted,
             "play_mode": match self.play_mode() {
@@ -1438,6 +1475,21 @@ mod tests {
         let settings = json!({ "playback": { "mpv_path": "", "gapless": "yes" } });
         let r = call(&mut s, "set_settings", json!({ "settings": settings })).unwrap();
         assert_eq!((&r["refused"], s.config.settings.playback.gapless.as_str()), (&json!([]), "yes"));
+    }
+
+    #[test]
+    fn the_album_and_the_artists_of_a_found_song_can_be_played() {
+        let (mut s, _server) = connected(&[]);
+        let mut found = song("1");
+        found.album_id = Some("al".into());
+        found.artists = vec![listen_core::model::ArtistRef { id: Some("ar".into()), name: "Band".into() }];
+        let told = song_json(&found);
+        s.remember([Item::Song(found)]);
+        for (r, album) in [(&told["album_ref"], true), (&told["artist_refs"][0], false)] {
+            let target = s.target(r.as_str().unwrap()).unwrap();
+            assert!(matches!(target, MenuTarget::Albums(_)) == album);
+            call(&mut s, "add_to_queue", json!({ "refs": [r] })).unwrap();
+        }
     }
 
     #[test]

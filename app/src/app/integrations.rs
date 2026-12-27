@@ -729,7 +729,7 @@ impl Listen {
         reply: remote::Reply,
     ) -> Task<Message> {
         let Some(source) = self.source.clone() else {
-            reply.error("No server is selected");
+            reply.failed(&request_id, "No server is selected");
             return Task::none();
         };
         Task::perform(
@@ -754,7 +754,7 @@ impl Listen {
                                     .collect();
                                 reply.list("albums-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -782,7 +782,7 @@ impl Listen {
                                     .collect();
                                 reply.list("playlists-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -805,7 +805,7 @@ impl Listen {
                                 reply.list("tracks-response", &request_id, more, items);
                                 return page.items;
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -823,7 +823,7 @@ impl Listen {
                                     .collect();
                                 reply.list("radio-response", &request_id, more, items);
                             }
-                            Err(e) => reply.error(&e.to_string()),
+                            Err(e) => reply.failed(&request_id, &e.to_string()),
                         }
                         Vec::new()
                     }
@@ -857,10 +857,16 @@ impl Listen {
                 if known {
                     return self.handle(Message::Radio(radio::RadioMsg::Play(id)));
                 }
-                let fetch =
-                    Task::perform(async move { source.internet_radios().await.map_err(err) }, move |r| {
-                        Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
-                    });
+                let fetch = async move {
+                    let stations = source.internet_radios().await.map_err(err);
+                    if let Err(e) = &stations {
+                        reply.error(e);
+                    }
+                    stations
+                };
+                let fetch = Task::perform(fetch, move |r| {
+                    Message::Integrations(IntegrationsMsg::RemoteStations(id.clone(), r))
+                });
                 self.asked(Ask::Play, fetch)
             }
             P::Album => {
@@ -938,8 +944,9 @@ impl Listen {
         if self.integ.remote.running.is_none() {
             return;
         }
-        let item = self.queue.current();
         let radio = self.radio.active.as_ref();
+        // The song that waits while a station plays is not the playing one.
+        let item = self.queue.current().filter(|_| radio.is_none());
         let uid = item.map(|i| i.uid);
         if self.integ.remote.cover.as_ref().is_none_or(|(u, _)| Some(*u) != uid)
             && let Some(item) = item
@@ -968,7 +975,7 @@ impl Listen {
             listen_core::queue::Repeat::One => "one",
             listen_core::queue::Repeat::All => "all",
         });
-        shared.position(self.playback.position.as_secs_f64().floor());
+        shared.position(self.song_position().as_secs_f64().floor());
         let rating_ok = |s: &Song| {
             s.source != SourceKind::YouTubeMusic
                 && self
@@ -976,7 +983,7 @@ impl Listen {
                     .get(&s.server_id)
                     .is_some_and(|x| x.capabilities().contains(Capabilities::RATINGS))
         };
-        let cover = self.integ.remote.cover.as_ref().and_then(|(_, p)| p.clone());
+        let cover = item.and_then(|_| self.integ.remote.cover.as_ref()?.1.clone());
         let song_key = item.map(|i| (Some(i.uid), i.song.favorite, i.song.rating, cover.is_some()));
         if self.integ.remote.song_key != song_key.or(Some((None, false, None, false))) {
             self.integ.remote.song_key = song_key.or(Some((None, false, None, false)));

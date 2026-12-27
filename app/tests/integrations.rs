@@ -356,6 +356,56 @@ fn a_like_leaves_the_phone_at_the_position_of_the_paused_song() {
     });
 }
 
+/// While a station plays, the song that waits in the queue is not what plays.
+#[test]
+fn a_station_is_not_shown_with_the_song_that_waits() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut s = player();
+    {
+        let r = &mut s.config.settings.integrations.remote;
+        r.port = 0;
+        r.bind = "127.0.0.1".into();
+    }
+    pos(&mut s, 14.0);
+    let started = run(&rt, s.update(Message::Setting(Setting::Integrations(I::RemoteEnabled(true)))));
+    for m in started {
+        let _ = s.update(m);
+    }
+    let addr = s.integ.remote_addr().expect("the server runs");
+    let _ = s.update(Message::Noop);
+    let song = s.queue.current().unwrap().song.clone();
+    s.radio.stations = vec![listen_source::InternetRadio {
+        id: "r".into(),
+        name: "Test FM".into(),
+        stream_url: "http://radio.example/live".into(),
+        home_page_url: None,
+        image_id: None,
+    }];
+    rt.block_on(async {
+        let (mut c, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/")).await.unwrap();
+        while event(&mut c).await.0 != "accent-color" {}
+        async fn until(c: &mut Client, last: &str) -> std::collections::HashMap<String, Value> {
+            let mut got = std::collections::HashMap::new();
+            while !got.contains_key(last) {
+                let (e, v) = event(c).await;
+                got.insert(e, v);
+            }
+            got
+        }
+        let _ = s.update(Message::Radio(listen::app::radio::RadioMsg::Play("r".into())));
+        pos(&mut s, 3.0);
+        let on = until(&mut c, "radio-status").await;
+        assert_eq!(on["radio-status"]["stationName"], "Test FM");
+        assert_eq!(on["song"], Value::Null);
+        assert_eq!(on["queue-state"]["currentUniqueId"], Value::Null);
+        assert!(!on.contains_key("position"), "the waiting song stays where it is: {on:?}");
+        let _ = s.update(Message::Radio(listen::app::radio::RadioMsg::Stop));
+        let off = until(&mut c, "radio-status").await;
+        assert_eq!((&off["song"]["id"], &off["position"]), (&json!(song.id), &json!(14.0)));
+        assert_ne!(off["queue-state"]["currentUniqueId"], Value::Null);
+    });
+}
+
 #[test]
 fn demo_mode_never_listens() {
     let (mut s, _) = Listen::boot(&Args { demo: true, ephemeral: true, ..Args::default() });

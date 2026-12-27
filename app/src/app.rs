@@ -252,6 +252,11 @@ impl Playback {
         self.halted = true;
     }
 
+    /// Stopped, or ended with nothing after it, and not paused somewhere in the song.
+    pub(crate) fn stopped(&self) -> bool {
+        self.halted && !self.playing && self.position.is_zero()
+    }
+
     /// Adds the step to `pos` to the played time when it is a normal tick
     /// (forward, at most [`MAX_PLAY_STEP`]); seeks and rewinds add nothing.
     pub(crate) fn track_played(&mut self, pos: Duration) {
@@ -521,6 +526,19 @@ struct Published {
     /// The cover file of the entry it was looked up for (MPRIS).
     #[cfg(any(target_os = "linux", windows))]
     art: Option<(u64, Option<String>)>,
+    /// The position clients of the desktop's media controls count on from (`None`: tell them the next one).
+    #[cfg(any(target_os = "linux", windows))]
+    clock: Option<MprisClock>,
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[derive(Debug)]
+struct MprisClock {
+    track: (Option<u64>, bool),
+    at: std::time::Instant,
+    position: f64,
+    /// Seconds of the song per second, 0 while it does not run.
+    speed: f64,
 }
 
 /// (playing, current entry, the station that plays).
@@ -534,6 +552,7 @@ struct MprisKey {
     /// The station playing and its stream title.
     station: Option<(String, Option<String>)>,
     playing: bool,
+    stopped: bool,
     audible: bool,
     duration: Duration,
     volume: (u8, bool),
@@ -1773,6 +1792,20 @@ impl Listen {
         self.restored = Some(at);
     }
 
+    /// Where the queue's song is. While a station is on, `playback.position` is the station's clock and the
+    /// song waits where it was.
+    pub(super) fn song_position(&self) -> Duration {
+        if self.radio.active.is_some() {
+            let uid = self.queue.current().map(|i| i.uid);
+            return self
+                .radio
+                .song_at
+                .filter(|(of, _)| Some(*of) == uid)
+                .map_or(Duration::ZERO, |(_, at)| at);
+        }
+        self.restored.unwrap_or(self.playback.position)
+    }
+
     /// Writes the queue and the playback position (only when they changed).
     fn save_queue(&mut self) {
         self.write_queue(false);
@@ -1789,7 +1822,7 @@ impl Listen {
             return;
         }
         let Some(paths) = &self.paths else { return };
-        let secs = self.playback.position.as_secs();
+        let position = self.song_position();
         let order = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1800,7 +1833,7 @@ impl Listen {
             self.queue.len(),
             order,
             self.queue.current().map(|i| i.uid),
-            secs / 5,
+            position.as_secs() / 5,
             self.queue.shuffle(),
             self.queue.repeat,
         );
@@ -1810,8 +1843,7 @@ impl Listen {
         }
         self.queue_saved = Some(key);
         let one_at_a_time = self.queue_write.clone();
-        let saved =
-            SavedQueue { queue: self.queue.clone(), position_secs: self.playback.position.as_secs_f64() };
+        let saved = SavedQueue { queue: self.queue.clone(), position_secs: position.as_secs_f64() };
         let path = paths.queue_file();
         let write = move || {
             let _held = one_at_a_time.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -3048,6 +3080,25 @@ impl Listen {
         self.restored = Some(at);
     }
 
+    /// The current song ended and mpv or the device has nothing else: what is queued from now on starts by
+    /// itself (`keep_going`), unless the sleep timer waited for this end (`Some`).
+    fn queue_ran_out(&mut self) -> Option<Task<Message>> {
+        self.playback.idle = true;
+        self.playback.cut_short = self.queue.peek_next().is_some();
+        self.wait_at(Duration::ZERO);
+        // The song ended on its own: starting another one later is not a skip.
+        self.playback.halt();
+        if let Some(slept) = self.sleep_ended() {
+            self.playback.idle = false; // what a DJ queues from now on waits for Play
+            return Some(slept);
+        }
+        self.dj_queue_ended();
+        // Without its songs the music ends here: they are asked for at once, and a failure is told.
+        self.autodj_fails = 0;
+        self.autodj_again = self.autodj_again.map(|_| std::time::Instant::now());
+        None
+    }
+
     /// Whether `DjCheck` runs. Both refill modes promise that the music never stops: the check keeps the
     /// queue fed. In every mode it goes on with a queue that stopped in the middle, and starts the song that
     /// waits for its server.
@@ -3548,20 +3599,7 @@ impl Listen {
             }
             PlayerEvent::Ended => {
                 self.dj_interrupt();
-                // Nothing plays any more; queued songs are started by `keep_going`.
-                self.playback.idle = true;
-                self.playback.cut_short = self.queue.peek_next().is_some();
-                self.wait_at(Duration::ZERO);
-                // The song ended on its own: starting another one later is not a skip.
-                self.playback.halt();
-                if let Some(slept) = self.sleep_ended() {
-                    self.playback.idle = false; // what a DJ queues from now on waits for Play
-                    return slept;
-                }
-                self.dj_queue_ended();
-                // Without its songs the music ends here: they are asked for at once, and a failure is told.
-                self.autodj_fails = 0;
-                self.autodj_again = self.autodj_again.map(|_| std::time::Instant::now());
+                return self.queue_ran_out().unwrap_or_else(Task::none);
             }
             PlayerEvent::Error(e) => {
                 if let Some(task) = self.dj_clip_failed() {
@@ -3864,6 +3902,50 @@ impl Listen {
         let Some(handle) = self.mpris.clone() else { return Task::none() };
         let position = self.playback.position.as_secs_f64();
         handle.set_position(position);
+        let jumped = self.mpris_jumped(std::time::Instant::now());
+        let publish = self.mpris_changed().map(|state| handle.clone().publish(state));
+        if publish.is_none() && !jumped {
+            return Task::none();
+        }
+        // The new song first: clients begin one at 0:00.
+        Task::future(async move {
+            if let Some(publish) = publish {
+                publish.await;
+            }
+            if jumped {
+                handle.seeked(position).await;
+            }
+        })
+        .discard()
+    }
+
+    /// Whether the position is not where a client that counts by itself has it: after a seek, a stall, or in a
+    /// song that does not begin at its start.
+    #[cfg(any(target_os = "linux", windows))]
+    fn mpris_jumped(&mut self, now: std::time::Instant) -> bool {
+        const TOLERANCE: f64 = 1.5;
+        let track = (self.queue.current().map(|i| i.uid), self.radio_active());
+        let position = self.playback.position.as_secs_f64();
+        let runs = self.playback.playing && self.audible();
+        let speed = if runs { f64::from(self.effective_speed()) } else { 0.0 };
+        let last = self.published.clock.as_ref();
+        let jumped = last.is_none_or(|c| {
+            let expected = if c.track == track {
+                c.position + now.duration_since(c.at).as_secs_f64() * c.speed
+            } else {
+                0.0
+            };
+            (position - expected).abs() > TOLERANCE
+        });
+        if jumped || last.is_none_or(|c| c.track != track || c.speed != speed) {
+            self.published.clock = Some(MprisClock { track, at: now, position, speed });
+        }
+        jumped
+    }
+
+    /// The state to publish, if it is another one than before (the position does not count).
+    #[cfg(any(target_os = "linux", windows))]
+    fn mpris_changed(&mut self) -> Option<MprisState> {
         // Everything the state depends on but the position, cheap to compare
         // (this runs after every message).
         let art = self.mpris_art();
@@ -3871,6 +3953,7 @@ impl Listen {
             uid: self.queue.current().map(|i| i.uid),
             station: self.radio.active.as_ref().map(|a| (a.station.id.clone(), a.title.clone())),
             playing: self.playback.playing,
+            stopped: self.playback.stopped(),
             duration: self.duration(),
             audible: self.audible(),
             volume: (self.playback.volume, self.playback.muted),
@@ -3882,7 +3965,7 @@ impl Listen {
             speed: (self.effective_speed() * 100.0).round() as u32,
         };
         if self.published.mpris.as_ref() == Some(&key) {
-            return Task::none();
+            return None;
         }
         self.published.mpris = Some(key);
         let state = self.mpris_state(art);
@@ -3891,10 +3974,10 @@ impl Listen {
         let mut previous = self.mpris_published.clone();
         previous.position_secs = 0.0;
         if published == previous {
-            return Task::none();
+            return None;
         }
         self.mpris_published = state.clone();
-        Task::future(handle.publish(state)).discard()
+        Some(state)
     }
 
     /// "Playing" only once mpv has opened the file: clients like Music Presence treat "playing at 0:00" as a
@@ -3935,7 +4018,7 @@ impl Listen {
         use listen_core::queue::Repeat;
         // A station: the stream's title and the station's name, not the song that rests under it.
         let station = self.radio.active.as_ref().map(|a| mpris::Track {
-            uid: u64::MAX,
+            uid: mpris::STATION,
             title: a.title.clone().unwrap_or_else(|| a.station.name.clone()),
             artists: vec![a.station.name.clone()],
             album: Some(a.station.name.clone()),
@@ -3984,6 +4067,7 @@ impl Listen {
             status: match (&track, self.playback.playing && self.audible()) {
                 (None, _) => mpris::Status::Stopped,
                 (Some(_), true) => mpris::Status::Playing,
+                (Some(_), false) if self.playback.stopped() => mpris::Status::Stopped,
                 (Some(_), false) => mpris::Status::Paused,
             },
             track,
@@ -4030,6 +4114,12 @@ impl Listen {
             MprisCmd::SeekBy(delta) => {
                 Message::Seek((self.playback.position.as_secs_f64() + delta).max(0.0) as f32)
             }
+            // Outside the song it means nothing (the MPRIS specification).
+            MprisCmd::SetPosition(pos)
+                if pos < 0.0 || (!self.duration().is_zero() && pos > self.duration().as_secs_f64()) =>
+            {
+                return Task::none();
+            }
             MprisCmd::SetPosition(pos) => Message::Seek(pos as f32),
             MprisCmd::Volume(v) => Message::Volume((v * 100.0) as f32),
             MprisCmd::Shuffle(on) if on != (self.play_mode() == play_mode::PlayMode::Shuffle) => {
@@ -4046,13 +4136,10 @@ impl Listen {
             }
             MprisCmd::Raise => return self.reveal_main_window(),
         };
-        let seek = matches!(message, Message::Seek(_));
-        let task = self.handle(message);
-        if seek && let Some(handle) = self.mpris.clone() {
-            let pos = self.playback.position.as_secs_f64();
-            return Task::batch([task, Task::future(handle.seeked(pos)).discard()]);
+        if matches!(message, Message::Seek(_)) {
+            self.published.clock = None; // told however short it is
         }
-        task
+        self.handle(message)
     }
 
     fn handle(&mut self, message: Message) -> Task<Message> {
@@ -5103,8 +5190,9 @@ impl Listen {
             }
             #[cfg(any(target_os = "linux", windows))]
             Message::Tray(crate::tray::TrayMsg::Unavailable) => {
-                // Started hidden but there is no tray to bring the window back from.
-                if self.main_window.is_none() && self.hidden {
+                // Started hidden but there is no tray to bring the window back from. A tray that starts anew
+                // brings the icon back by itself.
+                if self.tray.take().is_none() && self.main_window.is_none() && self.hidden {
                     return self.reveal_main_window();
                 }
             }

@@ -45,7 +45,58 @@ fn report() -> Box<Report> {
         disc_id: "7rEapOzTbtsuZwvusWs2r_d8duc-".into(),
         submit_url: String::new(),
         warnings: Vec::new(),
+        accuraterip_reached: true,
+        lookup_failed: false,
     })
+}
+
+/// A drive that spins up takes a while to tell what is on the disc.
+#[test]
+fn the_disc_is_looked_at_beside_the_window_and_that_can_be_cancelled() {
+    let mut s = demo();
+    let drive = std::path::PathBuf::from("/dev/no-such-drive");
+    let read = |s: &mut Listen| {
+        let _ = s.update(Message::Rip(RipMsg::RipNow(Some("/dev/no-such-drive".into()))));
+        let j = s.rip.jobs.last().expect("a job at once");
+        assert_eq!((&j.stage, j.activity.as_str()), (&Stage::Ripping, "Reading the disc"));
+        j.id
+    };
+    let answer = |s: &mut Listen, id| {
+        let toc = Err("no disc".to_string());
+        let _ = s.update(Message::Rip(RipMsg::TocRead(id, drive.clone(), toc)));
+        s.rip.jobs.last().map(|j| j.stage.clone())
+    };
+    let id = read(&mut s);
+    assert_eq!(answer(&mut s, id), Some(Stage::Failed("Couldn't read the disc: no disc".into())));
+    let id = read(&mut s);
+    let _ = s.update(Message::Rip(RipMsg::Cancel(id)));
+    assert_eq!(answer(&mut s, id), Some(Stage::Cancelled));
+    // Cancelled and put away before the drive answered: the next disc does not wait for it for ever.
+    let id = read(&mut s);
+    let _ = s.update(Message::Rip(RipMsg::Cancel(id)));
+    let _ = s.update(Message::Rip(RipMsg::Dismiss(id)));
+    let _ = answer(&mut s, id);
+    read(&mut s);
+}
+
+#[test]
+fn a_disc_that_could_not_be_looked_up_is_not_sent_to_musicbrainz() {
+    let mut s = demo();
+    let id = s.rip.test_job("/dev/sr0");
+    let mut unknown = report();
+    unknown.source = MetaSource::Unknown;
+    unknown.submit_url = "https://musicbrainz.example/add".into();
+    let mut offline = unknown.clone();
+    offline.lookup_failed = true;
+    for r in [unknown, offline] {
+        up(&mut s, id, Update::Finished(r));
+    }
+    let urls: Vec<_> = s.rip.history.to_fix().map(|e| e.submit_url.as_str()).collect();
+    assert_eq!(
+        urls,
+        ["https://musicbrainz.example/add", ""],
+        "both are to be ripped again, one is to be added"
+    );
 }
 
 #[test]

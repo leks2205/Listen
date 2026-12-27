@@ -56,6 +56,26 @@ fn playback_and_queue_tools() {
 }
 
 #[test]
+fn a_station_is_what_plays_not_the_song_that_waits() {
+    let mut s = demo();
+    s.radio.stations = vec![listen_source::InternetRadio {
+        id: "r".into(),
+        name: "Test FM".into(),
+        stream_url: "http://radio.example/live".into(),
+        home_page_url: None,
+        image_id: None,
+    }];
+    assert_eq!(call(&mut s, "get_now_playing", json!({})).unwrap()["station"], Value::Null);
+    let _ = s.update(Message::Radio(listen::app::radio::RadioMsg::Play("r".into())));
+    s.radio.active.as_mut().unwrap().title = Some("Artist - Title".into());
+    let now = call(&mut s, "get_now_playing", json!({})).unwrap();
+    assert_eq!(now["station"], json!({ "name": "Test FM", "title": "Artist - Title" }));
+    for key in ["song", "position", "duration", "server"] {
+        assert_eq!(now[key], Value::Null, "{key} belongs to the waiting song");
+    }
+}
+
+#[test]
 fn ai_dj_and_settings_tools() {
     let mut s = demo();
     let r =

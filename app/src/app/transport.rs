@@ -189,8 +189,8 @@ impl Listen {
         Task::none()
     }
 
-    /// Keeps the music going when mpv went idle while songs are still queued: after a
-    /// between-songs DJ clip that had nothing loaded behind it, or a next song whose
+    /// Keeps the music going when mpv (or the device cast to) went idle while songs are still queued:
+    /// after a between-songs DJ clip that had nothing loaded behind it, or a next song whose
     /// stream could not be prepared in time (mpv's next slot stayed empty). Nothing else
     /// would start them — the AI DJ plans only when the queue is empty and the Auto-DJ
     /// fills only on a track change — so playback would stand still until someone
@@ -213,12 +213,7 @@ impl Listen {
             }
             return Some(self.ask_server(source, None));
         }
-        if !self.playback.idle
-            || self.playback.playing
-            || self.dj_airing()
-            || self.dlna_casting()
-            || self.jukebox_active()
-        {
+        if !self.playback.idle || self.playback.playing || self.dj_airing() || self.jukebox_active() {
             return None;
         }
         // Nothing queued: the queue is finished (the AI DJ plans the next set, the
@@ -1057,6 +1052,53 @@ mod tests {
         assert_eq!(s.mpris_state(None).status, Status::Playing);
     }
 
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn the_desktop_hears_of_every_jump_of_the_position() {
+        let now = std::time::Instant::now();
+        let after = |s: f32| now + Duration::from_secs_f32(s);
+        let to = |s: &mut Listen, secs: f32| s.playback.position = Duration::from_secs_f32(secs);
+        let mut s = live();
+        s.playback.duration = Some(Duration::from_secs(200));
+        assert!(s.mpris_jumped(now), "the first one");
+        to(&mut s, 60.4);
+        assert!(!s.mpris_jumped(after(10.0)), "it plays on");
+        to(&mut s, 100.0);
+        assert!(s.mpris_jumped(after(11.0)), "a seek");
+        to(&mut s, 100.2);
+        assert!(!s.mpris_jumped(after(12.0)));
+        assert!(s.mpris_jumped(after(13.0)), "the stream stalls");
+        s.playback.playing = false;
+        assert!(!s.mpris_jumped(after(13.0)) && !s.mpris_jumped(after(60.0)), "paused, it stands still");
+        s.playback.playing = true;
+        assert!(!s.mpris_jumped(after(60.0)));
+        s.queue.advance();
+        to(&mut s, 0.3);
+        assert!(!s.mpris_jumped(after(61.0)), "a song begins at its start");
+        s.queue.advance();
+        to(&mut s, 23.0);
+        assert!(s.mpris_jumped(after(62.0)), "or later, after a transition");
+        to(&mut s, 0.0);
+        assert!(s.mpris_jumped(after(63.0)), "the same song from its start");
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn stopped_is_not_paused_and_a_position_outside_the_song_is_ignored() {
+        use crate::media_types::{MprisCmd, Status};
+        let mut s = live();
+        s.playback.duration = Some(Duration::from_secs(200));
+        let set = |s: &mut Listen, pos: f64| {
+            let _ = s.on_mpris(crate::mpris::MprisMsg::Command(MprisCmd::SetPosition(pos)));
+            s.playback.position.as_secs()
+        };
+        assert_eq!([set(&mut s, 201.0), set(&mut s, -5.0), set(&mut s, 90.0)], [50, 50, 90]);
+        let _ = s.update(Message::TogglePlay);
+        assert_eq!(s.mpris_state(None).status, Status::Paused);
+        let _ = s.update(Message::Stop);
+        assert_eq!(s.mpris_state(None).status, Status::Stopped);
+    }
+
     /// mpv reports a length only when it differs from the last file's.
     #[cfg(any(target_os = "linux", windows))]
     #[test]
@@ -1097,9 +1139,40 @@ mod tests {
                 let _ = s.update(Message::Stop);
             }
             assert!(s.radio.active.is_none() && !s.playback.playing);
-            assert_eq!(s.playback.position, Duration::ZERO, "the station's time is not the song's");
-            assert_eq!(press_play(&mut s), Some(Duration::ZERO));
+            let song = Duration::from_secs(50);
+            assert_eq!(s.playback.position, song, "where it was, not the station's time");
+            assert_eq!(press_play(&mut s), Some(song));
         }
+    }
+
+    #[test]
+    fn a_station_leaves_the_place_of_the_waiting_song_alone() {
+        let mut s = live();
+        let song = Duration::from_secs(50);
+        s.playback.scrobbled = true;
+        s.playback.heard = s.queue.current().map(|i| i.uid);
+        play_station(&mut s);
+        station_at(&mut s, Duration::from_secs(600));
+        let server = s.queue.current().unwrap().song.server_id.clone();
+        assert_eq!((s.song_position(), s.queue_for_server(&server).position), (song, song));
+        // Cut off, opened again, and another station.
+        stream_event(&mut s, PlayerEvent::Ended);
+        assert_eq!(s.song_position(), song);
+        let _ = press_play(&mut s);
+        station_at(&mut s, Duration::from_secs(20));
+        s.radio.stations.push(listen_source::InternetRadio { id: "r2".into(), ..station() });
+        let _ = s.update(Message::Radio(super::super::radio::RadioMsg::Play("r2".into())));
+        station_at(&mut s, Duration::from_secs(30));
+        assert_eq!(s.song_position(), song);
+        let _ = s.update(Message::Stop);
+        assert_eq!(press_play(&mut s), Some(song));
+        assert!(s.playback.scrobbled, "the same play goes on: it is not counted twice");
+        // Another song waits now: that one starts at its beginning.
+        play_station(&mut s);
+        let waiting = s.queue.current().unwrap().uid;
+        s.queue.remove(waiting);
+        station_at(&mut s, Duration::from_secs(600));
+        assert_eq!(s.song_position(), Duration::ZERO);
     }
 
     #[test]

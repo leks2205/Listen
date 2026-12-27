@@ -38,7 +38,7 @@ Album, artist and playlist objects have `ref`, `name`, `favorite` or `owner`/`ed
 
 | Tool | Description | Arguments |
 |---|---|---|
-| `get_now_playing` | The playing song, position and duration (seconds), whether it plays, volume, muted, play mode, focus, heart-rate tempo (`heart_rate`), repeat, speed and the server it comes from. | none |
+| `get_now_playing` | The playing song, position and duration (seconds), whether it plays, volume, muted, play mode, focus, heart-rate tempo (`heart_rate`), repeat, speed and the server it comes from. While internet radio plays, `station` has its name and the title the stream sends, and there is no song, position or duration. | none |
 | `play` | Resume playback. Error `The queue is empty.` if nothing is queued. | none |
 | `pause` | Pause playback. | none |
 | `toggle_play` | Play or pause. | none |

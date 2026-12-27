@@ -16,7 +16,7 @@ Discovery uses the standard SSDP multicast on the local network, so the device a
 
 If your device is not listed, make sure it is switched on and on the same network, then press **Refresh**.
 
-If a song was playing, it continues on the device from the same position. If nothing played, the device gets the playing song when you press Play. The queue stays in Listen; the device plays the songs one after another as the queue advances. Pause, stop, seek, next and previous in the player bar control the device.
+If a song was playing, it continues on the device from the same position. If nothing played, the device gets the playing song when you press Play. An internet radio station ends, and the song that waited in the queue continues on the device instead. The queue stays in Listen; the device plays the songs one after another as the queue advances. Pause, stop, seek, next and previous in the player bar control the device.
 
 To go back, open the popover and choose **This computer**. A song that was playing continues here at the same position. When you quit Listen, the device stops too.
 
@@ -34,7 +34,7 @@ The device shows the title, artist and album of the song.
 
 Everything that depends on this computer's audio engine is off:
 
-- **DJ transitions** and the **AI DJ's voice** are off. The Auto-DJ still adds songs.
+- **DJ transitions** and the **AI DJ's voice** are off. The Auto-DJ still adds songs, and they start on the device when the queue had run out.
 - The equalizer, compressor, ReplayGain, playback speed, pitch and fades, because mpv, which applies them, rests while you cast. See [Sound](sound.md).
 - The visualizer has no audio to show.
 - The song/video switch for [music videos](videos.md) is off and is switched off if it was on.

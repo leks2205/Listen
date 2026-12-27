@@ -4056,6 +4056,7 @@ dependencies = [
  "tray-icon",
  "unicode-normalization",
  "url",
+ "windows 0.44.0",
  "windows-sys 0.61.2",
  "winresource",
  "zbus 5.19.0",

@@ -487,7 +487,10 @@ impl Listen {
         };
         self.dlna.open = false;
         let was_playing = self.playback.playing && !self.dlna.cast.as_ref().is_some_and(|c| !c.loaded);
-        let at = self.restored.take().unwrap_or(self.playback.position);
+        let at = self.song_position();
+        self.restored = None;
+        // A station cannot go to a device: it ends, and the queue's song plays there.
+        let station = self.radio.active.take().is_some();
         // Switching devices: the old one stops, the local volume stays remembered.
         let (local_volume, old) = match self.dlna.cast.take() {
             Some(old) => (old.local_volume, Some(old.renderer)),
@@ -500,7 +503,9 @@ impl Listen {
             // mpv rests while casting.
             tasks.push(self.mix_cancel("casting started"));
             self.dj_interrupt();
-            tasks.push(self.player_task(|p| async move { p.set_paused(true).await }));
+            tasks.push(self.player_task(move |p| async move {
+                if station { p.stop().await } else { p.set_paused(true).await }
+            }));
             if self.video.on {
                 self.video.on = false;
                 tasks.push(self.video_sync());
@@ -691,10 +696,7 @@ impl Listen {
     pub(super) fn dlna_song_ended(&mut self) -> Task<Message> {
         self.dlna_unloaded();
         if self.queue.peek_next().is_none() {
-            self.playback.playing = false;
-            self.playback.position = Duration::ZERO;
-            self.playback.halt();
-            return self.sleep_ended().unwrap_or_else(Task::none);
+            return self.queue_ran_out().unwrap_or_else(Task::none);
         }
         let finished = self.queue.current().map(|i| i.song.title.clone());
         self.queue.advance();
@@ -720,6 +722,10 @@ impl Listen {
                     self.playback.playing = !self.held;
                     return Some(Task::none());
                 }
+                self.waiting = None; // Play tries at once
+                if let Some(task) = self.keep_going() {
+                    return Some(task);
+                }
                 if !loaded {
                     // Nothing on the device yet (connected while paused, or the song ended).
                     let at = self.restored.take().unwrap_or(self.playback.position);
@@ -742,7 +748,7 @@ impl Listen {
                 self.playback.playing = false;
                 self.playback.position = Duration::ZERO;
                 self.playback.halt();
-                self.waiting = None;
+                self.stay_quiet();
                 self.held = loading;
                 if let Some(c) = self.dlna.cast.as_mut() {
                     c.seen_playing = false;
@@ -753,6 +759,7 @@ impl Listen {
                 let Some(pos) = super::seek_position(*secs) else { return Some(Task::none()) };
                 self.playback.position = pos;
                 if !loaded {
+                    self.restored = None;
                     self.dlna.resume = Some(pos).filter(|a| *a >= MIN_RESUME);
                     return Some(Task::none());
                 }
@@ -803,6 +810,18 @@ async fn connect(renderer: Renderer) -> Result<Connected, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_auto_dj_asks_again_at_once_when_the_queue_ends_on_a_device() {
+        let mut s = Listen::boot(&crate::Args { demo: true, ..crate::Args::default() }).0;
+        s.queue.set(crate::demo::album_songs(0)[..1].to_vec(), 0);
+        s.autodj_fails = 2;
+        s.autodj_again = Some(Instant::now() + Duration::from_secs(40));
+        let _ = s.dlna_song_ended();
+        assert!(s.playback.idle && !s.playback.playing);
+        assert!(s.autodj_again.is_some_and(|at| at <= Instant::now()));
+        assert_eq!(s.autodj_fails, 0);
+    }
 
     fn song(suffix: Option<&str>) -> Song {
         let mut s = crate::demo::album_songs(0).remove(0);

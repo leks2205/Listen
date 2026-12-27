@@ -98,12 +98,19 @@ pub struct Report {
     pub disc_id: String,
     pub submit_url: String,
     pub warnings: Vec<String>,
+    /// AccurateRip answered, even if only that it doesn't know the disc.
+    pub accuraterip_reached: bool,
+    /// MusicBrainz could not be asked: the disc may well be there.
+    pub lookup_failed: bool,
 }
 
 impl Report {
     /// "AccurateRip: 12/12 tracks verified" (+ what didn't match).
     pub fn accuraterip_line(&self) -> String {
         let a = self.accuraterip;
+        if !self.accuraterip_reached && a.verified == 0 && a.mismatched == 0 {
+            return "Could not reach AccurateRip".into();
+        }
         let mut s = format!("AccurateRip: {}/{} tracks verified", a.verified, a.tracks);
         if a.mismatched > 0 {
             s.push_str(&format!(", {} mismatch", a.mismatched));
@@ -175,6 +182,8 @@ struct Job {
     user_chose: bool,
     deadline: Option<Instant>,
     warnings: Vec<String>,
+    /// MusicBrainz could not be asked.
+    lookup_failed: bool,
 }
 
 impl Job {
@@ -189,6 +198,10 @@ impl Job {
         tracing::warn!("rip: {w}");
         self.send(Update::Warning(w.clone()));
         self.warnings.push(w);
+    }
+    fn lookup_failed(&mut self, w: String) {
+        self.lookup_failed = true;
+        self.warn(w);
     }
 
     /// What the lookup found. A disc MusicBrainz doesn't know by its disc ID is
@@ -294,6 +307,7 @@ pub async fn run(
         user_chose: false,
         deadline: None,
         warnings: Vec::new(),
+        lookup_failed: false,
     };
     let end = run_job(&mut job, &ripper, &http).await;
     let keep_local = matches!(&end, Stage::Failed(r) if r.starts_with("publishing"));
@@ -362,7 +376,7 @@ async fn run_job(job: &mut Job, ripper: &Ripper, http: &reqwest::Client) -> Stag
                 lookup = None;
                 match found {
                     Ok(rs) => job.set_releases(rs),
-                    Err(e) => job.warn(format!("MusicBrainz lookup failed: {e}")),
+                    Err(e) => job.lookup_failed(format!("MusicBrainz lookup failed: {e}")),
                 }
                 if job.releases.is_empty() {
                     gnudb_task = Some(start_gnudb(&cfg, http));
@@ -409,8 +423,8 @@ async fn run_job(job: &mut Job, ripper: &Ripper, http: &reqwest::Client) -> Stag
     if let Some(l) = lookup.take() {
         match tokio::time::timeout(Duration::from_secs(45), l).await {
             Ok(Ok(Ok(rs))) => job.set_releases(rs),
-            Ok(Ok(Err(e))) => job.warn(format!("MusicBrainz lookup failed: {e}")),
-            _ => job.warn("MusicBrainz didn't answer in time".into()),
+            Ok(Ok(Err(e))) => job.lookup_failed(format!("MusicBrainz lookup failed: {e}")),
+            _ => job.lookup_failed("MusicBrainz didn't answer in time".into()),
         }
         if job.releases.is_empty() && gnudb_task.is_none() {
             gnudb_task = Some(start_gnudb(&cfg, http));
@@ -458,7 +472,7 @@ async fn run_job(job: &mut Job, ripper: &Ripper, http: &reqwest::Client) -> Stag
         source: meta.source,
     });
     job.send(titles(&meta));
-    if meta.needs_fix {
+    if meta.needs_fix && !job.lookup_failed {
         job.warn(format!(
             "MusicBrainz doesn't know this disc — tagged from {}",
             match meta.source {
@@ -546,6 +560,8 @@ async fn run_job(job: &mut Job, ripper: &Ripper, http: &reqwest::Client) -> Stag
         disc_id,
         submit_url: cfg.toc.submit_url(),
         warnings: job.warnings.clone(),
+        accuraterip_reached: outcome.log.reached(),
+        lookup_failed: job.lookup_failed,
     };
     job.send(Update::Finished(Box::new(report)));
     Stage::Done

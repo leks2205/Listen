@@ -179,18 +179,12 @@ pub(super) fn ripping(state: &Listen) -> Element<'_, Message> {
                 .into(),
         );
         for e in to_fix.iter().rev().take(10) {
-            rows.push(
-                column![
-                    label(e.folder.display().to_string(), metrics::font_sm(), t.foreground),
-                    label(
-                        crate::i18n::trf("Add the disc: {}", &[&e.submit_url]),
-                        metrics::font_xs(),
-                        t.muted
-                    ),
-                ]
-                .spacing(2)
-                .into(),
-            );
+            let folder = label(e.folder.display().to_string(), metrics::font_sm(), t.foreground);
+            // Without an address MusicBrainz could not be asked: the disc may be there.
+            let add = (!e.submit_url.is_empty()).then(|| {
+                label(crate::i18n::trf("Add the disc: {}", &[&e.submit_url]), metrics::font_xs(), t.muted)
+            });
+            rows.push(column![folder].push(add).spacing(2).into());
         }
     }
     if let Some(status) = &state.rip.status {
