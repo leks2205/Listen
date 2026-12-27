@@ -145,7 +145,7 @@ Show or hide hearts everywhere with **Settings → General → Lists → Show fa
 | **Now playing** | The queue as a full page. See [Player bar and queue](../playback/queue.md). Hidden in the sidebar by default. |
 | **Search** | The search page. See [Search and the command palette](search.md). Hidden in the sidebar by default. |
 | **Playlists** | All your playlists. See [Playlists and smart playlists](playlists.md). |
-| **Recently played** | The last 500 songs you listened to, newest first. Right-click a row and choose **Remove from history** to forget one play. Empty when the history is switched off. |
+| **Recently played** | The last 500 songs you listened to, newest first. Right-click a row and choose **Remove from history** to forget one play. Hearts and stars are the last ones Listen has read from the server. Empty when the history is switched off. |
 | **Statistics** | Top songs, artists and albums by year or of all time. |
 | **Mixes** | Playlists made from your listening history. |
 | **Radio** | Internet radio stations. See [Internet radio](../playback/radio.md). |

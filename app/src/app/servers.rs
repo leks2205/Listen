@@ -158,6 +158,17 @@ pub fn normalize_url(url: &str) -> String {
     if url.is_empty() || url.contains("://") { url.to_string() } else { format!("https://{url}") }
 }
 
+/// Why the sign-in to a server at an address the user typed failed. One without a scheme means https
+/// ([`normalize_url`]), which a server at home often does not speak.
+pub fn sign_in_error(e: listen_source::SourceError) -> String {
+    let text = e.to_string();
+    if text.contains(listen_source::SPEAKS_HTTP) {
+        return crate::i18n::tr("This server speaks http, not https. Write http:// in front of its address.")
+            .into();
+    }
+    text
+}
+
 /// Host part of a URL, the default name of a new server.
 pub fn host_of(url: &str) -> String {
     url.split("://").nth(1).unwrap_or(url).split('/').next().unwrap_or(url).to_string()
@@ -343,11 +354,17 @@ impl Listen {
                     tracing::info!("server {}: save finished after its dialog closed; not applied", id.0);
                     return Task::none();
                 }
-                let old_root =
-                    self.config.servers.iter().find(|s| s.id == id).map(|s| (s.kind, s.url.clone()));
+                let old = self.config.servers.iter().find(|s| s.id == id).cloned();
+                if old.as_ref().is_some_and(|old| old.username != server.username) {
+                    self.likes.forget(&id);
+                }
+                let old_root = old.map(|s| (s.kind, s.url));
                 let new_root = server.url.clone();
                 let options =
                     self.servers.edit.as_ref().map_or_else(|| self.config.options_of(&id), |f| f.options);
+                // What was tried under a session of its own signs in as this server now.
+                let sign_in = (self.signs_in_anew(&server, secret.as_ref()))
+                    .then(|| (server.clone(), secret.clone().or_else(|| self.secret_of(&server))));
                 apply_edit(
                     &mut self.config,
                     self.secrets.as_ref().filter(|_| !self.ephemeral),
@@ -373,6 +390,14 @@ impl Listen {
                     None => "Server saved.".into(),
                 });
                 self.library_cache.remove(&id);
+                if let Some((server, Some(secret))) = sign_in {
+                    if self.config.active_server.as_ref() != Some(&id) && self.source.is_some() {
+                        return self.connect_behind(server, secret, false);
+                    }
+                    self.config.active_server = Some(id.clone());
+                    self.connect_begins(&id);
+                    return self.connect_task(id, Self::connect_source(server, secret, options, false));
+                }
                 return self.update(Message::Connected(id, Ok(handle)));
             }
             M::EditSaved(Err(e)) => {
@@ -545,7 +570,7 @@ impl Listen {
         let options = jf_options(qc.options);
         self.servers.quick_connect = Some(qc);
         Task::perform(
-            async move { quick_connect::initiate(&url, &device, options).await.map_err(err) },
+            async move { quick_connect::initiate(&url, &device, options).await.map_err(sign_in_error) },
             |r| Message::Servers(ServersMsg::QuickConnectStarted(r)),
         )
     }
@@ -596,6 +621,14 @@ impl Listen {
         self.edit_connect(server, secret, new_secret, form.options)
     }
 
+    /// Whether the edited `server` needs another session. Jellyfin has one per device (the server's id here) and
+    /// user, a new one ends the one that plays: it is tried as another device, for the dialog may be cancelled.
+    fn signs_in_anew(&self, server: &ServerConfig, new_secret: Option<&String>) -> bool {
+        let same =
+            |s: &ServerConfig| s.id == server.id && s.url == server.url && s.username == server.username;
+        server.kind == SourceKind::Jellyfin && (new_secret.is_some() || !self.config.servers.iter().any(same))
+    }
+
     /// Connects the edited server; it is saved (with `new_secret`, if there is one) when that works.
     fn edit_connect(
         &mut self,
@@ -608,13 +641,27 @@ impl Listen {
             f.busy = true;
             f.error = None;
         });
+        let mut tried = server.clone();
+        let mut end = Task::none();
+        if self.signs_in_anew(&server, new_secret.as_ref()) {
+            tried.id = ServerId(format!("{}-check", server.id.0));
+            let (id, url, user) = (tried.id.clone(), tried.url.clone(), tried.username.clone());
+            let secret = secret.clone();
+            // The session of the try is not needed any more. The dialog doesn't wait for its end.
+            end = Task::future(async move {
+                let _ =
+                    listen_jellyfin::Jellyfin::sign_out(&id, &url, &user, &secret, jf_options(options)).await;
+            })
+            .discard();
+        }
         Task::perform(
             async move {
-                let handle = Self::connect_source(server.clone(), secret, options, false).await?;
+                let handle = Self::connect_source(tried, secret, options, false).await?;
                 Ok((server, new_secret, handle))
             },
             |r| Message::Servers(ServersMsg::EditSaved(r)),
         )
+        .chain(end)
     }
 
     /// `new` under the id and name of the entry this account already has, if it has one: its queue, downloads
@@ -713,6 +760,27 @@ mod tests {
         assert_eq!(normalize_url("http://10.0.0.2:4533/"), "http://10.0.0.2:4533");
         assert_eq!(normalize_url(""), "");
         assert_eq!(host_of("https://music.example.com/nd"), "music.example.com");
+    }
+
+    /// An address without a scheme means https; a server that only speaks http is told apart.
+    #[tokio::test]
+    async fn a_server_that_speaks_http_is_named_as_such() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let _ = socket.read(&mut [0u8; 4096]).await;
+                let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+        for kind in [SourceKind::Subsonic, SourceKind::Jellyfin] {
+            let server = ServerConfig { kind, url: normalize_url(&address), ..server("s") };
+            let failed = Listen::connect_source(server, "pw".into(), Default::default(), false).await;
+            let Err(said) = failed else { panic!("no https here") };
+            let text = "This server speaks http, not https. Write http:// in front of its address.";
+            assert_eq!(said, crate::i18n::tr(text));
+        }
     }
 
     #[test]
@@ -893,5 +961,110 @@ mod tests {
         assert!(title.contains("Home"));
         let (title, msg) = failure_text(&Failure::Unreachable { id, reason: "timed out".into() }, "Home");
         assert!(title.contains("Home") && msg == "timed out");
+    }
+
+    /// How often a device signed in, and whether it still is.
+    type Devices = std::collections::HashMap<String, (u32, bool)>;
+
+    /// A Jellyfin server that ends a device's session when that device signs in again.
+    fn jellyfin() -> (String, std::sync::Arc<std::sync::Mutex<Devices>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let sessions = std::sync::Arc::new(std::sync::Mutex::new(Devices::new()));
+        let state = sessions.clone();
+        std::thread::spawn(move || {
+            for mut socket in listener.incoming().flatten() {
+                let (mut request, mut buf) = (String::new(), [0u8; 4096]);
+                while !request.contains("\r\n\r\n")
+                    || (request.starts_with("POST /Users") && !request.ends_with('}'))
+                {
+                    match socket.read(&mut buf) {
+                        Ok(n) if n > 0 => request.push_str(&String::from_utf8_lossy(&buf[..n])),
+                        _ => break,
+                    }
+                }
+                let after = |mark: &str| {
+                    let rest = request.split(mark).nth(1).unwrap_or_default();
+                    rest.split('"').next().unwrap_or_default().to_string()
+                };
+                let device = after("DeviceId=\"");
+                let mut sessions = state.lock().unwrap();
+                let (status, body) = if request.starts_with("POST /Users/AuthenticateByName") {
+                    let (n, signed_in) = sessions.entry(device.clone()).or_default();
+                    (*n, *signed_in) = (*n + 1, true);
+                    (200, format!(r#"{{"AccessToken":"{device}.{n}","User":{{"Id":"u"}}}}"#))
+                } else if let Some((_, signed_in)) = (sessions.get_mut(&device))
+                    .filter(|(n, on)| *on && after("Token=\"") == format!("{device}.{n}"))
+                {
+                    *signed_in = !request.starts_with("POST /Sessions/Logout");
+                    (200, r#"{"Id":"u","Items":[]}"#.to_string())
+                } else {
+                    (401, String::new())
+                };
+                let head = "Content-Type: application/json\r\nConnection: close";
+                let answer =
+                    format!("HTTP/1.1 {status} X\r\n{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(answer.as_bytes());
+            }
+        });
+        (url, sessions)
+    }
+
+    /// A new password that is tried and then cancelled leaves the music playing, and no session of the try.
+    #[test]
+    fn a_cancelled_edit_keeps_the_jellyfin_session() {
+        use crate::app::test_server::run;
+        let (mut s, _) = Listen::boot(&crate::Args { ephemeral: true, ..Default::default() });
+        let (url, sessions) = jellyfin();
+        let server = entry("jf", SourceKind::Jellyfin, &url, "me");
+        s.config.servers = vec![server.clone()];
+        s.config.active_server = Some(server.id.clone());
+        let connect = Listen::connect_source(server.clone(), "old".into(), Default::default(), false);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let old = rt.block_on(connect).unwrap();
+        let _ = s.update(Message::Connected(server.id.clone(), Ok(old.clone())));
+
+        let mut edit = |cancel: bool| {
+            let _ = s.update(Message::Servers(ServersMsg::Edit(server.id.clone())));
+            let _ = s.update(Message::Servers(ServersMsg::EditPassword("new".into())));
+            let task = s.update(Message::Servers(ServersMsg::EditSave));
+            if cancel {
+                let _ = s.update(Message::Overlay(crate::app::overlay::OverlayMsg::CloseModal));
+            }
+            run(&mut s, task);
+            s.sources[&server.id].clone()
+        };
+        edit(true);
+        let tried = || sessions.lock().unwrap()["listen-jf-check"];
+        assert_eq!(tried(), (1, false), "it was tried, and signed out again");
+        rt.block_on(old.0.ping()).expect("still signed in");
+        // Saved, it is this server's session.
+        let new = edit(false);
+        rt.block_on(new.ping()).expect("signed in");
+        assert_eq!(sessions.lock().unwrap()["listen-jf"], (2, true));
+        assert_eq!(tried(), (2, false));
+        assert!(rt.block_on(old.0.ping()).is_err(), "the new one took its place");
+    }
+
+    /// The hearts of an account are not those of another one on the same server.
+    #[test]
+    fn another_user_of_a_server_starts_without_the_hearts_of_the_first() {
+        use crate::app::test_server::{connected, song};
+        let (mut s, _) = connected(&["1"]);
+        let id = ServerId("nd".into());
+        s.config.servers = vec![entry("nd", SourceKind::Subsonic, "http://nas", "me")];
+        let _ = s.set_song_favorite(&song("1"), true);
+        let mut save = |server: ServerConfig| {
+            let _ = s.update(Message::Servers(ServersMsg::Edit(id.clone())));
+            let handle = SourceHandle(s.source.clone().unwrap());
+            let saved = Ok((server, Some("pw".into()), handle));
+            let _ = s.update(Message::Servers(ServersMsg::EditSaved(saved)));
+            let mut songs = [song("1")];
+            s.likes.refresh(&mut songs);
+            songs[0].favorite
+        };
+        assert!(save(entry("nd", SourceKind::Subsonic, "https://nas", "me")), "the same account");
+        assert!(!save(entry("nd", SourceKind::Subsonic, "https://nas", "you")));
     }
 }

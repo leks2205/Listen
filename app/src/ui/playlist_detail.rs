@@ -51,8 +51,7 @@ pub fn song_list<'a>(
     .style(style::wide_play_button(t))
     .on_press_maybe((!songs.is_empty()).then(|| play(0)));
     // `subtitle` comes translated from the caller; the rest is translated here.
-    let meta =
-        format!("{subtitle}{}", crate::i18n::trf("{} songs • {}", &[&songs.len(), &format_duration(total)]));
+    let meta = format!("{subtitle}{} • {}", super::plural(songs.len(), "song"), format_duration(total));
     let header = row![
         cover(state, image, HEADER_H, metrics::radius_md(), Icon::LuListMusic),
         column![

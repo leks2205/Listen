@@ -42,6 +42,15 @@ fn iced_widgets_that_draw_their_own_text_get_translated_literals() {
 }
 
 #[test]
+fn a_heavier_text_takes_the_font_of_its_script() {
+    // The fallback for a medium or semibold Arabic text is a monospaced font whose letters don't join.
+    let bad = offending(|c| {
+        c.contains(".font(crate::ui::font(") || c.contains(".font(super::font(") || c.contains(".font(font(")
+    });
+    assert!(bad.is_empty(), "use verbatim/text_in/label_w, or font_for(text, font(..)): {bad:#?}");
+}
+
+#[test]
 fn ui_text_is_translated_before_it_is_uppercased() {
     // The key is the exact English text: "Mood" has a translation, "MOOD" does not.
     let bad = offending(|c| {

@@ -20,17 +20,16 @@ pub fn modal(state: &Listen) -> Option<ModalParts<'_>> {
     let t = state.tokens;
     let form: &Form = state.playlist_page.form.as_ref()?;
     let field = |title: &'static str, hint: &'static str, value: &str, make: fn(String) -> P| {
-        column![
-            label_w(title, metrics::font_sm(), t.muted, Weight::Semibold),
-            text_input(crate::i18n::tr(hint), value)
-                .font(crate::ui::font_for(value, crate::appearance::current_font()))
-                .size(metrics::font_md())
-                .padding(Padding::from([8.0, 10.0]))
-                .style(style::input(t))
-                .on_input_maybe((!form.busy).then_some(move |s| msg(make(s))))
-                .on_submit_maybe(form.submittable().then(|| msg(P::FormSubmit))),
-        ]
-        .spacing(metrics::space_xs())
+        let input = text_input(crate::i18n::tr(hint), value)
+            .font(crate::ui::font_for(value, crate::appearance::current_font()))
+            .size(metrics::font_md())
+            .padding(Padding::from([8.0, 10.0]))
+            .style(style::input(t))
+            .on_input_maybe((!form.busy).then_some(move |s| msg(make(s))))
+            .on_submit_maybe(form.submittable().then(|| msg(P::FormSubmit)));
+        let input = if title == "Name" { input.id(crate::ui::first_field()) } else { input };
+        column![label_w(title, metrics::font_sm(), t.muted, Weight::Semibold), input,]
+            .spacing(metrics::space_xs())
     };
     let mut body = Column::new().spacing(metrics::space_md());
     body = body.push(field("Name", "Playlist name", &form.name, P::FormName));

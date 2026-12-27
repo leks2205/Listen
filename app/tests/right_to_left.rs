@@ -185,6 +185,22 @@ fn one_row_right_to_left_texts_are_drawn_in_their_place() {
         wrong.borrow_mut().push(format!("the About tab: {what}"));
     }
 
+    // A paragraph with Latin words stays inside its room, at every width.
+    let hint = tr(
+        "The free tier is enough for normal listening. Outside the EU, UK and Switzerland, Google may use \
+                   what Listen sends on the free tier (song titles and the DJ's lines) to improve its models.",
+    );
+    for width in (300..=700).step_by(20).map(|w| w as f32) {
+        let text = listen::ui::wrapped(hint, 13.0, iced::Color::WHITE);
+        let text = iced::widget::container(listen::ui::aligned::fitted(hint, text)).width(width);
+        let (_, img) = picture_of(text.into(), "rtl-paragraph", &[]);
+        let beside = iced::Rectangle::new(iced::Point::new(width + 1.0, 0.0), iced::Size::new(200.0, 200.0));
+        let inside = iced::Rectangle::new(iced::Point::ORIGIN, iced::Size::new(width, 200.0));
+        if ink(&img, inside).is_none() || ink(&img, beside).is_some() {
+            wrong.borrow_mut().push(format!("a paragraph is missing or wider than its {width} px"));
+        }
+    }
+
     // The boxes themselves are where they belong.
     use iced::alignment::Horizontal;
     for text in ["Neon lights", short, "שלום עולם"] {

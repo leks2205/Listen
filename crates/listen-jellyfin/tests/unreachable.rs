@@ -48,10 +48,7 @@ async fn the_error_says_why_the_server_is_not_reached() {
     // https at an address that speaks http.
     let plain = server("HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n".into()).await;
     let text = refusal(&format!("https://127.0.0.1:{plain}")).await;
-    assert_eq!(
-        text,
-        "network error: error sending request: received corrupt message of type InvalidContentType"
-    );
+    assert_eq!(text, "network error: error sending request: the server speaks http, not https");
     // It hangs up without an answer.
     let silent = server(String::new()).await;
     let text = refusal(&format!("http://127.0.0.1:{silent}")).await;

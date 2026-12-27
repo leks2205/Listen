@@ -127,6 +127,25 @@ fn folders_collapse_and_open_in_the_tree() {
 }
 
 #[test]
+fn an_open_folder_in_an_open_folder_shows_everything() {
+    let mut s = state();
+    for (id, name) in [("d", "Remixes/Old/Deep"), ("e", "Remixes/Old/Older/Deepest"), ("f", "Remixes/Side")] {
+        s.library.playlists.push(playlist(id, name, None, SourceKind::Subsonic));
+    }
+    set(&mut s, SidebarSetting::Folders(true));
+    sb(&mut s, SidebarMsg::SetAllFolders(Scope::Owned, true));
+    let _gpu = common::gpu();
+    let mut ui = Simulator::with_size(common::iced_settings(), SIZE, s.view());
+    let mut above = 0.0;
+    for name in ["Remixes", "Old", "Older", "Deepest", "Deep", "Bravo", "Side", "Charlie"] {
+        let row = ui.find(name).unwrap_or_else(|e| panic!("{name}: {e:?}")).visible_bounds();
+        let row = row.unwrap_or_else(|| panic!("{name} is not in sight"));
+        assert!(row.height > 8.0 && row.y > above, "{name}: {row:?} is not below {above}");
+        above = row.y + row.height;
+    }
+}
+
+#[test]
 fn navigation_view_enters_a_folder_and_goes_back() {
     let mut s = state();
     set(&mut s, SidebarSetting::Folders(true));

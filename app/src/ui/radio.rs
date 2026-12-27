@@ -181,17 +181,16 @@ pub fn form_modal(state: &Listen) -> Option<ModalParts<'_>> {
     let t = state.tokens;
     let form = state.radio.form.as_ref()?;
     let field = |title: &'static str, hint: &'static str, value: &str, make: fn(String) -> R| {
-        column![
-            label_w(title, metrics::font_sm(), t.muted, Weight::Semibold),
-            text_input(crate::i18n::tr(hint), value)
-                .font(super::font_for(value, crate::appearance::current_font()))
-                .size(metrics::font_md())
-                .padding(Padding::from([8.0, 10.0]))
-                .style(style::input(t))
-                .on_input_maybe((!form.busy).then_some(move |s| msg(make(s))))
-                .on_submit_maybe(form.submittable().then(|| msg(R::FormSubmit))),
-        ]
-        .spacing(metrics::space_xs())
+        let input = text_input(crate::i18n::tr(hint), value)
+            .font(super::font_for(value, crate::appearance::current_font()))
+            .size(metrics::font_md())
+            .padding(Padding::from([8.0, 10.0]))
+            .style(style::input(t))
+            .on_input_maybe((!form.busy).then_some(move |s| msg(make(s))))
+            .on_submit_maybe(form.submittable().then(|| msg(R::FormSubmit)));
+        let input = if title == "Name" { input.id(super::first_field()) } else { input };
+        column![label_w(title, metrics::font_sm(), t.muted, Weight::Semibold), input,]
+            .spacing(metrics::space_xs())
     };
     let body = column![
         field("Name", "Station name", &form.name, R::FormName),

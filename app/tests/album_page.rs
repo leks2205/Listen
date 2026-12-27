@@ -265,3 +265,29 @@ fn expanded_album_widget_lists_tracks_and_sends_its_messages() {
         [Message::List(listen::app::list::ListMsg::PlayBehavior(listen_core::settings::PlayBehavior::Last))]
     ));
 }
+
+/// Every button of the header can be clicked, however long the name and narrow the page.
+#[test]
+fn the_header_keeps_its_buttons_in_a_narrow_window() {
+    let long = "A rather long name of an album for the evening ".repeat(4);
+    for width in [1700.0, 1200.0, 900.0, 780.0] {
+        for name in ["Neon", &long] {
+            let mut s = page(Album { name: name.into(), ..demo::navidrome_album() });
+            let _ = s.update(Message::WindowResized(iced::Size::new(width, 900.0)));
+            let left = s.config.settings.sidebar.width + 5.0;
+            let clicked = common::clicks(&s, left..left + s.page_width(), 30.0..420.0);
+            let has = |what: &str, f: &dyn Fn(&AlbumPageMsg) -> bool| {
+                let there = clicked.iter().any(|m| matches!(m, Message::AlbumPage(p) if f(p)));
+                assert!(there, "{what} is not there at {width} px: {name}");
+            };
+            has("Play", &|p| matches!(p, AlbumPageMsg::Play(PagePlay::Now)));
+            has("Add next", &|p| matches!(p, AlbumPageMsg::Play(PagePlay::Next)));
+            has("Add last", &|p| matches!(p, AlbumPageMsg::Play(PagePlay::Last)));
+            has("More play options", &|p| matches!(p, AlbumPageMsg::TogglePlayMenu));
+            has("Start radio", &|p| matches!(p, AlbumPageMsg::Radio));
+            has("5 stars", &|p| matches!(p, AlbumPageMsg::Rate(5)));
+            has("The heart", &|p| matches!(p, AlbumPageMsg::Favorite));
+            has("More options", &|p| matches!(p, AlbumPageMsg::More(_)));
+        }
+    }
+}

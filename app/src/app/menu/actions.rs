@@ -52,7 +52,8 @@ impl Listen {
     fn favorite_target(&mut self, target: MenuTarget, favorite: bool) -> Task<Message> {
         match target {
             MenuTarget::Songs { songs, .. } => {
-                self.set_songs_favorite(songs.iter().filter(|s| s.favorite != favorite), favorite)
+                // A copy can be older than the heart: only the server knows that there is none to take away.
+                self.set_songs_favorite(songs.iter().filter(|s| !(favorite && s.favorite)), favorite)
             }
             MenuTarget::Albums(albums) => {
                 self.set_items_favorite(albums.iter().map(Item::album).collect(), favorite)

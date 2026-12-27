@@ -249,8 +249,7 @@ fn rail_playlists(state: &Listen) -> Element<'_, Message> {
     col = col.push(
         button(super::aligned::aligned(
             crate::i18n::tr("Playlists"),
-            crate::ui::t_text("Playlists")
-                .font(super::font(Weight::Semibold))
+            crate::ui::text_in("Playlists", super::font(Weight::Semibold))
                 .size(metrics::font_xs())
                 .color(t.muted),
             iced::alignment::Horizontal::Center,
@@ -821,6 +820,9 @@ fn tree<'a>(state: &'a Listen, scope: Scope, nodes: &[Node<'a>]) -> Element<'a, 
                     col = col.push(
                         row![guide, tree(state, scope, children)]
                             .spacing(f32::from(sb.folder_tree_indent))
+                            // As high as its content: the guide would make it fill the list, where a folder
+                            // in a folder gets no height at all.
+                            .height(Length::Shrink)
                             .padding(Padding { left: metrics::space_md(), ..Padding::ZERO }),
                     );
                 }

@@ -33,6 +33,7 @@ impl Listen {
     /// when that failed.
     pub(super) fn save_all(&mut self) {
         self.save_queue_now();
+        self.save_marks();
         self.save_window_state_now();
         self.save_volume();
     }

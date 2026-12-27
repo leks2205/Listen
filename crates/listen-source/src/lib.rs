@@ -98,6 +98,10 @@ pub enum SourceError {
     Other(String),
 }
 
+/// Why an https address of a server that only speaks http does not work ([`error_text`]). Nothing goes on with
+/// http by itself: the password would be readable on its way.
+pub const SPEAKS_HTTP: &str = "the server speaks http, not https";
+
 /// The text of a failed request for [`SourceError::Network`]: what failed, and why ("error sending request:
 /// Connection refused"). HTTP clients say the reason only in the innermost cause. Never an address: the
 /// caller removes it from `e` itself (reqwest's `without_url`), a cause that names one is left out.
@@ -109,6 +113,10 @@ pub fn error_text(e: &dyn std::error::Error) -> String {
         Some(io) if io.kind() == std::io::ErrorKind::ConnectionRefused => "Connection refused".to_string(),
         _ => cause.to_string(),
     };
+    // How rustls says that the answer to its greeting is plain text.
+    if cause.contains("InvalidContentType") {
+        return format!("{text}: {SPEAKS_HTTP}");
+    }
     // A certificate for another address is told with both addresses.
     let cause = cause.split(" for name ").next().unwrap_or_default();
     let cause = cause.split(" (os error ").next().unwrap_or_default();
@@ -602,12 +610,40 @@ pub struct PlaylistUpdate {
     pub public: Option<bool>,
 }
 
+impl PlaylistUpdate {
+    /// Changes the entry of a list like the playlist on the server.
+    pub fn apply_to(&self, playlist: &mut Playlist) {
+        if let Some(name) = &self.name {
+            playlist.name.clone_from(name);
+        }
+        if let Some(comment) = &self.comment {
+            playlist.description = Some(comment.clone()).filter(|c| !c.trim().is_empty());
+        }
+        if let Some(public) = self.public {
+            playlist.public = public;
+        }
+    }
+}
+
 /// What a new playlist is created with (Feishin's create form: name, description, public).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NewPlaylist {
     pub name: String,
     pub comment: String,
     pub public: bool,
+}
+
+impl NewPlaylist {
+    /// What of the description and visibility asked for `created` does not have.
+    pub fn missing_in(&self, created: &Playlist) -> PlaylistUpdate {
+        let comment = self.comment.trim();
+        let has = created.description.as_deref().unwrap_or_default().trim() == comment;
+        PlaylistUpdate {
+            name: None,
+            comment: (!comment.is_empty() && !has).then(|| self.comment.clone()),
+            public: (self.public && !created.public).then_some(true),
+        }
+    }
 }
 
 /// Whether `order` holds each of `0..order.len()` exactly once.
@@ -1035,21 +1071,16 @@ pub trait MusicSource: Send + Sync {
         Err(SourceError::Unsupported)
     }
     /// Creates a playlist with description and visibility. Default: [`Self::create_playlist`], then
-    /// [`Self::update_playlist`] if needed.
+    /// [`Self::update_playlist`] if needed. When only the second fails the playlist is there all the same:
+    /// it is returned as it is, and [`NewPlaylist::missing_in`] tells what it lacks.
     async fn create_playlist_full(&self, new: &NewPlaylist, songs: &[String]) -> Result<Playlist> {
         let mut created = self.create_playlist(&new.name, songs).await?;
-        if !new.comment.trim().is_empty() || new.public {
-            let update = PlaylistUpdate {
-                comment: Some(new.comment.clone()).filter(|c| !c.trim().is_empty()),
-                public: new.public.then_some(true),
-                ..Default::default()
-            };
-            match self.update_playlist(&created.id, &update).await {
-                Ok(()) | Err(SourceError::Unsupported) => {}
-                Err(e) => return Err(e),
+        let missing = new.missing_in(&created);
+        if missing != PlaylistUpdate::default() {
+            match self.update_playlist(&created.id, &missing).await {
+                Ok(()) => missing.apply_to(&mut created),
+                Err(e) => tracing::warn!("description and visibility of the new playlist: {e}"),
             }
-            created.description = Some(new.comment.clone()).filter(|c| !c.trim().is_empty());
-            created.public = new.public;
         }
         Ok(created)
     }
@@ -1351,6 +1382,7 @@ mod tests {
         calls: Mutex<Vec<String>>,
         similar: Option<SimilarFn>,
         playlist: Vec<Song>,
+        refuses_updates: bool,
     }
 
     type SimilarFn = fn(&Song) -> Result<Vec<Song>>;
@@ -1420,6 +1452,29 @@ mod tests {
             self.calls.lock().unwrap().push(format!("remove {id} {indices:?}"));
             Ok(())
         }
+        async fn create_playlist(&self, name: &str, _: &[String]) -> Result<Playlist> {
+            self.calls.lock().unwrap().push(format!("create {name}"));
+            Ok(Playlist {
+                id: "new".into(),
+                server_id: listen_core::model::ServerId("s".into()),
+                source: SourceKind::Subsonic,
+                name: name.into(),
+                description: None,
+                owner: None,
+                image: None,
+                song_count: Some(0),
+                duration: Duration::ZERO,
+                public: false,
+                editable: true,
+            })
+        }
+        async fn update_playlist(&self, id: &str, _: &PlaylistUpdate) -> Result<()> {
+            if id != "new" {
+                return Err(SourceError::Unsupported);
+            }
+            self.calls.lock().unwrap().push(format!("update {id}"));
+            if self.refuses_updates { Err(SourceError::Network("down".into())) } else { Ok(()) }
+        }
         async fn set_favorite(&self, ids: &[String], favorite: bool) -> Result<()> {
             self.calls.lock().unwrap().push(format!("favorite {ids:?} {favorite}"));
             Ok(())
@@ -1461,6 +1516,22 @@ mod tests {
             Err(SourceError::Unsupported)
         ));
         assert!(matches!(f.set_item_rating(ItemKind::Artist, "x", 3).await, Err(SourceError::Unsupported)));
+    }
+
+    #[tokio::test]
+    async fn a_playlist_that_was_created_is_no_error_when_its_description_is_refused() {
+        let new = NewPlaylist { name: "Road".into(), comment: "for the car".into(), public: true };
+        let refused = Fake { refuses_updates: true, ..Fake::default() };
+        let made = refused.create_playlist_full(&new, &[]).await.unwrap();
+        assert_eq!((made.name.as_str(), &made.description, made.public), ("Road", &None, false));
+        assert_eq!(*refused.calls.lock().unwrap(), ["create Road", "update new"]);
+        let missing = new.missing_in(&made);
+        assert_eq!((missing.comment.as_deref(), missing.public), (Some("for the car"), Some(true)));
+
+        let f = Fake::default();
+        let made = f.create_playlist_full(&new, &[]).await.unwrap();
+        assert_eq!((made.description.as_deref(), made.public), (Some("for the car"), true));
+        assert_eq!(new.missing_in(&made), PlaylistUpdate::default());
     }
 
     #[tokio::test]
@@ -1571,6 +1642,10 @@ mod tests {
         assert_eq!(
             text(io(InvalidData, other_name)),
             "error sending request: invalid peer certificate: certificate not valid"
+        );
+        assert_eq!(
+            text(io(InvalidData, "received corrupt message of type InvalidContentType")),
+            format!("error sending request: {SPEAKS_HTTP}")
         );
         // A cause with an address, one that says the same again, and none.
         assert_eq!(text("no route to http://music.example.com/x?p=1".into()), "error sending request");

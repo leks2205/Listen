@@ -27,7 +27,7 @@ pub const EDIT: OptionMsgs =
     OptionMsgs { legacy: S::EditLegacyAuth, ssl: S::EditIgnoreSsl, mix: S::EditPreferInstantMix };
 
 fn small_text<'a>(s: &'a str, color: iced::Color) -> Element<'a, Message> {
-    crate::ui::t_text(s).font(crate::appearance::current_font()).size(metrics::font_sm()).color(color).into()
+    crate::ui::aligned::fitted(crate::i18n::tr(s), crate::ui::wrapped(s, metrics::font_sm(), color))
 }
 
 fn toggle<'a>(

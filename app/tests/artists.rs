@@ -160,6 +160,71 @@ fn ytm(s: &mut Listen) -> Artist {
     a
 }
 
+/// The blurred picture behind the header of an artist, album or playlist fades out, without a bright line below
+/// it. In a narrow window an artist's header stays as high as that picture.
+#[test]
+fn the_header_is_as_high_as_its_picture_at_every_width() {
+    use listen::app::PlaylistDetail;
+    use listen::app::appearance::BlurKind;
+    type Open = fn(&mut Listen, ImageRef);
+    let picture = ImageRef::Id("picture".into());
+    let pages: [(&str, BlurKind, Open); 3] = [
+        ("artist", BlurKind::Artist, |s, picture| {
+            let mut artist = navidrome(s);
+            artist.image = Some(picture);
+            let detail = ArtistDetail { artist, albums: vec![], top_songs: vec![] };
+            let _ = s.update(Message::ArtistLoaded(Ok(detail)));
+        }),
+        ("album", BlurKind::Album, |s, picture| {
+            let _ = s.update(Message::Navigate(Route::Album("demo-0".into())));
+            s.library.album.as_mut().unwrap().image = Some(picture);
+        }),
+        ("playlist", BlurKind::Album, |s, picture| {
+            let PlaylistDetail { mut playlist, songs } = demo::navidrome_playlist();
+            playlist.image = Some(picture);
+            let _ = s.update(Message::Navigate(Route::Playlist(playlist.id.clone())));
+            let _ = s.update(Message::PlaylistLoaded(Ok(PlaylistDetail { playlist, songs })));
+        }),
+    ];
+    let mut wrong = vec![];
+    for (page, kind, open) in pages {
+        let mut s = boot();
+        open(&mut s, picture.clone());
+        let white = iced::widget::image::Handle::from_rgba(1, 1, vec![255; 4]);
+        let _ = s.update(Message::BlurLoaded(s.blur_key(&picture, kind), Some(white)));
+        let theme = s.theme();
+        let mut below = None;
+        for width in [1200.0, 1010.0, 1000.0, 960.0, 920.0, 850.0, 780.0] {
+            let size = iced::Size::new(width, 900.0);
+            let _ = s.update(Message::WindowResized(size));
+            let _gpu = common::gpu();
+            let mut ui = Simulator::with_size(common::iced_settings(), size, s.view());
+            let shot =
+                common::pixels(&ui.snapshot(&theme).unwrap(), &format!("header-picture-{page}-{width}"));
+            // Left of the cover there is nothing but the picture.
+            let scale = shot.width() as f32 / width;
+            let x = (s.config.settings.sidebar.width + 12.0) * scale;
+            let light = |y: f32| {
+                shot.get_pixel(x as u32, (y * scale) as u32).0[..3].iter().map(|c| *c as i32).sum::<i32>()
+            };
+            assert!(light(60.0) > light(450.0) + 150, "{page} at {width}: the picture is there");
+            for y in 100..450 {
+                let (above, here) = (light(y as f32 - 1.0), light(y as f32));
+                if here > above + 6 {
+                    wrong.push(format!("{page} at {width}: a line at {y}, {above} and then {here}"));
+                }
+            }
+            if page == "artist" && width >= 920.0 {
+                let y = ui.find("VIEW DISCOGRAPHY").expect("the links").bounds().y;
+                if y != *below.get_or_insert(y) {
+                    wrong.push(format!("{page} at {width}: the page starts at {y} instead of {below:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 fn snapshot(name: &str, s: &Listen) {
     let theme = s.theme();
     let _gpu = common::gpu();

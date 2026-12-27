@@ -273,6 +273,22 @@ impl Images {
         self.blur_failed.remove(key) && self.should_blur(key)
     }
 
+    /// Forgets one cover, also on the disk: it was replaced and is fetched again under the same key.
+    pub fn forget(&mut self, key: &str) {
+        self.handles.remove(key);
+        self.blurred.remove(key);
+        self.explicit.remove(key);
+        self.ratios.remove(key);
+        self.previews.remove(key);
+        self.pending.remove(key);
+        self.none.remove(key);
+        self.missed.remove(key);
+        if let Some(path) = self.disk_path(key) {
+            let _ = std::fs::remove_file(thumbhash_path(&path));
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     /// Forgets every decoded cover and every failed lookup (the disk cache stays).
     pub fn clear_memory(&mut self) {
         self.handles.clear();

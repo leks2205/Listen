@@ -91,3 +91,20 @@ pub fn pixels(snapshot: &Snapshot, name: &str) -> image::RgbaImage {
         .expect("the picture just written");
     image::open(file).unwrap().to_rgba8()
 }
+
+/// Everything a click sends in the page area, tried every 10 px.
+#[allow(dead_code)]
+pub fn clicks(
+    s: &listen::app::Listen,
+    x: std::ops::Range<f32>,
+    y: std::ops::Range<f32>,
+) -> Vec<listen::app::Message> {
+    let _gpu = gpu();
+    let mut ui = iced_test::simulator::Simulator::with_size(iced_settings(), s.window_size, s.view());
+    let steps = |r: &std::ops::Range<f32>| (0..((r.end - r.start) / 10.0) as usize).map(|i| i as f32 * 10.0);
+    for (dx, dy) in steps(&x).flat_map(|dx| steps(&y).map(move |dy| (dx, dy))) {
+        ui.point_at(iced::Point::new(x.start + dx, y.start + dy));
+        let _ = ui.simulate(iced_test::simulator::click());
+    }
+    ui.into_messages().collect()
+}

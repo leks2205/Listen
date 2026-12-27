@@ -178,7 +178,7 @@ pub enum PlaylistPageMsg {
     CoverPick,
     CoverPicked(Option<PendingImage>),
     CoverDelete,
-    CoverDone(Result<String, String>),
+    CoverDone(Playlist, Result<String, String>),
     // ---- the picker
     PickerSearch(String),
     SkipDuplicates(bool),
@@ -219,6 +219,8 @@ pub struct PlaylistPage {
     pub edit: Option<Edit>,
     /// By playlist: held by the change that is under way, so that the next one waits for it.
     turns: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// The playlist whose cover is being uploaded or removed.
+    pub cover_saving: Option<String>,
     // ---- the Playlists page
     pub list_search: String,
     pub list_sort: PlaylistSort,

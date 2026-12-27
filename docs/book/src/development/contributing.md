@@ -56,7 +56,7 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `bind`, `serve`, `read_head`, `respond` | `app/src/remote/mod.rs` | every local HTTP server (remote control, MCP) |
 | `tray_menu::menu`, `TrayCmd` | `app/src/tray_menu.rs` | tray entries, on Linux and Windows |
 | `MusicSource::remove_playlist_entries`, `move_playlist_entry`, `set_playlist_entries_order`, `locate_entries` | `crates/listen-source/src/lib.rs` | removing, moving and sorting songs of a playlist the user looks at: takes the whole view the user chose in, so an old one never changes another song or another copy of it |
-| `error_text`, `redirect_policy` | `crates/listen-source/src/lib.rs` | the text of a failed request to a server (its reason, never its address) and the redirects its client follows |
+| `error_text`, `SPEAKS_HTTP`, `redirect_policy` | `crates/listen-source/src/lib.rs` | the text of a failed request to a server (its reason, never its address) and the redirects its client follows |
 | `Continuation`, `next_token`, `song_page` | `crates/listen-ytmusic/src/home.rs` | parsing YouTube Music pages and their next-page tokens |
 | `YtDlp::stream_url` | `crates/listen-ytmusic/src/ytdlp.rs` | every yt-dlp stream lookup, audio or video |
 | `listen_lastfm::Client` | `crates/listen-lastfm/src/lib.rs` | every Last.fm API call (add a method there) |
@@ -65,12 +65,15 @@ Look here before writing a helper; the tests in `app/src/source_rules.rs` fail o
 | `files::load_json`, `load`, `write_atomic`, `write_atomic_private`, `remove` | `crates/listen-core/src/files.rs` | every read and save of a file of Listen's own: a damaged one is set aside instead of replaced, a save is never left half-written (`_private` for secrets: 0600) |
 | `files::fit_name` | `crates/listen-core/src/files.rs` | the name of a file or folder made from a title: not too long, no Windows device name (each caller replaces the characters it does not want) |
 | `images::fetch_in_turn`, `fetch` | `app/src/images.rs` | every cover over the network: a few at a time from each server, those on the screen first, a busy server left alone for a while |
+| `ui::{first_field(), focus_first_field()}` | `app/src/ui/mod.rs` | a dialog with a name to type: the cursor is in the field when it opens |
+| `ui::aligned::fitted` | `app/src/ui/aligned.rs` | a paragraph of UI text: in Arabic with Latin words its rows can come out wider than their room and are cut |
 | `ui::aligned::aligned`, `aligned_rich` | `app/src/ui/aligned.rs` | centring or right-aligning a text that may be in Arabic, Hebrew, …: `.align_x(..)` with `.width(Fill)` on the text itself draws one right-to-left row outside its box |
 | `ui::button_label`, `data_button_label` | `app/src/ui/mod.rs` | the label of a button that is disabled at times: takes the button's dimmed colour (glyphs: `style::dimmed`) |
 | `overlay::fit_body` | `app/src/ui/overlay.rs` | the body of a dialog that is not built through `Modal`: keeps the buttons inside a low window |
 | `field_width` | `app/src/ui/settings/mod.rs` | a settings text field with buttons beside it |
 | `Listen::asked`, `asked_by` | `app/src/app/asks.rs` | every Play or Add on songs that are fetched first: a later Play, Pause, Stop or Clear calls it off, added songs wait for a Play that is still coming |
-| `set_mark()`, `songs_mut()`, `albums_mut()`, `artists_mut()` | `app/src/app/likes.rs` | every heart, star and follow; a list with songs, albums or artists of its own must be added to the matching `*_mut`, or it keeps old hearts |
+| `page_header::{Room, title(), buttons()}` | `app/src/ui/page_header.rs` | the header of an album, artist or playlist page: cover, title and buttons share a narrow page, and a long name is cut |
+| `set_mark()`, `songs_mut()`, `albums_mut()`, `artists_mut()` | `app/src/app/likes.rs` | every heart, star and follow; a list with songs, albums or artists of its own must be added to the matching `*_mut`, or it keeps old hearts; an answer with songs belongs in `each_song_read()`, so that the history and the downloads learn from it |
 | `connected()`, `run()`, `Server` | `app/src/app/test_server.rs` | app unit tests that need a music server: it can refuse changes and be changed by "another client"; `run` finishes a task and everything that follows from its answers |
 | `gpu()`, `iced_settings()`, `save_png()`, `layout` | `app/tests/common/` | app tests: hold `gpu()` while a `Simulator` lives, the app's iced settings, render-check PNGs (they compare nothing), `settle()` to feed produced messages back, click points from the app's layout constants (`shared_test_helpers.rs` checks) |
 

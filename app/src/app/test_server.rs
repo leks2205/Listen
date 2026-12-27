@@ -11,6 +11,8 @@ pub(crate) struct Server {
     pub playlists: Mutex<Vec<(Playlist, Vec<Song>)>>,
     /// It refuses every change.
     pub refuses: AtomicBool,
+    /// It refuses the changes whose text in `told` starts like this.
+    pub refuses_to: Mutex<Option<&'static str>>,
     /// The changes asked for, in the order they arrived.
     pub told: Mutex<Vec<String>>,
     /// The changes made, in the order they were done.
@@ -19,6 +21,8 @@ pub(crate) struct Server {
     pub takes: Mutex<Vec<u64>>,
     /// The playlists with an uploaded cover.
     pub covers: Mutex<Vec<String>>,
+    /// Smart playlists nobody has read yet: the server lists them without songs.
+    pub unread: Mutex<Vec<String>>,
     /// How often lyrics were asked for.
     pub lyrics_asked: AtomicUsize,
 }
@@ -63,7 +67,8 @@ impl Server {
         self.told.lock().unwrap().push(what.clone());
         let takes = self.takes.lock().unwrap().pop().unwrap_or(5);
         tokio::time::sleep(Duration::from_millis(takes)).await;
-        if self.refuses.load(Ordering::SeqCst) {
+        let refused = self.refuses_to.lock().unwrap().is_some_and(|start| what.starts_with(start));
+        if refused || self.refuses.load(Ordering::SeqCst) {
             return Err(SourceError::Network("down".into()));
         }
         self.done.lock().unwrap().push(what);
@@ -79,10 +84,12 @@ pub(crate) fn connected(songs: &[&str]) -> (Listen, Arc<Server>) {
     let server = Arc::new(Server {
         playlists: Mutex::new(vec![(playlist("p"), songs.iter().map(|id| song(id)).collect())]),
         refuses: false.into(),
+        refuses_to: Mutex::default(),
         told: Mutex::default(),
         done: Mutex::default(),
         takes: Mutex::default(),
         covers: Mutex::default(),
+        unread: Mutex::default(),
         lyrics_asked: AtomicUsize::default(),
     });
     let id = ServerId(ID.into());
@@ -115,6 +122,43 @@ pub(crate) fn run(s: &mut Listen, task: Task<Message>) {
             }
         }
     });
+}
+
+/// Whether `task` puts the cursor into the first field of the dialog on screen, which has to be there.
+pub(crate) fn focuses_first_field(s: &Listen, task: Task<Message>) -> bool {
+    use iced::advanced::widget::operation::Focusable;
+    struct Field(bool);
+    impl Focusable for Field {
+        fn is_focused(&self) -> bool {
+            self.0
+        }
+        fn focus(&mut self) {
+            self.0 = true;
+        }
+        fn unfocus(&mut self) {
+            self.0 = false;
+        }
+    }
+    let id = crate::ui::first_field();
+    let mut ui = iced_test::simulator::Simulator::with_size(
+        iced::Settings::default(),
+        iced::Size::new(1200.0, 800.0),
+        s.view(),
+    );
+    if ui.find(iced_test::selector::id(id.clone())).is_err() {
+        return false;
+    }
+    let mut field = Field(false);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    rt.block_on(async {
+        let mut actions = iced_runtime::task::into_stream(task).expect("something to do");
+        while let Ok(Some(action)) = tokio::time::timeout(Duration::from_millis(200), actions.next()).await {
+            if let iced_runtime::Action::Widget(mut operation) = action {
+                operation.focusable(Some(&id), iced::Rectangle::default(), &mut field);
+            }
+        }
+    });
+    field.0
 }
 
 /// The texts of the notices on screen.
@@ -162,13 +206,31 @@ impl MusicSource for Server {
         Ok(SearchResults::default())
     }
     async fn playlists(&self) -> listen_source::Result<Vec<Playlist>> {
-        Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| p.clone()).collect())
+        let unread = self.unread.lock().unwrap();
+        let counted = |p: &Playlist| Playlist {
+            song_count: if unread.contains(&p.id) { Some(0) } else { p.song_count },
+            ..p.clone()
+        };
+        Ok(self.playlists.lock().unwrap().iter().map(|(p, _)| counted(p)).collect())
     }
     async fn create_playlist(&self, name: &str, songs: &[String]) -> listen_source::Result<Playlist> {
         self.told(format!("create {name}")).await?;
         let songs = songs.iter().map(|id| song(id)).collect();
         self.playlists.lock().unwrap().push((playlist(name), songs));
         Ok(playlist(name))
+    }
+    async fn update_playlist(
+        &self,
+        id: &str,
+        update: &listen_source::PlaylistUpdate,
+    ) -> listen_source::Result<()> {
+        self.told(format!("update {id}")).await?;
+        for (p, _) in self.playlists.lock().unwrap().iter_mut().filter(|(p, _)| p.id == id) {
+            p.name = update.name.clone().unwrap_or(p.name.clone());
+            p.description = update.comment.clone().or(p.description.clone());
+            p.public = update.public.unwrap_or(p.public);
+        }
+        Ok(())
     }
     async fn delete_playlist(&self, id: &str) -> listen_source::Result<()> {
         self.told(format!("delete {id}")).await?;
@@ -191,6 +253,7 @@ impl MusicSource for Server {
     }
     async fn playlist_songs(&self, id: &str) -> listen_source::Result<Vec<Song>> {
         tokio::time::sleep(Duration::from_millis(5)).await;
+        self.unread.lock().unwrap().retain(|p| p != id);
         let all = self.playlists.lock().unwrap();
         all.iter().find(|(p, _)| p.id == id).map(|(_, songs)| songs.clone()).ok_or(SourceError::NotFound)
     }

@@ -31,6 +31,7 @@ pub mod milkdrop;
 pub mod onboarding;
 pub mod overlay;
 pub mod page;
+pub mod page_header;
 pub mod palette;
 pub mod player_bar;
 pub mod player_config;
@@ -106,7 +107,8 @@ fn is_hangul(c: char) -> bool {
 }
 
 /// Scripts Inter doesn't cover, each drawn with its own system font: iced's fallback
-/// splits Hangul syllables and mis-shapes Indic conjuncts.
+/// splits Hangul syllables, mis-shapes Indic conjuncts and draws medium or semibold Arabic, Hebrew and Thai with
+/// whatever font has that weight, monospaced ones too.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Script {
     Hangul,
@@ -114,10 +116,13 @@ enum Script {
     Arabic,
     Bengali,
     Devanagari,
+    Hebrew,
+    Thai,
 }
 
 impl Script {
-    const ALL: [Script; 5] = [Self::Hangul, Self::Han, Self::Arabic, Self::Bengali, Self::Devanagari];
+    const ALL: [Script; 7] =
+        [Self::Hangul, Self::Han, Self::Arabic, Self::Bengali, Self::Devanagari, Self::Hebrew, Self::Thai];
 
     fn of(c: char) -> Option<Script> {
         match c {
@@ -132,6 +137,8 @@ impl Script {
             | '\u{FE70}'..='\u{FEFF}' => Some(Self::Arabic),
             '\u{0980}'..='\u{09FF}' => Some(Self::Bengali),
             '\u{0900}'..='\u{097F}' => Some(Self::Devanagari),
+            '\u{0590}'..='\u{05FF}' | '\u{FB1D}'..='\u{FB4F}' => Some(Self::Hebrew),
+            '\u{0E00}'..='\u{0E7F}' => Some(Self::Thai),
             _ => None,
         }
     }
@@ -155,15 +162,17 @@ impl Script {
             Self::Arabic => &["Noto Sans Arabic", "Noto Naskh Arabic", "Segoe UI", "Tahoma"],
             Self::Bengali => &["Noto Sans Bengali", "Nirmala UI", "Vrinda"],
             Self::Devanagari => &["Noto Sans Devanagari", "Nirmala UI", "Mangal"],
+            Self::Hebrew => &["Noto Sans Hebrew", "Segoe UI", "Arial"],
+            Self::Thai => &["Noto Sans Thai", "Leelawadee UI", "Tahoma"],
         }
     }
 
     /// The first preferred font that is installed (looked up once per script).
     fn family(self) -> Option<&'static str> {
-        static FAMILIES: OnceLock<[Option<&'static str>; 5]> = OnceLock::new();
+        static FAMILIES: OnceLock<[Option<&'static str>; 7]> = OnceLock::new();
         let all = FAMILIES.get_or_init(|| {
             let Ok(mut fonts) = iced::advanced::graphics::text::font_system().write() else {
-                return [None; 5];
+                return [None; 7];
             };
             let db = fonts.raw().db();
             Script::ALL.map(|script| {
@@ -199,6 +208,18 @@ pub(crate) fn compose<'a>(s: Cow<'a, str>) -> Cow<'a, str> {
 //   `data_label`, `data_label_w`. They never translate, so a song called "Home" stays "Home" in German.
 // iced widgets that draw their own text (checkbox labels, `text_input` placeholders, `pick_list` options)
 // skip both: give them `i18n::tr(..)` text, or wrap pick_list options in [`Tr`].
+
+/// The first field of a dialog ([`first_field`]); one dialog is open at a time.
+const FIRST_FIELD: &str = "dialog-first-field";
+
+pub fn first_field() -> iced::widget::Id {
+    iced::widget::Id::new(FIRST_FIELD)
+}
+
+/// Puts the cursor into the [`first_field`] of the dialog that opens.
+pub fn focus_first_field() -> iced::Task<Message> {
+    iced::widget::operation::focus(first_field())
+}
 
 /// Translated plain text (no font change); for the few widgets that skip [`text_in`].
 /// UI text only: never pass user data (see the note above).
@@ -363,19 +384,24 @@ pub(crate) fn drawn_px(s: &str, size: f32, weight: Weight) -> f32 {
 
 /// The width of `s` drawn in lines of `width` px: more than that when a word is longer than a line.
 fn wrapped_px(s: &str, width: f32, size: f32, weight: Weight) -> f32 {
+    wrapped_size(s, width, size, 1.3, weight).width
+}
+
+/// The width and height of `s` drawn in lines of `width` px, each `line_height` times its size high.
+fn wrapped_size(s: &str, width: f32, size: f32, line_height: f32, weight: Weight) -> iced::Size {
     use iced::advanced::text::{self, Paragraph};
     let text = text::Text {
         content: s,
         bounds: iced::Size::new(width, f32::INFINITY),
         size: size.into(),
-        line_height: text::LineHeight::default(),
-        font: font(weight),
+        line_height: text::LineHeight::Relative(line_height),
+        font: font_for(s, font(weight)),
         align_x: text::Alignment::Default,
         align_y: iced::alignment::Vertical::Top,
         shaping: text::Shaping::Advanced,
         wrapping: if width.is_finite() { Wrapping::Word } else { Wrapping::None },
     };
-    iced::advanced::graphics::text::Paragraph::with_text(text).min_width()
+    iced::advanced::graphics::text::Paragraph::with_text(text).min_bounds()
 }
 
 /// The glyph of a play mode: the letters "AI" for the AI DJ,

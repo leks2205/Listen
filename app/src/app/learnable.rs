@@ -38,6 +38,14 @@ pub enum LearnMsg {
 /// Songs counted by the hub at once.
 const HUB_BATCH: usize = 8;
 
+/// Tells the lyrics of a song from others of it.
+fn fingerprint<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    lines.into_iter().for_each(|line| line.as_ref().hash(&mut hasher));
+    hasher.finish()
+}
+
 #[derive(Debug, Default)]
 pub struct LearnState {
     store: Option<Store>,
@@ -60,6 +68,8 @@ pub struct LearnState {
     pub shown_key: String,
     pub shown: HashMap<String, Knowledge>,
     shown_busy: bool,
+    /// The song and lyrics the hub was asked about last (key, fingerprint of the lines).
+    shown_asked: (String, u64),
     pub error: Option<String>,
 }
 
@@ -139,10 +149,11 @@ impl Listen {
             return Task::none();
         }
         let key = self.lyrics_ui.key.clone();
-        if self.learn.shown_key == key && !self.learn.shown.is_empty() {
+        let lines: Vec<String> = lyrics.lines.iter().map(|l| l.text.clone()).collect();
+        let now = (key.clone(), fingerprint(&lines));
+        if self.learn.shown_key == key && !self.learn.shown.is_empty() && self.learn.shown_asked == now {
             return Task::none();
         }
-        let lines: Vec<String> = lyrics.lines.iter().map(|l| l.text.clone()).collect();
         let lemmas = known::gloss_lemmas(&self.lyrics_ui.glosses);
         let ask: Vec<String> = known::tokens(&lines, &lemmas)
             .into_iter()
@@ -153,6 +164,7 @@ impl Listen {
             return Task::none();
         }
         self.learn.shown_busy = true;
+        self.learn.shown_asked = now;
         let http = self.http.clone();
         Task::perform(
             async move {
@@ -423,6 +435,11 @@ impl Listen {
                     self.learn.shown_key = key;
                     self.learn.shown = counted.into_iter().map(|(w, c)| (w, known::class_of(&c))).collect();
                 }
+                // The song or its lyrics changed while the hub was busy with the ones before.
+                let lines = self.lyrics.iter().flat_map(|l| &l.lines).map(|l| &l.text);
+                if self.learn.shown_asked != (self.lyrics_ui.key.clone(), fingerprint(lines)) {
+                    return self.learn_shown_words();
+                }
             }
         }
         Task::none()
@@ -456,6 +473,34 @@ mod tests {
         });
         app.learn_recount();
         assert!(app.learn.songs.is_empty(), "all words known after Lute changed");
+    }
+
+    /// Other lyrics of the same song, and the next song's while the hub still works, are asked about too.
+    #[test]
+    fn the_hub_is_asked_about_the_lyrics_on_screen() {
+        let (mut app, _) = Listen::boot(&Args { demo: true, ..Args::default() });
+        app.config.settings.lyrics.vocab_hub_url = "http://127.0.0.1:1".into();
+        app.lyrics_ui.words_mode = true;
+        app.lyrics_ui.vocab = Some(Words { version: "1".into(), terms: Default::default() });
+        app.lyrics_ui.key = "s:1".into();
+        let known = |word: &str| (word.to_string(), Coverage { words: 1, known: 1, ..Default::default() });
+        let show = |app: &mut Listen, text: &str| {
+            app.lyrics = Some(listen_lyrics::parse_lrc(&format!("[00:00.00]{text}")));
+            app.learn_shown_words()
+        };
+        let _ = show(&mut app, "사랑");
+        assert!(app.learn.shown_busy);
+        let _ = app.on_learn(LearnMsg::WordsCounted("s:1".into(), vec![known("사랑")]));
+        let _ = show(&mut app, "사랑");
+        assert!(!app.learn.shown_busy, "asked once");
+        let _ = show(&mut app, "바다");
+        assert!(app.learn.shown_busy, "other lyrics");
+        app.lyrics_ui.key = "s:2".into();
+        let _ = show(&mut app, "하늘");
+        let _ = app.on_learn(LearnMsg::WordsCounted("s:1".into(), vec![known("바다")]));
+        assert!(app.learn.shown_busy, "the next song");
+        let _ = app.on_learn(LearnMsg::WordsCounted("s:2".into(), Vec::new()));
+        assert!(!app.learn.shown_busy, "a hub that does not answer is not asked again and again");
     }
 
     #[test]

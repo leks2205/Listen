@@ -161,10 +161,12 @@ fn line_in<'a>(
     let text = column![
         label_w(name, metrics::font_md(), t.foreground, Weight::Medium)
             .wrapping(iced::widget::text::Wrapping::Word),
-        iced::widget::text(hint)
-            .font(crate::appearance::current_font())
-            .size(metrics::font_sm())
-            .color(t.muted),
+        crate::ui::aligned::fitted(
+            &hint,
+            crate::ui::verbatim(hint.clone(), crate::ui::font(Weight::Normal))
+                .size(metrics::font_sm())
+                .color(t.muted)
+        ),
     ]
     .spacing(2)
     .width(Length::Fill);

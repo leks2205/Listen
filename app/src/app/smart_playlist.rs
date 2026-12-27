@@ -195,9 +195,11 @@ impl Listen {
                 let editor = Editor::new(None, &self.config.settings.query_builder.tags);
                 self.open_editor(editor);
                 // The playlist picker of "Is in" rules wants the list.
+                let focus = crate::ui::focus_first_field();
                 if self.library.playlists.is_empty() {
-                    return self.load_playlists();
+                    return Task::batch([focus, self.load_playlists()]);
                 }
+                return focus;
             }
             SmartMsg::Edit(id) => {
                 let Some(source) = self.source.clone().filter(|_| self.smart_supported()) else {
@@ -290,14 +292,16 @@ impl Listen {
                 self.toast_success(
                     if editing { "Smart playlist saved." } else { "Smart playlist created." }.into(),
                 );
-                // The playlist page lists the songs the rules select.
-                return Task::batch([self.load_playlists(), self.navigate(Route::Playlist(id))]);
+                // The server fills the playlist when its songs are read: only then the list has their number.
+                let open = Task::batch([self.load_playlists(), self.navigate(Route::Playlist(id))]);
+                return open.chain(self.load_playlists());
             }
             SmartMsg::Saved(Err(e)) => {
-                self.edit(|ed| {
+                // Not `edit`, which leaves an editor that saves alone.
+                if let Some(ed) = self.smart.editor.as_mut() {
                     ed.saving = false;
                     ed.error = Some(format!("Could not save: {e}"));
-                });
+                }
             }
             SmartMsg::Marks(Ok(marks)) => {
                 self.smart.ids = marks.smart.into_iter().collect();

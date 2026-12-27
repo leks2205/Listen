@@ -106,3 +106,21 @@ fn the_german_comparison_line_wraps_inside_its_tile_at_960_px() {
     let line = line.expect("the German comparison line of the plays tile");
     assert!(line.height > 20.0, "the line takes a second row instead of being clipped: {line:?}");
 }
+
+#[test]
+fn one_song_is_not_called_songs() {
+    let mut s = common::boot_offline();
+    let song = listen_core::model::Song {
+        duration: std::time::Duration::from_secs(90),
+        ..listen::demo::album_songs(0).remove(0)
+    };
+    s.history_view.recent = vec![song];
+    let _gpu = common::gpu();
+    let size = iced::Size::new(1200.0, 800.0);
+    let mut ui = iced_test::simulator::Simulator::with_size(
+        common::iced_settings(),
+        size,
+        listen::ui::history::recent(&s),
+    );
+    assert!(ui.find("1 song • 1:30").is_ok());
+}
