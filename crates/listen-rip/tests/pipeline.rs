@@ -190,7 +190,7 @@ async fn without_internet_the_disc_is_not_called_unknown() {
     let sb = Sandbox::new("no-internet");
     let toc = Toc::from_offsets(1, 30_000, &[150, 10_000, 20_000]);
     let nowhere = reqwest::Proxy::all("http://127.0.0.1:1").unwrap();
-    let http = reqwest::Client::builder().proxy(nowhere).build().unwrap();
+    let http = reqwest::Client::builder().user_agent(listen_core::USER_AGENT).proxy(nowhere).build().unwrap();
     let reader = Reader::Mock(mock(3));
     let ripper = Ripper::Fast(FastRipper { reader, accuraterip: ArSource::Online(http.clone()) });
     let (tx, mut updates) = mpsc::unbounded_channel();

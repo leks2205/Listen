@@ -47,23 +47,10 @@ fn song_ref(s: &Song) -> String {
 /// What a song tells of its album, enough to play it, like it or add it.
 fn song_album(s: &Song) -> Option<Item> {
     Some(Item::Album(Album {
-        id: s.album_id.clone()?,
-        server_id: s.server_id.clone(),
-        source: s.source,
-        name: s.album.clone().unwrap_or_default(),
         album_artists: s.album_artists.clone(),
         image: s.image.clone(),
         year: s.year,
-        release_type: None,
-        release_types: vec![],
-        genres: s.genres.clone(),
-        song_count: None,
-        duration: Duration::ZERO,
-        favorite: false,
-        rating: None,
-        play_count: None,
-        songs: vec![],
-        info: Default::default(),
+        ..Album::new(s.album_id.clone()?, s.server_id.clone(), s.source, s.album.clone().unwrap_or_default())
     }))
 }
 
